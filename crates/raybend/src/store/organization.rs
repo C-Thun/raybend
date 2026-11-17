@@ -392,10 +392,11 @@ pub fn sync_legacy_terms(conn: &Connection, dictionary: &[tags::Tag]) -> Result<
             "INSERT OR IGNORE INTO tag_terms(tag_key, display_name, legacy_tag_id) VALUES (?1, ?2, ?3)",
             params![tag.name_folded, tag.name, tag.id],
         )?;
-        // A directory tag may have created the same text first. Attach the legacy
-        // numeric identity so its existing photo associations become visible too.
+        // 同名的词可能先由目录标签建出来（legacy 为空），也可能指向一个**已经不在词典里**的旧 id
+        // （词典清理后再建同名标签）。两种都要重新指到当前 id，否则新挂的标签没有文字投影，
+        // 会在筛选与导出里整个消失。
         transaction.execute(
-            "UPDATE tag_terms SET legacy_tag_id = ?2 WHERE tag_key = ?1 AND legacy_tag_id IS NULL",
+            "UPDATE tag_terms SET legacy_tag_id = ?2 WHERE tag_key = ?1 AND (legacy_tag_id IS NULL OR legacy_tag_id <> ?2)",
             params![tag.name_folded, tag.id],
         )?;
     }
@@ -466,6 +467,249 @@ pub fn photo_tags(conn: &Connection, asset_id: i64) -> Result<Vec<String>> {
     )?;
     let rows = stmt.query_map([asset_id], |row| row.get(0))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// 本库还在引用的全部标签文字（照片来源 / 目录标签 / 文字禁止 / AI 词表）。
+///
+/// 目录标签与 sidecar 采纳不增 `use_count`，所以「某词能不能从词典里清掉」
+/// 必须看这张表，而不是只看词典的计数。
+pub fn referenced_tag_keys(conn: &Connection) -> Result<BTreeSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT tag_key FROM asset_tag_sources
+         UNION SELECT tag_key FROM directory_tags
+         UNION SELECT tag_key FROM asset_tag_masks
+         UNION SELECT tag_key FROM photo_ai_vocabulary",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<BTreeSet<_>>>()?)
+}
+
+/// 词典改名 / 合并时落到**一个 catalog** 上的文字迁移。
+///
+/// 来源、目录、禁止、AI 词表、数字旧 id、AI 证据一起搬。调用方保证在一个写事务里；
+/// 源键不存在时返回空结果（未用过这个词的库、或已经被重放过一次）—— 幂等。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagTextMigration {
+    pub from_key: String,
+    pub from_display: String,
+    pub to_key: String,
+    pub to_display: String,
+    /// 目标标签在 app.db 的 id（改名 = 自己的 id，合并 = 目标标签的 id）。
+    pub to_legacy_id: Option<i64>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TagTextOutcome {
+    pub sources: usize,
+    pub directories: usize,
+    pub masks: usize,
+    /// 文字变了的照片（sidecar 要重写）。
+    pub assets: Vec<i64>,
+}
+
+/// AI 证据里的类别名跟着文字改；不改 concept、不改分数。
+fn rewrite_evidence(conn: &Connection, asset_id: i64, from_key: &str, to_display: &str) -> Result<bool> {
+    let json: Option<String> = conn
+        .query_row("SELECT result_json FROM photo_ai_results WHERE asset_id = ?1", [asset_id], |r| r.get(0))
+        .optional()?;
+    let Some(json) = json else { return Ok(false); };
+    let mut result: super::photo_tags::AiResult = serde_json::from_str(&json)?;
+    let mut changed = false;
+    for item in &mut result.evidence {
+        if tags::fold_name(item.tag_name.trim()) == from_key {
+            item.tag_name = to_display.to_string();
+            changed = true;
+        }
+    }
+    if changed {
+        conn.execute(
+            "UPDATE photo_ai_results SET result_json = ?1 WHERE asset_id = ?2",
+            params![serde_json::to_string(&result)?, asset_id],
+        )?;
+    }
+    Ok(changed)
+}
+
+pub fn apply_tag_text(conn: &Connection, m: &TagTextMigration) -> Result<TagTextOutcome> {
+    apply_tag_text_inner(conn, m, None)
+}
+
+/// 同上，并在**同一个事务**里记下「本库已重放到这条日志」。
+pub fn apply_tag_text_marked(
+    conn: &Connection,
+    m: &TagTextMigration,
+    migration_id: i64,
+    now: i64,
+) -> Result<TagTextOutcome> {
+    apply_tag_text_inner(conn, m, Some((migration_id, now)))
+}
+
+fn apply_tag_text_inner(
+    conn: &Connection,
+    m: &TagTextMigration,
+    applied: Option<(i64, i64)>,
+) -> Result<TagTextOutcome> {
+    let transaction = conn.unchecked_transaction()?;
+    let from_term: Option<Option<i64>> = transaction
+        .query_row("SELECT legacy_tag_id FROM tag_terms WHERE tag_key = ?1", [&m.from_key], |r| r.get(0))
+        .optional()?;
+    let from_legacy = from_term.flatten();
+
+    // 受影响照片要在搬动前取：来源与禁止都可能触发 sidecar 重写。
+    let mut assets: BTreeSet<i64> = {
+        let mut stmt = transaction.prepare(
+            "SELECT asset_id FROM asset_tag_sources WHERE tag_key = ?1
+             UNION SELECT asset_id FROM asset_tag_masks WHERE tag_key = ?1",
+        )?;
+        let rows = stmt.query_map([&m.from_key], |r| r.get::<_, i64>(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    {
+        let mut stmt = transaction.prepare(
+            "SELECT asset_id FROM photo_ai_results WHERE instr(result_json, ?1) > 0",
+        )?;
+        let rows = stmt.query_map([&m.from_display], |r| r.get::<_, i64>(0))?;
+        for id in rows {
+            assets.insert(id?);
+        }
+    }
+
+    // 数字旧 id：同名重建或合并时要随目标走，否则照片的旧关联没有文字投影。
+    if let (Some(from_id), Some(to_id)) = (from_legacy, m.to_legacy_id)
+        && from_id != to_id {
+        transaction.execute(
+            "INSERT OR IGNORE INTO asset_tags(asset_id, tag_id, tagged_at)
+             SELECT asset_id, ?2, tagged_at FROM asset_tags WHERE tag_id = ?1",
+            params![from_id, to_id],
+        )?;
+        transaction.execute("DELETE FROM asset_tags WHERE tag_id = ?1", [from_id])?;
+    }
+
+    let mut outcome = TagTextOutcome { assets: assets.into_iter().collect(), ..TagTextOutcome::default() };
+    if m.from_key == m.to_key {
+        transaction.execute(
+            "UPDATE tag_terms SET display_name = ?2 WHERE tag_key = ?1",
+            params![m.from_key, m.to_display],
+        )?;
+    } else if from_term.is_some() {
+        // 先腾出源条目的唯一 legacy id，再把目标条目建出来。
+        transaction.execute("UPDATE tag_terms SET legacy_tag_id = NULL WHERE tag_key = ?1", [&m.from_key])?;
+        transaction.execute(
+            "INSERT INTO tag_terms(tag_key, display_name, legacy_tag_id) VALUES (?1, ?2, NULL)
+             ON CONFLICT(tag_key) DO UPDATE SET display_name = excluded.display_name",
+            params![m.to_key, m.to_display],
+        )?;
+        outcome.sources = transaction.execute(
+            "INSERT OR IGNORE INTO asset_tag_sources(asset_id, tag_key, source, tagged_at)
+             SELECT asset_id, ?2, source, tagged_at FROM asset_tag_sources WHERE tag_key = ?1",
+            params![m.from_key, m.to_key],
+        )?;
+        outcome.directories = transaction.execute(
+            "INSERT OR IGNORE INTO directory_tags(directory_key, tag_key, tagged_at)
+             SELECT directory_key, ?2, tagged_at FROM directory_tags WHERE tag_key = ?1",
+            params![m.from_key, m.to_key],
+        )?;
+        outcome.masks = transaction.execute(
+            "INSERT OR IGNORE INTO asset_tag_masks(asset_id, tag_key, masked_at)
+             SELECT asset_id, ?2, masked_at FROM asset_tag_masks WHERE tag_key = ?1",
+            params![m.from_key, m.to_key],
+        )?;
+        transaction.execute(
+            "UPDATE photo_ai_vocabulary SET tag_key = ?2 WHERE tag_key = ?1",
+            params![m.from_key, m.to_key],
+        )?;
+        transaction.execute("DELETE FROM asset_tag_sources WHERE tag_key = ?1", [&m.from_key])?;
+        transaction.execute("DELETE FROM directory_tags WHERE tag_key = ?1", [&m.from_key])?;
+        transaction.execute("DELETE FROM asset_tag_masks WHERE tag_key = ?1", [&m.from_key])?;
+        if let Some(to_id) = m.to_legacy_id {
+            transaction.execute(
+                "UPDATE tag_terms SET legacy_tag_id = ?2 WHERE tag_key = ?1",
+                params![m.to_key, to_id],
+            )?;
+            // 旧库里可能只有数字关联、没有对应的来源行（词典曾经被清掉过）。补一次投影，
+            // 否则这些照片在有效集合里会整词消失。
+            transaction.execute(
+                "INSERT OR IGNORE INTO asset_tag_sources(asset_id, tag_key, source, tagged_at)
+                 SELECT a.asset_id, ?1, 'manual', a.tagged_at FROM asset_tags a WHERE a.tag_id = ?2",
+                params![m.to_key, to_id],
+            )?;
+        }
+        transaction.execute("DELETE FROM tag_terms WHERE tag_key = ?1", [&m.from_key])?;
+    }
+
+    for id in &outcome.assets {
+        rewrite_evidence(&transaction, *id, &m.from_key, &m.to_display)?;
+    }
+    if let Some((migration_id, now)) = applied {
+        transaction.execute(
+            "INSERT OR IGNORE INTO tag_text_applied(migration_id, applied_at) VALUES (?1, ?2)",
+            params![migration_id, now],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(outcome)
+}
+
+/// 本库已经重放到哪一条改名日志（0 = 一条都没重放过）。
+pub fn last_applied_tag_text(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT coalesce(max(migration_id), 0) FROM tag_text_applied",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// 记下「这条日志本库已经重放完」——**每个库只做一次**，避免旧日志改到后来重建的同名词。
+pub fn mark_tag_text_applied(conn: &Connection, migration_id: i64, now: i64) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO tag_text_applied(migration_id, applied_at) VALUES (?1, ?2)",
+        params![migration_id, now],
+    )?;
+    Ok(())
+}
+
+/// 把自动桶规则里的旧文字换成新文字（改规则要 bump revision 并重扫）。
+pub fn rewrite_bucket_tag_rules(conn: &Connection, from_key: &str, to_key: &str, now: i64) -> Result<usize> {
+    if from_key == to_key {
+        return Ok(0);
+    }
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare("SELECT id, rule_json FROM photo_buckets WHERE rule_json IS NOT NULL")?;
+        let found = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        found.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut changed = 0;
+    for (id, json) in rows {
+        let mut rules: RuleSet = serde_json::from_str(&json)?;
+        let mut dirty = false;
+        for group in &mut rules.groups {
+            for key in &mut group.tag_keys {
+                if key == from_key {
+                    *key = to_key.to_string();
+                    dirty = true;
+                }
+            }
+        }
+        if !dirty { continue; }
+        let rules = normalize_rules(rules)?;
+        let text = (!rules.groups.is_empty()).then(|| serde_json::to_string(&rules).expect("规则可序列化"));
+        let transaction = conn.unchecked_transaction()?;
+        transaction.execute(
+            "UPDATE photo_buckets SET rule_json = ?1, rule_revision = rule_revision + 1, updated_at = ?2 WHERE id = ?3",
+            params![text, now, id],
+        )?;
+        transaction.execute("DELETE FROM photo_bucket_scans WHERE bucket_id = ?1", [id])?;
+        let revision: i64 = transaction.query_row("SELECT rule_revision FROM photo_buckets WHERE id = ?1", [id], |r| r.get(0))?;
+        for repo in rules.groups.iter().flat_map(|group| group.repository_ids.iter()).collect::<BTreeSet<_>>() {
+            transaction.execute(
+                "INSERT INTO photo_bucket_scans(bucket_id, repository_id, rule_revision) VALUES (?1, ?2, ?3)",
+                params![id, repo, revision],
+            )?;
+        }
+        transaction.commit()?;
+        changed += 1;
+    }
+    Ok(changed)
 }
 
 pub fn photo_ref(conn: &Connection, repository_id: &str, asset_id: i64) -> Result<Option<PhotoRef>> {
@@ -687,6 +931,202 @@ mod tests {
         assert_eq!(directories_for_tag(&cat, "旅行", 20, 0).unwrap(), ["photos/云南"]);
     }
 
+    fn ai_result_json(tag: &str) -> String {
+        let result = crate::store::photo_tags::AiResult {
+            source_key: "original-v1".into(),
+            model_sha256: "a".repeat(64),
+            pipeline_sha256: "b".repeat(64),
+            generated_at: 2,
+            origin: crate::store::photo_tags::AiOrigin::Local,
+            valid: true,
+            evidence: vec![crate::store::photo_tags::AiEvidence {
+                concept_key: "person".into(),
+                tag_name: tag.into(),
+                score: 0.4,
+                accepted: true,
+            }],
+        };
+        serde_json::to_string(&result).unwrap()
+    }
+
+    #[test]
+    fn stale_legacy_id_is_repointed_when_the_same_name_is_created_again() {
+        // 词典条目被清理后同名重建：catalog 里的旧 legacy id 指不到任何词典行。
+        // 不重新指过去的话，新挂的标签没有文字投影，筛选与导出里会整个消失。
+        let cat = db(DbKind::Catalog);
+        let id = asset(&cat);
+        cat.execute(
+            "INSERT INTO tag_terms(tag_key,display_name,legacy_tag_id) VALUES('旅行','旅行',9)",
+            [],
+        )
+        .unwrap();
+        let fresh = tags::Tag {
+            id: 10,
+            name: "旅行".into(),
+            name_folded: "旅行".into(),
+            use_count: 0,
+            created_at: 1,
+        };
+        sync_legacy_terms(&cat, &[fresh]).unwrap();
+        cat.execute("INSERT INTO asset_tags(asset_id,tag_id,tagged_at) VALUES(?1,10,5)", [id])
+            .unwrap();
+        assert_eq!(photo_tags(&cat, id).unwrap(), ["旅行"]);
+    }
+
+    #[test]
+    fn tag_text_rename_moves_sources_and_rewrites_evidence() {
+        let cat = db(DbKind::Catalog);
+        let id = asset(&cat);
+        cat.execute(
+            "INSERT INTO tag_terms(tag_key,display_name,legacy_tag_id) VALUES('旅行','旅行',7)",
+            [],
+        )
+        .unwrap();
+        cat.execute("INSERT INTO asset_tags(asset_id,tag_id,tagged_at) VALUES(?1,7,1)", [id])
+            .unwrap();
+        // 手动来源由 asset_tags 的触发器写；这里只补来源类型为 ai 的那一条。
+        cat.execute(
+            "INSERT INTO asset_tag_sources(asset_id,tag_key,source,tagged_at) VALUES(?1,'旅行','ai',1)",
+            [id],
+        )
+        .unwrap();
+        cat.execute(
+            "INSERT INTO directory_tags(directory_key,tag_key,tagged_at) VALUES('photos/a','旅行',1)",
+            [],
+        )
+        .unwrap();
+        cat.execute(
+            "INSERT INTO asset_tag_masks(asset_id,tag_key,masked_at) VALUES(?1,'旅行',1)",
+            [id],
+        )
+        .unwrap();
+        cat.execute(
+            "INSERT INTO photo_ai_vocabulary(concept_key,tag_key) VALUES('person','旅行')",
+            [],
+        )
+        .unwrap();
+        cat.execute(
+            "INSERT INTO photo_ai_results(asset_id,source_key,result_json,valid) VALUES(?1,'x',?2,1)",
+            params![id, ai_result_json("旅行")],
+        )
+        .unwrap();
+
+        let migration = TagTextMigration {
+            from_key: "旅行".into(),
+            from_display: "旅行".into(),
+            to_key: "远行".into(),
+            to_display: "远行".into(),
+            to_legacy_id: Some(7),
+        };
+        let outcome = apply_tag_text(&cat, &migration).unwrap();
+        assert_eq!(outcome.assets, [id]);
+        assert_eq!(outcome.sources, 2);
+        assert_eq!(outcome.masks, 1);
+        assert_eq!(directories_for_tag(&cat, "远行", 20, 0).unwrap(), ["photos/a"]);
+        assert_eq!(
+            cat.query_row("SELECT count(*) FROM tag_terms", [], |r| r.get::<_, i64>(0)).unwrap(),
+            1
+        );
+        assert_eq!(
+            cat.query_row("SELECT legacy_tag_id FROM tag_terms WHERE tag_key='远行'", [], |r| r
+                .get::<_, Option<i64>>(0))
+                .unwrap(),
+            Some(7)
+        );
+        assert_eq!(
+            cat.query_row("SELECT tag_key FROM photo_ai_vocabulary WHERE concept_key='person'", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "远行"
+        );
+        let json: String = cat
+            .query_row("SELECT result_json FROM photo_ai_results WHERE asset_id=?1", [id], |r| r.get(0))
+            .unwrap();
+        let parsed: crate::store::photo_tags::AiResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.evidence[0].tag_name, "远行");
+        // 屏蔽跟着文字走：有效集合里仍然没有它。
+        assert!(photo_tags(&cat, id).unwrap().is_empty());
+        cat.execute("DELETE FROM asset_tag_masks WHERE tag_key='远行'", []).unwrap();
+        assert_eq!(photo_tags(&cat, id).unwrap(), ["远行"]);
+        // 重放同一份迁移是空操作。
+        assert_eq!(apply_tag_text(&cat, &migration).unwrap().assets.len(), 0);
+    }
+
+    #[test]
+    fn tag_text_merge_dedupes_sources_and_keeps_legacy_ids_consistent() {
+        let cat = db(DbKind::Catalog);
+        let id = asset(&cat);
+        cat.execute_batch(
+            "INSERT INTO tag_terms(tag_key,display_name,legacy_tag_id) VALUES('旅行','旅行',1);
+             INSERT INTO tag_terms(tag_key,display_name,legacy_tag_id) VALUES('远行','远行',2);",
+        )
+        .unwrap();
+        cat.execute("INSERT INTO asset_tags(asset_id,tag_id,tagged_at) VALUES(?1,1,1)", [id])
+            .unwrap();
+        cat.execute("INSERT INTO asset_tags(asset_id,tag_id,tagged_at) VALUES(?1,2,1)", [id])
+            .unwrap();
+        // 两条手动来源由 asset_tags 触发器写；这里只补 ai 来源。
+        cat.execute(
+            "INSERT INTO asset_tag_sources(asset_id,tag_key,source,tagged_at) VALUES(?1,'远行','ai',1)",
+            [id],
+        )
+        .unwrap();
+        cat.execute(
+            "INSERT INTO photo_ai_results(asset_id,source_key,result_json,valid) VALUES(?1,'x',?2,1)",
+            params![id, ai_result_json("旅行")],
+        )
+        .unwrap();
+        let migration = TagTextMigration {
+            from_key: "旅行".into(),
+            from_display: "旅行".into(),
+            to_key: "远行".into(),
+            to_display: "远行".into(),
+            to_legacy_id: Some(2),
+        };
+        apply_tag_text(&cat, &migration).unwrap();
+        assert_eq!(
+            cat.query_row("SELECT count(*) FROM tag_terms", [], |r| r.get::<_, i64>(0)).unwrap(),
+            1
+        );
+        assert_eq!(photo_tags(&cat, id).unwrap(), ["远行"]);
+        assert_eq!(
+            cat.query_row("SELECT count(*) FROM asset_tags", [], |r| r.get::<_, i64>(0)).unwrap(),
+            1
+        );
+        assert_eq!(
+            cat.query_row("SELECT tag_id FROM asset_tags WHERE asset_id=?1", [id], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            cat.query_row("SELECT count(*) FROM asset_tag_sources", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn bucket_rules_follow_a_renamed_tag_and_bump_the_revision() {
+        let app = db(DbKind::App);
+        let rules = RuleSet {
+            groups: vec![RuleGroup {
+                repository_ids: vec!["A".into()],
+                tag_keys: vec!["旅行".into()],
+                ..RuleGroup::default()
+            }],
+        };
+        let bucket = create_bucket(&app, "出行", rules, 1).unwrap();
+        assert_eq!(rewrite_bucket_tag_rules(&app, "旅行", "远行", 2).unwrap(), 1);
+        let after = bucket_by_id(&app, bucket.id).unwrap().unwrap();
+        assert_eq!(after.rules.groups[0].tag_keys, ["远行"]);
+        assert!(after.rule_revision > bucket.rule_revision);
+        let scans: i64 = app
+            .query_row("SELECT count(*) FROM photo_bucket_scans WHERE bucket_id=?1", [bucket.id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(scans, 1);
+    }
+
     #[test]
     fn bucket_members_are_cross_repo_idempotent_and_exclusion_wins() {
         let app = db(DbKind::App);
@@ -810,4 +1250,78 @@ mod tests {
         reconcile_events_batch(&app, &cat, "A", 6).unwrap();
         assert_eq!(bucket_by_id(&app, bucket.id).unwrap().unwrap().member_count, 1);
     }
+    #[test]
+    fn applied_marker_never_moves_backwards() {
+        let cat = db(DbKind::Catalog);
+        assert_eq!(last_applied_tag_text(&cat).unwrap(), 0);
+        mark_tag_text_applied(&cat, 7, 1).unwrap();
+        mark_tag_text_applied(&cat, 3, 2).unwrap();
+        assert_eq!(last_applied_tag_text(&cat).unwrap(), 7);
+    }
+
+    #[test]
+    fn auto_buckets_see_ai_tags_but_never_directory_tags() {
+        let app = db(DbKind::App);
+        let cat = db(DbKind::Catalog);
+        let id = asset(&cat);
+        cat.execute(
+            "INSERT INTO tag_terms(tag_key,display_name,legacy_tag_id) VALUES('鸟','鸟',NULL)",
+            [],
+        )
+        .unwrap();
+        cat.execute(
+            "INSERT INTO asset_tag_sources(asset_id,tag_key,source,tagged_at) VALUES(?1,'鸟','ai',1)",
+            [id],
+        )
+        .unwrap();
+        cat.execute(
+            "INSERT INTO photo_ai_results(asset_id,source_key,result_json,valid) VALUES(?1,'x',?2,1)",
+            params![id, ai_result_json("鸟")],
+        )
+        .unwrap();
+        set_directory_tag(&cat, "photos/云南", "旅行", true, 2).unwrap();
+        let birds = create_bucket(&app, "鸟", RuleSet {
+            groups: vec![RuleGroup { repository_ids: vec!["A".into()], tag_keys: vec!["鸟".into()], ..RuleGroup::default() }],
+        }, 3).unwrap();
+        let travel = create_bucket(&app, "旅行桶", RuleSet {
+            groups: vec![RuleGroup { repository_ids: vec!["A".into()], tag_keys: vec!["旅行".into()], ..RuleGroup::default() }],
+        }, 4).unwrap();
+        assert!(reconcile_scan_batch(&app, &cat, "A", 5).unwrap());
+        assert!(reconcile_scan_batch(&app, &cat, "A", 6).unwrap());
+        assert!(!reconcile_scan_batch(&app, &cat, "A", 7).unwrap());
+        assert_eq!(bucket_by_id(&app, birds.id).unwrap().unwrap().member_count, 1);
+        assert_eq!(bucket_by_id(&app, travel.id).unwrap().unwrap().member_count, 0);
+    }
+
+    #[test]
+    fn paused_bucket_waits_and_stale_scan_revisions_are_dropped() {
+        let app = db(DbKind::App);
+        let cat = db(DbKind::Catalog);
+        let id = asset(&cat);
+        cat.execute("UPDATE assets SET rating = 5 WHERE id = ?1", [id]).unwrap();
+        let bucket = create_bucket(&app, "高分", RuleSet { groups: vec![group(&["A"])] }, 1).unwrap();
+        // 暂停期间不领取任何补扫。
+        set_bucket_paused(&app, bucket.id, true, 2).unwrap();
+        assert!(!reconcile_scan_batch(&app, &cat, "A", 3).unwrap());
+        assert_eq!(bucket_by_id(&app, bucket.id).unwrap().unwrap().member_count, 0);
+        // 恢复后补扫一次就收进来。
+        set_bucket_paused(&app, bucket.id, false, 4).unwrap();
+        assert!(reconcile_scan_batch(&app, &cat, "A", 5).unwrap());
+        assert_eq!(bucket_by_id(&app, bucket.id).unwrap().unwrap().member_count, 1);
+        // 改规则会 bump revision；旧 revision 的扫描行应当被丢弃，不能继续按旧规则收照片。
+        let rules = RuleSet { groups: vec![RuleGroup { min_rating: Some(5), ..group(&["A"]) }] };
+        let updated = set_bucket_rules(&app, bucket.id, "高分", rules, 6).unwrap().unwrap();
+        app.execute(
+            "UPDATE photo_bucket_scans SET rule_revision = ?1 WHERE bucket_id = ?2",
+            params![bucket.rule_revision, bucket.id],
+        )
+        .unwrap();
+        assert!(updated.rule_revision > bucket.rule_revision);
+        assert!(reconcile_scan_batch(&app, &cat, "A", 7).unwrap());
+        let left: i64 = app
+            .query_row("SELECT count(*) FROM photo_bucket_scans WHERE bucket_id = ?1", [bucket.id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
 }
+

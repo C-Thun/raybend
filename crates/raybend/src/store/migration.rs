@@ -141,6 +141,11 @@ pub const APP_MIGRATIONS: &[Migration] = &[
         name: "photo_ai_jobs",
         sql: include_str!("migrations/app_0011_photo_ai_jobs.sql"),
     },
+    Migration {
+        version: 12,
+        name: "tag_text_migrations",
+        sql: include_str!("migrations/app_0012_tag_text_migrations.sql"),
+    },
 ];
 
 /// `catalog.db` 的迁移列表。**版本必须从 1 开始连续递增**。
@@ -275,6 +280,12 @@ pub const CATALOG_MIGRATIONS: &[Migration] = &[
         // 编辑区（area）层（`specs/editor-area.md` §3.1）
         name: "areas",
         sql: include_str!("migrations/catalog_0023_areas.sql"),
+    },
+    Migration {
+        version: 24,
+        // 标签文字改名 / 合并：每个库只重放一次
+        name: "tag_text_applied",
+        sql: include_str!("migrations/catalog_0024_tag_text_applied.sql"),
     },
 ];
 
@@ -417,7 +428,7 @@ static NOTICE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 
 fn next_notice_id(counter: &std::sync::atomic::AtomicU64) -> Result<u64> {
     counter
-        .fetch_update(
+        .try_update(
             std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,
             |id| id.checked_add(1),

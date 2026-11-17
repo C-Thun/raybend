@@ -2,6 +2,7 @@
 
 import type { BrowseFilter, Tag } from "../../api/types.ts";
 import type { RuleGroup, RuleSet } from "../../api/organization.ts";
+import { tagKey } from "./tag-draft.ts";
 
 export type DraftResult =
   | { ok: true; rules: RuleSet }
@@ -57,4 +58,18 @@ export function rulesFromBrowseFilter(
 
 export function emptyRuleDraft(repositoryIds: readonly string[] = []): RuleSet {
   return { groups: [{ repositoryIds: [...new Set(repositoryIds.filter((id) => id.trim() !== ""))] }] };
+}
+
+/**
+ * 规则里的 `tagKeys` 是**折叠名**（后端 `normalize_rules` 折过）。显示时尽量还原词典里的
+ * 写法；词典里找不到的（历史遗留 / 别处删过）原样显示折叠名 —— 它仍然可以删掉。
+ *
+ * 自动桶规则弹窗与「规则预览」共用这一份，避免两处各拼一次。
+ */
+export function ruleTagChips(
+  keys: readonly string[] | undefined,
+  tags: readonly Tag[],
+): { key: string; label: string }[] {
+  const labels = new Map(tags.map((tag) => [tagKey(tag.name), tag.name]));
+  return [...new Set(keys ?? [])].map((key) => ({ key, label: labels.get(key) ?? key }));
 }

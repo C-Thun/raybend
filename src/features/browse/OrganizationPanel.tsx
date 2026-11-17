@@ -1,7 +1,7 @@
 /** 浏览左栏的标签/相片桶面板；库目录仍由原 BrowseLeftColumn 渲染。 */
 
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
-import { IconBan, IconDots, IconFolder, IconLock, IconPhoto, IconPlus, IconSearch, IconSparkles, IconTag } from "@tabler/icons-solidjs";
+import { IconBan, IconDots, IconFolder, IconLock, IconPencil, IconPhoto, IconPlus, IconSearch, IconSparkles, IconTag } from "@tabler/icons-solidjs";
 
 import type { RepositoryView, Tag } from "../../api/types.ts";
 import type { PhotoBucket } from "../../api/organization.ts";
@@ -14,6 +14,7 @@ import { Menu } from "../../components/ui/Menu.tsx";
 import { Button } from "../../components/ui/Button.tsx";
 import { ConfirmDialog } from "../../components/ui/Dialog.tsx";
 import { t } from "../../i18n/index.ts";
+import { TagRenameDialog } from "./TagRenameDialog.tsx";
 
 export type OrganizationSelection =
   | { kind: "tag"; key: string }
@@ -58,6 +59,8 @@ export function OrganizationPanel(props: OrganizationPanelProps) {
   const [busy, setBusy] = createSignal(false);
   const [deleteTarget, setDeleteTarget] = createSignal<PhotoBucket | null>(null);
   const [removeDirTag, setRemoveDirTag] = createSignal<{ repositoryId: string; path: string; name: string } | null>(null);
+  /** 正在改名的标签（null = 弹窗关着）。 */
+  const [renameTarget, setRenameTarget] = createSignal<Tag | null>(null);
   let tagGeneration = 0;
 
   const onlineRepositoryIds = () => new Set(props.repositories.filter((repo) => repo.online).map((repo) => repo.id));
@@ -228,6 +231,33 @@ export function OrganizationPanel(props: OrganizationPanelProps) {
         message={t("org.deleteBucketConfirm").replace("{name}", deleteTarget()?.name ?? "")}
         confirmLabel={t("org.deleteBucket")}
         onCancel={() => setDeleteTarget(null)} onConfirm={() => void confirmDelete()} />
+      <TagRenameDialog
+        open={renameTarget() !== null}
+        tag={renameTarget()}
+        onClose={() => setRenameTarget(null)}
+        onError={(error) => props.onError(error)}
+        onRenamed={(result) => {
+          const previous = renameTarget();
+          const wasSelected = previous !== null
+            && props.selection?.kind === "tag"
+            && props.selection.key === tagKey(previous.name);
+          void (async () => {
+            await refreshTags(search());
+            if (wasSelected) {
+              const folded = result.name.normalize("NFC").toLowerCase();
+              const next = tags().find((tag) => tagKey(tag.name) === folded);
+              if (next) props.onSelectTag(next);
+            }
+            props.onChanged?.();
+            props.onNotice?.(result.merged
+              ? t("tagRename.merged").replace("{name}", result.name)
+              : t("tagRename.done").replace("{name}", result.name));
+            if (result.pending.length > 0) {
+              props.onNotice?.(t("tagRename.pending").replace("{n}", String(result.pending.length)));
+            }
+          })();
+        }}
+      />
       <ConfirmDialog open={removeDirTag() !== null} title={t("org.removeDirectoryTag")}
         message={t("org.removeDirectoryTagConfirm")
           .replace("{path}", removeDirTag()?.path ?? "")
@@ -313,6 +343,12 @@ export function OrganizationPanel(props: OrganizationPanelProps) {
                   selected={props.selection?.kind === "tag" && props.selection.key === key()}
                   hasChildren={tagHasChildren(key())}
                   expanded={expanded().has(key())}
+                  trailing={<button type="button" aria-label={t("tagRename.rename")}
+                    class="rounded-ui p-0.5 text-fg-3 opacity-0 hover:bg-state-hover hover:text-fg-1 focus-visible:opacity-100 group-hover/row:opacity-100"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setRenameTarget(tag);
+                    }}><IconPencil size={14} /></button>}
                   onClick={() => {
                     props.onSelectTag(tag);
                     if (!expanded().has(key()) && tagHasChildren(key())) void expandTag(tag);

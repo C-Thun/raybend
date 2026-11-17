@@ -275,17 +275,170 @@ pub fn ensure_names_capped(
     Ok((out, skipped))
 }
 
-/// 词典里有多少个**未使用**标签（`use_count = 0`，可安全清理）。
+/// 词典里有多少个**未使用**标签（`use_count = 0`）。
+///
+/// 注意这只看词典侧计数：目录标签与 sidecar 采纳不增加 `use_count`，
+/// 所以「可安全清理」的集合必须再扣掉各库仍在引用的文字 —— 见 [`count_unused_except`]。
 pub fn count_unused_tags(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT count(*) FROM tags WHERE use_count = 0", [], |r| r.get(0))?)
+}
+
+/// 词典里 `use_count = 0`、且折叠名**不在 `keep`** 里的条目数（可安全清理）。
+///
+/// `keep` 由外壳层按各库仍在引用的文字汇总（照片来源 / 目录标签 / 禁止 / AI 词表）。
+pub fn count_unused_except(conn: &Connection, keep: &std::collections::BTreeSet<String>) -> Result<i64> {
+    let mut stmt = conn.prepare("SELECT name_folded FROM tags WHERE use_count = 0")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut count = 0;
+    for folded in rows {
+        if !keep.contains(&folded?) {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// 清掉未使用标签，腾出名额。返回删除条数。
 ///
 /// **只删 `use_count = 0`**：已用标签的关联在各库 `asset_tags` 里，跨库清理/合并
 /// 是另一个功能，不在这里做（删了会让照片显示成 `#id`）。
+///
+/// 外壳层不要直接用它 —— 走 [`prune_unused_except`] 并传入各库仍在引用的文字，
+/// 否则「只在目录上用过」或「sidecar 采纳进来的」词会被误删。
 pub fn prune_unused_tags(conn: &Connection) -> Result<usize> {
-    Ok(conn.execute("DELETE FROM tags WHERE use_count = 0", [])?)
+    prune_unused_except(conn, &std::collections::BTreeSet::new())
+}
+
+/// 清掉 `use_count = 0` 的标签，但**保留 `keep` 里的折叠名**（各库仍在引用）。
+pub fn prune_unused_except(
+    conn: &Connection,
+    keep: &std::collections::BTreeSet<String>,
+) -> Result<usize> {
+    let transaction = conn.unchecked_transaction()?;
+    let candidates: Vec<(i64, String)> = {
+        let mut stmt = transaction.prepare("SELECT id, name_folded FROM tags WHERE use_count = 0")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut removed = 0usize;
+    for (id, folded) in candidates {
+        if keep.contains(&folded) {
+            continue;
+        }
+        removed += transaction.execute("DELETE FROM tags WHERE id = ?1", [id])?;
+    }
+    transaction.commit()?;
+    Ok(removed)
+}
+
+/// 改词典并写一条**文字迁移日志**（同一个 app.db 事务）。
+///
+/// `target_id` 非空 = 合并（使用次数相加、源条目删除）；否则是改名。
+/// 各库 catalog 的文字键不在这个事务里，外壳层按日志逐个应用，失败的留给下次打开重放。
+/// 自动桶规则里引用旧文字的组也在同一事务里改掉（改规则要 bump revision 并重扫）。
+pub fn rename_with_journal(
+    conn: &Connection,
+    source_id: i64,
+    target_id: Option<i64>,
+    new_name: &str,
+    now_ms: i64,
+) -> Result<i64> {
+    let source = tag_by_id(conn, source_id)?
+        .ok_or_else(|| Error::Unsupported("标签已不存在".into()))?;
+    if target_id == Some(source_id) {
+        return Ok(0);
+    }
+    let clean = clean_name(new_name)?;
+    let folded = fold_name(&clean);
+    let transaction = conn.unchecked_transaction()?;
+    transaction.execute(
+        "INSERT INTO tag_text_migrations(from_key, from_display, to_key, to_display, to_legacy_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            source.name_folded,
+            source.name,
+            folded,
+            clean,
+            target_id.unwrap_or(source_id),
+            now_ms
+        ],
+    )?;
+    let migration_id = transaction.last_insert_rowid();
+    // 重放是幂等的，旧日志只是灾备；不无限增长。
+    transaction.execute(
+        "DELETE FROM tag_text_migrations WHERE id <= (SELECT coalesce(max(id), 0) FROM tag_text_migrations) - 200",
+        [],
+    )?;
+    match target_id {
+        Some(target) => {
+            transaction.execute(
+                "UPDATE tags SET use_count = use_count + (SELECT use_count FROM tags WHERE id = ?1) WHERE id = ?2",
+                params![source_id, target],
+            )?;
+            transaction.execute("DELETE FROM tags WHERE id = ?1", [source_id])?;
+        }
+        None if folded != source.name_folded => {
+            transaction.execute(
+                "UPDATE tags SET name = ?1, name_folded = ?2 WHERE id = ?3",
+                params![clean, folded, source_id],
+            )?;
+        }
+        None => {
+            transaction.execute(
+                "UPDATE tags SET name = ?1 WHERE id = ?2",
+                params![clean, source_id],
+            )?;
+        }
+    }
+    super::organization::rewrite_bucket_tag_rules(
+        &transaction,
+        &source.name_folded,
+        &folded,
+        now_ms,
+    )?;
+    transaction.commit()?;
+    Ok(migration_id)
+}
+
+/// 还没确认落到各库的改名 / 合并日志（按发生顺序）。
+pub fn pending_text_migrations(
+    conn: &Connection,
+    after_id: i64,
+) -> Result<Vec<(i64, super::organization::TagTextMigration)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, from_key, from_display, to_key, to_display, to_legacy_id
+         FROM tag_text_migrations WHERE id > ?1 ORDER BY id",
+    )?;
+    let rows = stmt.query_map([after_id], |r| {
+        Ok((
+            r.get(0)?,
+            super::organization::TagTextMigration {
+                from_key: r.get(1)?,
+                from_display: r.get(2)?,
+                to_key: r.get(3)?,
+                to_display: r.get(4)?,
+                to_legacy_id: r.get(5)?,
+            },
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// 把 `from_id` 合并进 `to_id`：使用次数相加，然后删掉源条目。
+///
+/// 只动词典；各库的文字键由 [`super::organization::apply_tag_text`] 改写。
+pub fn merge_into(conn: &Connection, from_id: i64, to_id: i64) -> Result<()> {
+    if from_id == to_id {
+        return Ok(());
+    }
+    let transaction = conn.unchecked_transaction()?;
+    transaction.execute(
+        "UPDATE tags SET use_count = use_count + (SELECT use_count FROM tags WHERE id = ?1) WHERE id = ?2",
+        params![from_id, to_id],
+    )?;
+    transaction.execute("DELETE FROM tags WHERE id = ?1", [from_id])?;
+    transaction.commit()?;
+    Ok(())
 }
 
 /// 按 id **补登记**词典条目（已知名字时用）。
@@ -827,6 +980,48 @@ mod tests {
         assert_eq!(tag_by_id(&conn, id).unwrap().unwrap().use_count, 0);
         set_use_count(&conn, id, 7).unwrap();
         assert_eq!(tag_by_id(&conn, id).unwrap().unwrap().use_count, 7);
+    }
+
+    #[test]
+    fn prune_unused_keeps_words_a_catalog_still_references() {
+        let conn = app();
+        let directory_word = ensure_tag(&conn, "目录词", T0).unwrap();
+        let unused = ensure_tag(&conn, "无用词", T0).unwrap();
+        let kept: std::collections::BTreeSet<String> =
+            ["目录词".to_string()].into_iter().collect();
+        assert_eq!(count_unused_except(&conn, &kept).unwrap(), 1);
+        assert_eq!(prune_unused_except(&conn, &kept).unwrap(), 1);
+        assert!(tag_by_id(&conn, directory_word).unwrap().is_some());
+        assert!(tag_by_id(&conn, unused).unwrap().is_none());
+    }
+
+    #[test]
+    fn rename_with_journal_merges_counts_and_records_the_migration() {
+        let conn = app();
+        let from = ensure_tag(&conn, "旅行", T0).unwrap();
+        let to = ensure_tag(&conn, "远行", T0).unwrap();
+        set_use_count(&conn, from, 2).unwrap();
+        set_use_count(&conn, to, 3).unwrap();
+        rename_with_journal(&conn, from, Some(to), "远行", T0).unwrap();
+        assert!(tag_by_id(&conn, from).unwrap().is_none());
+        assert_eq!(tag_by_id(&conn, to).unwrap().unwrap().use_count, 5);
+        let pending = pending_text_migrations(&conn, 0).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].1.from_key, "旅行");
+        assert_eq!(pending[0].1.to_key, "远行");
+        assert_eq!(pending[0].1.to_legacy_id, Some(to));
+    }
+
+    #[test]
+    fn rename_with_journal_keeps_the_id_and_only_changes_the_display_name() {
+        let conn = app();
+        let id = ensure_tag(&conn, "Travel", T0).unwrap();
+        rename_with_journal(&conn, id, None, "旅行", T0).unwrap();
+        let renamed = tag_by_id(&conn, id).unwrap().unwrap();
+        assert_eq!(renamed.name, "旅行");
+        assert_eq!(renamed.name_folded, "旅行");
+        let pending = pending_text_migrations(&conn, 0).unwrap();
+        assert_eq!(pending[0].1.to_legacy_id, Some(id));
     }
 
     #[test]

@@ -176,6 +176,25 @@ export async function tagPruneUnused(): Promise<number> {
   return call<number>("tag_prune_unused");
 }
 
+/** 改名 / 合并的结果：同名先回冲突，确认后带 merge=true 重发才合并。 */
+export type TagRenameOutcome =
+  | { status: "conflicted"; id: number; name: string }
+  | { status: "renamed"; name: string; merged: boolean; pending: string[] };
+
+/**
+ * 改标签名。
+ *
+ * 目标名已存在时后端不改任何东西，只回 `conflicted`；前端问过「是否合并」之后
+ * 用 `merge=true` 再调一次，才是真的合并（崔总 2026-11-17 定的交互）。
+ */
+export async function tagRename(
+  id: number,
+  name: string,
+  merge = false,
+): Promise<TagRenameOutcome> {
+  return call<TagRenameOutcome>("tag_rename", { id, name, merge });
+}
+
 /** 建标签（同名幂等：已有就返回已有的那条）。 */
 export async function tagEnsure(name: string): Promise<Tag | null> {
   if (!isTauriRuntime()) return null;

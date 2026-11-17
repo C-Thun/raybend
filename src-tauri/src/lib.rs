@@ -335,6 +335,7 @@ pub fn run() {
             tags::tag_stats,
             tags::tag_prune_unused,
             tags::tag_ensure,
+            tags::tag_rename,
             photo_ai::photo_ai_model_status,
             photo_ai::photo_ai_model_install,
             photo_ai::photo_ai_model_uninstall,

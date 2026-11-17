@@ -12,6 +12,31 @@ import { tagKey } from "./tag-draft.ts";
 
 export const TAG_MENU_LIMIT = 60;
 
+/** 一条可选项：`key` 是稳定判据（筛选用 tag id、桶规则用折叠名），`label` 是给人看的。 */
+export interface TagChoice {
+  key: string;
+  label: string;
+}
+
+/**
+ * 通用版本：筛选菜单与自动桶规则弹窗共用同一套「已选置顶 + 前缀搜索 + 一屏」规则
+ * （`specs/photo-organization.md` §6.2：标签选择器只有一套）。
+ */
+export function filterChoices<T extends TagChoice>(
+  choices: readonly T[],
+  selected: readonly string[],
+  query: string,
+  limit = TAG_MENU_LIMIT,
+): T[] {
+  const picked = new Set(selected);
+  const pinned = choices.filter((choice) => picked.has(choice.key));
+  const folded = tagKey(query.trim());
+  const matched =
+    folded === "" ? choices : choices.filter((choice) => tagKey(choice.label).includes(folded));
+  const rest = matched.filter((choice) => !picked.has(choice.key));
+  return [...pinned, ...rest].slice(0, limit);
+}
+
 export function filterTagMenu(
   /**
    * 标签词典。**允许 `null`**：词典还没拉回来时 store 给的是 `null`（不是 `[]`），
@@ -25,11 +50,6 @@ export function filterTagMenu(
   limit = TAG_MENU_LIMIT,
 ): Tag[] {
   const list = tags ?? [];
-  const selected = new Set(selectedIds);
-  const pinned = list.filter((tag) => selected.has(tag.id));
-  const folded = tagKey(query.trim());
-  const matched =
-    folded === "" ? list : list.filter((tag) => tagKey(tag.name).includes(folded));
-  const rest = matched.filter((tag) => !selected.has(tag.id));
-  return [...pinned, ...rest].slice(0, limit);
+  const choices = list.map((tag) => ({ key: String(tag.id), label: tag.name, tag }));
+  return filterChoices(choices, selectedIds.map(String), query, limit).map((choice) => choice.tag);
 }

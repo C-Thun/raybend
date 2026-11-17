@@ -7,76 +7,35 @@
  * 2. **不识别** —— 没有 AI 识别标签的入口（那是浏览侧的事）；
  * 3. **组内或**：多个标签条件是「命中任一」（与 `filter.tags` 的既有语义一致，`store/query.rs`）。
  *
- * 标签词典是全局的，系统硬上限 5000（`store::tags::MAX_TAGS`）。菜单**不**平铺
- * 5000 条：默认给常用的一批 + 已选中的，输入时在词典里搜（`TagDialog` 的输入即搜
- * 是服务端 `tag_list`；这里量级只有 5000，客户端过滤即可，免去防抖与 IPC）。
- *
- * 菜单点一条**不关**（`closeOnSelect={false}`）：筛标签天然是多选动作，反复开关菜单很烦。
+ * 挑标签的界面本身在 `TagPickerMenu`（**全项目唯一一份**，自动桶规则弹窗也用它）；
+ * 这里只负责把它接到筛选状态上。
  */
 
-import { createMemo, createSignal, onMount, type JSX } from "solid-js";
-import { IconSearch, IconTag } from "@tabler/icons-solidjs";
+import { IconTag } from "@tabler/icons-solidjs";
+import { createMemo, onMount, type JSX } from "solid-js";
 
-import { Menu } from "../../components/ui/Menu.tsx";
 import { ButtonTip } from "../../components/ui/Tooltip.tsx";
 import { t } from "../../i18n/index.ts";
 import type { BrowseStore } from "./store.ts";
-import { filterTagMenu } from "./tag-filter.ts";
+import type { TagChoice } from "./tag-filter.ts";
+import { TagPickerMenu } from "./TagPickerMenu.tsx";
 
 export function TagFilterMenu(props: { store: BrowseStore }): JSX.Element {
   onMount(() => void props.store.loadTags());
 
-  const [query, setQuery] = createSignal("");
   const ids = (): readonly number[] => props.store.filter().tags ?? [];
   const label = (): string => t("browse.filterByTag");
-  const allTags = () => props.store.tags();
-
-  const items = createMemo(() => filterTagMenu(allTags(), ids(), query()));
-
-  const header = (
-    <div class="flex flex-col gap-1">
-      <div class="flex h-7 items-center gap-1.5 rounded-ui bg-surface-bar px-2">
-        <IconSearch size={12} class="shrink-0 text-fg-3" aria-hidden="true" />
-        <input
-          class="min-w-0 flex-1 bg-transparent text-fs-2 text-fg-1 outline-none placeholder:text-fg-3"
-          placeholder={t("tags.searchPlaceholder")}
-          aria-label={t("tags.searchPlaceholder")}
-          value={query()}
-          onInput={(event) => setQuery(event.currentTarget.value)}
-          /*
-           * 方向键留给 Ark 在菜单项之间移动；其余按键（输入、回车、空格）不往上冒 ——
-           * 否则回车会触发菜单的「选中高亮项」，在搜索框里按回车就误选了标签。
-           */
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") event.stopPropagation();
-          }}
-        />
-      </div>
-      {items().length === 0 ? (
-        <p class="px-1 text-fs-0 text-fg-3">{t("browse.tagsNoMatch")}</p>
-      ) : (
-        query().trim() === "" &&
-        allTags().length > items().length && (
-          <p class="px-1 text-fs-0 text-fg-3">
-            {t("tags.searchHint").replace("{n}", String(allTags().length))}
-          </p>
-        )
-      )}
-    </div>
+  const choices = createMemo<TagChoice[]>(() =>
+    (props.store.tags() ?? []).map((tag) => ({ key: String(tag.id), label: tag.name })),
   );
 
   return (
-    <Menu
+    <TagPickerMenu
       label={label()}
-      closeOnSelect={false}
-      header={header}
-      items={items().map((tag) => ({
-        value: String(tag.id),
-        label: tag.name,
-        selected: ids().includes(tag.id),
-      }))}
-      onSelect={(value) => {
-        const id = Number(value);
+      choices={choices()}
+      selected={ids().map(String)}
+      onToggle={(key) => {
+        const id = Number(key);
         if (!Number.isSafeInteger(id)) return;
         const current = ids();
         props.store.patchFilter({
@@ -84,10 +43,8 @@ export function TagFilterMenu(props: { store: BrowseStore }): JSX.Element {
             ? current.filter((one) => one !== id)
             : [...current, id],
         });
-        setQuery("");
       }}
-    >
-      {(trigger) => (
+      trigger={(trigger) => (
         <button
           {...trigger}
           type="button"
@@ -112,6 +69,6 @@ export function TagFilterMenu(props: { store: BrowseStore }): JSX.Element {
           </ButtonTip>
         </button>
       )}
-    </Menu>
+    />
   );
 }

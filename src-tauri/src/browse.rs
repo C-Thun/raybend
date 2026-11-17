@@ -125,6 +125,8 @@ impl BrowseState {
             },
             OpenOpts::new(Some(&backups), time::now_millis()),
         )?;
+        // 改名 / 合并的日志重放：库当时打不开就会留在这里，打开时补上（幂等）。
+        crate::tags::apply_pending_tag_text(app, &db);
         self.maybe_backfill_sizes(&db);
         Ok(db)
     }
@@ -1246,7 +1248,7 @@ pub async fn browse_markings<R: Runtime>(
 ///
 /// **失败不影响已经落库的关联**：`use_count` 只用来给标签排序（常用的排前面），
 /// 为它让整个标记动作失败是不划算的 —— 所以这里吞掉错误、只在控制台留一行。
-fn sync_tag_counts<R: Runtime>(app: &AppHandle<R>, delta: &tags::TagDelta) {
+pub(crate) fn sync_tag_counts<R: Runtime>(app: &AppHandle<R>, delta: &tags::TagDelta) {
     if delta.is_empty() { return; }
     let delta = delta.clone();
     let result = app.state::<DbState>().with(app, |db| db.write(move |conn| tags::apply_delta(conn, &delta)).map_err(|e| e.to_string()));

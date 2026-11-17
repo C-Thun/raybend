@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emptyRuleDraft, rulesFromBrowseFilter } from "./organization-rules.ts";
+import { emptyRuleDraft, ruleTagChips, rulesFromBrowseFilter } from "./organization-rules.ts";
 
 const tags = [{ id: 7, name: "飞鸟", useCount: 3 }];
 
@@ -31,4 +31,13 @@ test("transient or unknown conditions fail rather than disappearing", () => {
 test("empty filter starts one editable group in the current scope", () => {
   assert.deepEqual(rulesFromBrowseFilter({}, tags, ["A"]), { ok: true, rules: emptyRuleDraft(["A"]) });
   assert.deepEqual(emptyRuleDraft(), { groups: [{ repositoryIds: [] }] });
+});
+
+test("rule tag chips restore the dictionary spelling and keep unknown keys removable", () => {
+  assert.deepEqual(ruleTagChips(["飞鸟", "旅行", "飞鸟"], tags), [
+    { key: "飞鸟", label: "飞鸟" },
+    { key: "旅行", label: "旅行" },
+  ]);
+  assert.deepEqual(ruleTagChips(["gone"], tags), [{ key: "gone", label: "gone" }]);
+  assert.deepEqual(ruleTagChips(undefined, tags), []);
 });

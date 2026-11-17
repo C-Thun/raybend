@@ -1,16 +1,19 @@
 /** 普通/自动桶共用草稿弹窗。保存前不写库；规则编辑也走同一组件。 */
 
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { IconPlus, IconTrash } from "@tabler/icons-solidjs";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { IconPlus, IconTrash, IconX } from "@tabler/icons-solidjs";
 
-import type { RepositoryView } from "../../api/types.ts";
+import type { RepositoryView, Tag } from "../../api/types.ts";
+import { tagListAll } from "../../api/browse.ts";
 import type { PhotoBucket, RuleGroup, RuleSet, RulesPreview } from "../../api/organization.ts";
 import { previewBucketRules } from "../../api/organization.ts";
 import { Button } from "../../components/ui/Button.tsx";
 import { Dialog } from "../../components/ui/Dialog.tsx";
 import { t } from "../../i18n/index.ts";
 import { COLOR_VALUES, LOCK_LEVELS } from "../../lib/marking-state.ts";
-import { emptyRuleDraft } from "./organization-rules.ts";
+import { emptyRuleDraft, ruleTagChips } from "./organization-rules.ts";
+import { tagKey } from "./tag-draft.ts";
+import { TagPickerMenu } from "./TagPickerMenu.tsx";
 
 export interface BucketDialogProps {
   open: boolean;
@@ -33,6 +36,11 @@ export function BucketDialog(props: BucketDialogProps) {
   const [preview, setPreview] = createSignal<RulesPreview | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [saving, setSaving] = createSignal(false);
+  const [tags, setTags] = createSignal<readonly Tag[]>([]);
+  /** 规则里挑标签的候选：键用折叠名（与 `normalize_rules` 的存储口径一致）。 */
+  const tagChoices = createMemo(() =>
+    tags().map((tag) => ({ key: tagKey(tag.name), label: tag.name })),
+  );
   let previewGeneration = 0;
 
   createEffect(() => {
@@ -41,6 +49,11 @@ export function BucketDialog(props: BucketDialogProps) {
     setRules(structuredClone(props.bucket?.rules ?? props.seed ?? { groups: [] }));
     setError(null);
     setPreview(null);
+    let active = true;
+    void tagListAll()
+      .then((list) => { if (active) setTags(list); })
+      .catch((reason: unknown) => { if (active) setError(String(reason)); });
+    onCleanup(() => { active = false; });
   });
 
   function updateGroup(index: number, patch: Partial<RuleGroup>): void {
@@ -135,14 +148,32 @@ export function BucketDialog(props: BucketDialogProps) {
                   <option value={value}>{value}★ {t("org.andAbove")}</option>}</For>
               </select>
             </label>
-            <label class="flex flex-col gap-1 text-fs-1 text-fg-2">
+            <div class="col-span-2 flex flex-col gap-1 text-fs-1 text-fg-2">
               {t("org.photoTags")}
-              <input class="h-8 rounded-ui bg-surface-layer px-2 text-fg-1 outline-none"
-                value={(group.tagKeys ?? []).join(", ")}
-                onChange={(event) => updateGroup(index(), {
-                  tagKeys: event.currentTarget.value.split(",").map((word) => word.trim()).filter(Boolean),
-                })} placeholder={t("org.tagsPlaceholder")} />
-            </label>
+              <div class="flex min-h-8 flex-wrap items-center gap-1 rounded-ui bg-surface-layer px-2 py-1">
+                <For each={ruleTagChips(group.tagKeys, tags())}>{(chip) =>
+                  <span class="flex items-center gap-1 rounded-ui bg-surface-bar px-1.5 py-0.5 text-fs-1 text-fg-1">
+                    {chip.label}
+                    <button type="button"
+                      aria-label={t("org.removeRuleTag").replace("{name}", chip.label)}
+                      class="text-fg-3 hover:text-fg-1"
+                      onClick={() => updateGroup(index(), {
+                        tagKeys: (group.tagKeys ?? []).filter((key) => key !== chip.key),
+                      })}><IconX size={12} /></button>
+                  </span>}</For>
+                <TagPickerMenu
+                  label={t("org.addRuleTag")}
+                  choices={tagChoices()}
+                  selected={group.tagKeys ?? []}
+                  onToggle={(key) => updateGroup(index(), { tagKeys: toggle(group.tagKeys ?? [], key) })}
+                  trigger={(trigger) => (
+                    <button {...trigger} type="button" aria-label={t("org.addRuleTag")}
+                      class="flex items-center gap-0.5 rounded-ui px-1 py-0.5 text-fs-1 text-fg-3 hover:bg-state-hover hover:text-fg-1">
+                      <IconPlus size={12} />{t("org.addRuleTag")}
+                    </button>
+                  )} />
+              </div>
+            </div>
           </div>
           <fieldset class="flex flex-wrap gap-2">
             <legend class="mb-1 text-fs-1 text-fg-2">{t("org.colors")}</legend>

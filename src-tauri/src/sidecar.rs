@@ -282,12 +282,18 @@ fn adopt_one<R: Runtime>(
         );
     }
     let ids: Vec<i64> = dictionary.iter().map(|tag| tag.id).collect();
-    catalog
+    let (adopted, delta) = catalog
         .write(move |conn| {
             organization::sync_legacy_terms(conn, &dictionary)?;
-            xmp::adopt(conn, asset_id, &parsed, &ids, time::now_millis())
+            let before = raybend::store::photo_tags::effective_ids(conn, asset_id)?;
+            let adopted = xmp::adopt(conn, asset_id, &parsed, &ids, time::now_millis())?;
+            let after = raybend::store::photo_tags::effective_ids(conn, asset_id)?;
+            Ok((adopted, tags::projected_delta(&before, &after)))
         })
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // 采纳出来的标签也是「用过」：不记进词典计数，满额时的清理会把它当成未使用删掉。
+    crate::browse::sync_tag_counts(app, &delta);
+    Ok(adopted)
 }
 
 #[cfg(test)]
