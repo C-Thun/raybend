@@ -878,7 +878,8 @@ pub(crate) fn prepare_source_images<R: Runtime>(
     let db = browse.library_thumbs(app, &asset.repository_id)?;
     if base == EditBase::Raw {
         let mut missing = Vec::new();
-        for size in [SizeClass::Grid] {
+        {
+            let size = SizeClass::Grid;
             if raw_original_thumb(app, asset, size)?.is_none() { missing.push(size); }
         }
         if missing.is_empty() { return Ok(()); }

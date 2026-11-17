@@ -438,7 +438,7 @@ impl CatalogSessions {
         let root = resolve()?;
         let generation = self
             .generation
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
             .map_err(|_| Error::Unsupported("连接代次已耗尽，请重启应用".into()))?
             + 1;
         let db = Arc::new(open(&root, id, generation, opts)?);

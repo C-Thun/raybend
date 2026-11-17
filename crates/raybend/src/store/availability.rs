@@ -241,7 +241,7 @@ impl Snapshots {
         }
         let revision = self
             .revision
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
             .map_err(|_| Error::Unsupported("状态代次已耗尽，请重启应用".into()))?
             + 1;
         status.revision = revision.to_string();
