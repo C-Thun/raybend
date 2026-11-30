@@ -8,8 +8,9 @@ use super::develop::{DevelopStack, EditBase};
 use crate::error::{Error, Result};
 
 /// 本版本**最高能读**的 profile schema。真正的版本号由 [`profile_schema_version`] **按内容选**
-/// （v3 = 有编辑区层，v2 = 有色彩状态，v1 = 老样子），这里只是读取时的上限闸门。
-pub const PROFILE_SCHEMA_VERSION: i64 = 3;
+/// （v4 = 双柄控制点（`core` + `delta`），v3 = 有编辑区层，v2 = 有色彩状态，v1 = 老样子），
+/// 这里只是读取时的上限闸门。
+pub const PROFILE_SCHEMA_VERSION: i64 = 4;
 
 /// 每张照片的**定稿数量上限**（崔总 2026-10-31 定）。
 ///
@@ -21,14 +22,18 @@ pub const MAX_ISSUES_PER_ASSET: usize = 32;
 
 /// 定稿 profile 的 schema 版本 —— **按内容选**，不做全局版本号：
 ///
+/// * v4 = 控制点带 `core` / `delta` 两段范围（双柄）；
 /// * v3 = 用了编辑区（有默认层以外的层）；
 /// * v2 = 有色彩状态；
 /// * v1 = 老样子。
 ///
 /// 这么选是为了旧数据零迁移：没用到新特性的定稿，版本号、序列化字节、`profile_hash`
-/// 全部与改动前逐字相同（`specs/editor-area.md` §3.5）。
+/// 全部与改动前逐字相同（`specs/editor-area.md` §3.5）。旧的单值控制点（只有
+/// `tolerance`）继续算 v3，所以已存在的定稿不会被「配置版本不一致」拒掉。
 pub fn profile_schema_version(stack: &DevelopStack) -> i64 {
-    if !stack.areas.is_empty() {
+    if stack.areas.iter().any(crate::store::develop::Area::has_point_range) {
+        4
+    } else if !stack.areas.is_empty() {
         3
     } else if stack.color.is_some() {
         2

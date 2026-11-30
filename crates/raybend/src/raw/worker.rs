@@ -32,7 +32,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -102,7 +102,13 @@ impl PriorityGate {
             let higher_waiting = state.waiting[..index].iter().any(|count| *count > 0);
             if !state.busy && !higher_waiting {
                 state.busy = true;
-                return DecodePermit { gate: self };
+                return DecodePermit {
+                    gate: self,
+                    priority,
+                    purpose: "decode",
+                    waited: Duration::ZERO,
+                    acquired_at: Instant::now(),
+                };
             }
             state.waiting[index] += 1;
             state = self
@@ -122,10 +128,15 @@ fn gate() -> &'static PriorityGate {
 /// 解码许可（RAII）：**拿到它才算排到队**；drop 时让给下一个（高优先先走）。
 pub struct DecodePermit<'a> {
     gate: &'a PriorityGate,
+    priority: DecodePriority,
+    purpose: &'static str,
+    waited: Duration,
+    acquired_at: Instant,
 }
 
 impl Drop for DecodePermit<'_> {
     fn drop(&mut self) {
+        let held = self.acquired_at.elapsed();
         let mut state = self
             .gate
             .state
@@ -133,6 +144,26 @@ impl Drop for DecodePermit<'_> {
             .unwrap_or_else(|error| error.into_inner());
         state.busy = false;
         self.gate.cv.notify_all();
+        drop(state);
+        let wait_ms = self.waited.as_millis();
+        let held_ms = held.as_millis();
+        if held >= Duration::from_secs(5) {
+            log::warn!(
+                "[raw] 解码许可慢 {:?} purpose={} wait={}ms held={}ms",
+                self.priority,
+                self.purpose,
+                wait_ms,
+                held_ms
+            );
+        } else if held_ms >= 100 || wait_ms >= 30 {
+            log::debug!(
+                "[raw] 解码许可释放 {:?} purpose={} wait={}ms held={}ms",
+                self.priority,
+                self.purpose,
+                wait_ms,
+                held_ms
+            );
+        }
     }
 }
 
@@ -146,20 +177,29 @@ impl Drop for DecodePermit<'_> {
 /// （编辑器解码 / 缩略图渲染 / 导出），探针类小请求不排队。
 #[must_use]
 pub fn acquire(priority: DecodePriority) -> DecodePermit<'static> {
+    acquire_for(priority, "decode")
+}
+
+/// 同 [`acquire`]，但把调用用途写进 wait/held 诊断，便于区分真帧、预览与批量。
+#[must_use]
+pub fn acquire_for(priority: DecodePriority, purpose: &'static str) -> DecodePermit<'static> {
     /*
      * 等许可的时长就是**排队时长**。真机上「退出编辑后看图/小图都不出来」时，
      * 日志里只要看到一大串「等解码许可 2000ms+」，就能断定是单例管道堵了，
      * 而不是哪张图本身慢（2026-10-27 排障加）。短等不记，免得刷屏。
      */
-    let started = std::time::Instant::now();
-    let permit = gate().acquire(priority);
+    let started = Instant::now();
+    let mut permit = gate().acquire(priority);
     let waited = started.elapsed();
     if waited.as_millis() >= 30 {
         log::debug!(
-            "[raw] 等解码许可 {priority:?} {}ms",
+            "[raw] 等解码许可 {priority:?} purpose={purpose} {}ms",
             waited.as_millis()
         );
     }
+    permit.purpose = purpose;
+    permit.waited = waited;
+    permit.acquired_at = Instant::now();
     permit
 }
 

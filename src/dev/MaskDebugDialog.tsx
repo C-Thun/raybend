@@ -31,24 +31,34 @@ import {
   maskDebug,
   setMaskDebug,
   type MaskDebugState,
+  type MaskRuntimeConfig,
 } from "../lib/mask-debug.ts";
 import { getMaskDefaults } from "../api/editor.ts";
+import { POINT_RANGE } from "../features/editor/params.ts";
 
 type PairKey = "lumaCore" | "lumaEnd" | "chromaCore" | "chromaEnd";
+/** 两个手柄的范围：两列 = 最小 / 最大；`single` = 只有初始值。 */
+type RangeKey = "core" | "delta";
 
 interface RowSpec {
-  key: PairKey | "line";
+  key: PairKey | RangeKey | "line";
   label: MessageKey;
   hint: MessageKey;
   step: number;
+  /** `range` 行给两列（min/max），`single` 行只给初始值。 */
+  shape?: "pair" | "range" | "single" | "line";
 }
 
 const ROWS: readonly RowSpec[] = [
+  { key: "core", label: "debug.mask.core", hint: "debug.mask.coreHint", step: 10, shape: "range" },
+  { key: "core", label: "debug.mask.coreInitial", hint: "debug.mask.coreInitialHint", step: 10, shape: "single" },
+  { key: "delta", label: "debug.mask.delta", hint: "debug.mask.deltaHint", step: 10, shape: "range" },
+  { key: "delta", label: "debug.mask.deltaInitial", hint: "debug.mask.deltaInitialHint", step: 10, shape: "single" },
   { key: "lumaCore", label: "debug.mask.lumaCore", hint: "debug.mask.lumaCoreHint", step: 0.005 },
   { key: "lumaEnd", label: "debug.mask.lumaEnd", hint: "debug.mask.lumaEndHint", step: 0.005 },
   { key: "chromaCore", label: "debug.mask.chromaCore", hint: "debug.mask.chromaCoreHint", step: 0.005 },
   { key: "chromaEnd", label: "debug.mask.chromaEnd", hint: "debug.mask.chromaEndHint", step: 0.005 },
-  { key: "line", label: "debug.mask.line", hint: "debug.mask.lineHint", step: 1 },
+  { key: "line", label: "debug.mask.line", hint: "debug.mask.lineHint", step: 1, shape: "line" },
 ];
 
 export interface MaskDebugDialogProps {
@@ -70,14 +80,7 @@ export function MaskDebugDialog(props: MaskDebugDialogProps): JSX.Element {
     setBusy(true);
     try {
       const defaults = await getMaskDefaults();
-      setDraft({
-        lumaCore: [...defaults.lumaCore] as [number, number],
-        lumaEnd: [...defaults.lumaEnd] as [number, number],
-        chromaCore: [...defaults.chromaCore] as [number, number],
-        chromaEnd: [...defaults.chromaEnd] as [number, number],
-        lineMin: MASK_LINE_DEFAULT.min,
-        lineMax: MASK_LINE_DEFAULT.max,
-      });
+      setDraft(defaultState(defaults));
     } finally {
       setBusy(false);
     }
@@ -90,6 +93,27 @@ export function MaskDebugDialog(props: MaskDebugDialogProps): JSX.Element {
     const pair = [...current[key]] as [number, number];
     pair[index] = value;
     const next = { ...current, [key]: pair };
+    setDraft(next);
+    setMaskDebug(next);
+  }
+
+  /** 手柄范围：两列 = min / max；`initial` 单列。 */
+  function updateRange(key: RangeKey, field: "Min" | "Max" | "Initial", value: number): void {
+    const current = draft();
+    if (current === null || !Number.isFinite(value)) return;
+    // 下限不能超过上限，上限也不能压到下限之下（面板里当场夹住）
+    if (field === "Min" && value > rangeValue(key, "Max")) return;
+    if (field === "Max" && value < rangeValue(key, "Min")) return;
+    if (field === "Initial") {
+      if (value < rangeValue(key, "Min") || value > rangeValue(key, "Max")) return;
+      if (key === "core" && value > POINT_RANGE.max - rangeValue("delta", "Min")) return;
+    }
+    const name = `${key}${field}` as "coreMin" | "coreMax" | "coreInitial" | "deltaMin" | "deltaMax" | "deltaInitial";
+    const next = { ...current, [name]: value };
+    if (key === "core" && field === "Initial") {
+      // 差值上限随 core 收窄，面板与运行时都不会给出 end>1000 的配置。
+      next.deltaMax = Math.min(next.deltaMax, POINT_RANGE.max - value);
+    }
     setDraft(next);
     setMaskDebug(next);
   }
@@ -110,6 +134,18 @@ export function MaskDebugDialog(props: MaskDebugDialogProps): JSX.Element {
 
   const pairValue = (key: PairKey, index: 0 | 1): number => effective()?.[key][index] ?? 0;
 
+  const rangeValue = (key: RangeKey, field: "Min" | "Max" | "Initial"): number => {
+    const name = `${key}${field}` as keyof MaskDebugState;
+    const value = effective()?.[name];
+    if (typeof value !== "number") return 0;
+    return key === "delta" && field === "Max"
+      ? Math.max(
+        rangeValue("delta", "Min"),
+        Math.min(value, POINT_RANGE.max - rangeValue("core", "Initial")),
+      )
+      : value;
+  };
+
   return (
     <Dialog
       open={props.open}
@@ -124,14 +160,7 @@ export function MaskDebugDialog(props: MaskDebugDialogProps): JSX.Element {
             onClick={() => {
               setBusy(true);
               void getMaskDefaults().then((defaults) => {
-                const state: MaskDebugState = {
-                  lumaCore: [...defaults.lumaCore] as [number, number],
-                  lumaEnd: [...defaults.lumaEnd] as [number, number],
-                  chromaCore: [...defaults.chromaCore] as [number, number],
-                  chromaEnd: [...defaults.chromaEnd] as [number, number],
-                  lineMin: MASK_LINE_DEFAULT.min,
-                  lineMax: MASK_LINE_DEFAULT.max,
-                };
+                const state = defaultState(defaults);
                 setDraft(state);
                 setMaskDebug(state);
                 setBusy(false);
@@ -160,31 +189,58 @@ export function MaskDebugDialog(props: MaskDebugDialogProps): JSX.Element {
                 <span class="text-fs-0 text-fg-3">{t(row.hint)}</span>
               </div>
               <Show
-                when={row.key !== "line"}
+                when={row.shape === "range"}
                 fallback={
-                  <>
+                  <Show
+                    when={row.shape === "single"}
+                    fallback={
+                      <Show
+                        when={row.shape === "line"}
+                        fallback={
+                          <>
+                            <NumberField
+                              value={pairValue(row.key as PairKey, 0)}
+                              step={row.step}
+                              onInput={(value) => update(row.key as PairKey, 0, value)}
+                            />
+                            <NumberField
+                              value={pairValue(row.key as PairKey, 1)}
+                              step={row.step}
+                              onInput={(value) => update(row.key as PairKey, 1, value)}
+                            />
+                          </>
+                        }
+                      >
+                        <NumberField
+                          value={effective()?.lineMin ?? 0}
+                          step={row.step}
+                          onInput={(value) => updateLine(0, value)}
+                        />
+                        <NumberField
+                          value={effective()?.lineMax ?? 0}
+                          step={row.step}
+                          onInput={(value) => updateLine(1, value)}
+                        />
+                      </Show>
+                    }
+                  >
                     <NumberField
-                      value={effective()?.lineMin ?? 0}
+                      value={rangeValue(row.key as RangeKey, "Initial")}
                       step={row.step}
-                      onInput={(value) => updateLine(0, value)}
+                      onInput={(value) => updateRange(row.key as RangeKey, "Initial", value)}
                     />
-                    <NumberField
-                      value={effective()?.lineMax ?? 0}
-                      step={row.step}
-                      onInput={(value) => updateLine(1, value)}
-                    />
-                  </>
+                  </Show>
                 }
               >
                 <NumberField
-                  value={pairValue(row.key as PairKey, 0)}
+                  value={rangeValue(row.key as RangeKey, "Min")}
                   step={row.step}
-                  onInput={(value) => update(row.key as PairKey, 0, value)}
+                  onInput={(value) => updateRange(row.key as RangeKey, "Min", value)}
                 />
                 <NumberField
-                  value={pairValue(row.key as PairKey, 1)}
+                  value={rangeValue(row.key as RangeKey, "Max")}
                   step={row.step}
-                  onInput={(value) => update(row.key as PairKey, 1, value)}
+                  onInput={(value) => updateRange(row.key as RangeKey, "Max", value)}
                 />
               </Show>
             </div>
@@ -194,6 +250,15 @@ export function MaskDebugDialog(props: MaskDebugDialogProps): JSX.Element {
       </div>
     </Dialog>
   );
+}
+
+/** Rust 返回的运行时默认 + 两个纯界面线长。 */
+function defaultState(defaults: MaskRuntimeConfig): MaskDebugState {
+  return {
+    ...defaults,
+    lineMin: MASK_LINE_DEFAULT.min,
+    lineMax: MASK_LINE_DEFAULT.max,
+  };
 }
 
 /** 一个窄数字输入（开发工具，不需要 tokens 化的外观）。 */

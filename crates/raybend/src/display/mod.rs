@@ -55,7 +55,7 @@ pub use full_cache::{CacheClass, FullCache};
 pub use histogram::{
     DEFAULT_BINS, Histogram, histogram_of_file, histogram_of_image, histogram_of_rgb8,
 };
-pub use pixels::{DisplayPixels, PixelSize, pixels, pixels_from_avif};
+pub use pixels::{DisplayPixels, PixelSize, pixels, pixels_from_avif, pixels_with_priority};
 
 use crate::error::Result;
 use crate::media::kind::{self, MediaKind};

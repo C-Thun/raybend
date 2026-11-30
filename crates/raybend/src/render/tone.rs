@@ -6,21 +6,26 @@ pub(super) struct GpuTone {
     pub layout: wgpu::BindGroupLayout,
     pub resources: super::color_transform::TransformResources,
     pub source: Option<Arc<GpuToneDescription>>,
+    area: super::area::AreaResources,
 }
 
 impl GpuTone {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let layout = super::color_transform::transform_layout(device, "raybend-tone-layout");
-        let resources = build(device, queue, &layout, None);
+        let tone_layout = super::color_transform::transform_layout(device, "raybend-tone-layout");
+        let layout = super::area::layout(device);
+        let mut resources = build(device, queue, &tone_layout, None);
+        let area = super::area::AreaResources::new(device);
+        resources.bind_group = area.bind_group(device, &layout, &resources);
         Self {
             layout,
             resources,
             source: None,
+            area,
         }
     }
     pub fn set(
         &mut self,
-        _device: &wgpu::Device,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         source: Option<Arc<GpuToneDescription>>,
     ) {
@@ -61,6 +66,8 @@ impl GpuTone {
             );
         }
         self.source = source;
+        self.area.set(queue, self.source.as_ref().and_then(|source| source.areas.clone()));
+        self.resources.bind_group = self.area.bind_group(device, &self.layout, &self.resources);
     }
 }
 

@@ -128,7 +128,10 @@ fn main() {
         edit,
         None,
         None,
-        raybend::thumbnail::render::EncodeFormat::Avif,
+        raybend::thumbnail::render::RenderOptions::new(
+            raybend::thumbnail::render::EncodeFormat::Jpeg,
+            raybend::raw::DecodePriority::Normal,
+        ),
         profile,
     )
         .expect("真身渲染")

@@ -62547,12 +62547,578 @@
           ]
         }
       ]
+    },
+    {
+      "type": "frame",
+      "id": "gQAtx",
+      "name": "Components / Editor / 控制点标记 · 双柄",
+      "x": 13180,
+      "y": 1726,
+      "width": 800,
+      "layout": "vertical",
+      "gap": 14,
+      "padding": 24,
+      "children": [
+        {
+          "content": "控制点标记 · 双柄（2026-11-28）",
+          "fill": "$fg-1",
+          "fontFamily": "Inter",
+          "fontSize": 15,
+          "fontWeight": "600",
+          "name": "Title",
+          "type": "text"
+        },
+        {
+          "content": "两个手柄同尺寸（视觉 13px、抓取区 20px）：近的 = 100% 范围（core），远的 = 过渡终点（core + delta）。线分两段：圆片→近手柄加粗（白线 3.2 / 勾边 4.6），近→远保持细线（1.2 / 2.6）。拖近手柄只改 core（远手柄跟随、间距不变）；拖远手柄只改 delta（近手柄不动）。读数：近「100% N」、远「过渡 +N（到 M）」。",
+          "fill": "$fg-3",
+          "fontFamily": "Inter",
+          "fontSize": 12,
+          "fontWeight": "normal",
+          "name": "Caption",
+          "textGrowth": "fixed-width",
+          "type": "text",
+          "width": "fill_container"
+        },
+        {
+          "children": [
+            {
+              "children": [
+                {
+                  "content": "⑦ 默认：core 300 / delta 100",
+                  "fill": "$fg-3",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "normal",
+                  "name": "Caption",
+                  "textGrowth": "fixed-width",
+                  "type": "text",
+                  "width": 240
+                },
+                {
+                  "children": [
+                    {
+                      "fill": {
+                        "colors": [
+                          {
+                            "color": "#52C6AB22",
+                            "position": 0
+                          },
+                          {
+                            "color": "#52C6AB00",
+                            "position": 1
+                          }
+                        ],
+                        "enabled": true,
+                        "gradientType": "radial",
+                        "rotation": 0,
+                        "size": {
+                          "height": 1,
+                          "width": 1
+                        },
+                        "type": "gradient"
+                      },
+                      "height": 110,
+                      "name": "PhotoHint",
+                      "type": "ellipse",
+                      "width": 160,
+                      "x": 20,
+                      "y": 20
+                    },
+                    {
+                      "children": [
+                        {
+                          "height": 20,
+                          "name": "RingBlack",
+                          "stroke": "#00000099",
+                          "strokeWidth": 1,
+                          "type": "ellipse",
+                          "width": 20,
+                          "x": 0,
+                          "y": 0
+                        },
+                        {
+                          "height": 16,
+                          "name": "RingWhite",
+                          "stroke": "#FFFFFF",
+                          "strokeWidth": 2.5,
+                          "type": "ellipse",
+                          "width": 16,
+                          "x": 2,
+                          "y": 2
+                        },
+                        {
+                          "fill": "$point-0",
+                          "height": 12,
+                          "name": "Core",
+                          "type": "ellipse",
+                          "width": 12,
+                          "x": 4,
+                          "y": 4
+                        }
+                      ],
+                      "height": 20,
+                      "layout": "none",
+                      "name": "ControlPoint",
+                      "type": "frame",
+                      "width": 20,
+                      "x": 40,
+                      "y": 70
+                    },
+                    {
+                      "fill": "#FFFFFF",
+                      "height": 3.2,
+                      "name": "LeaderCore",
+                      "type": "rectangle",
+                      "width": 96,
+                      "x": 50,
+                      "y": 78.4
+                    },
+                    {
+                      "fill": "#FFFFFF",
+                      "height": 1.2,
+                      "name": "LeaderTransition",
+                      "type": "rectangle",
+                      "width": 32,
+                      "x": 146,
+                      "y": 79.4
+                    },
+                    {
+                      "content": "控制点 1",
+                      "fill": "#FFFFFF",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "name": "AreaName",
+                      "type": "text",
+                      "x": 56,
+                      "y": 62
+                    },
+                    {
+                      "fill": "#FFFFFF",
+                      "height": 13,
+                      "name": "HandleCore",
+                      "stroke": "#00000080",
+                      "strokeWidth": 1,
+                      "type": "ellipse",
+                      "width": 13,
+                      "x": 139.5,
+                      "y": 73.5
+                    },
+                    {
+                      "fill": "#FFFFFF",
+                      "height": 13,
+                      "name": "HandleTransition",
+                      "stroke": "#00000080",
+                      "strokeWidth": 1,
+                      "type": "ellipse",
+                      "width": 13,
+                      "x": 171.5,
+                      "y": 73.5
+                    },
+                    {
+                      "children": [
+                        {
+                          "content": "100% 300",
+                          "fill": "#FFFFFF",
+                          "fontFamily": "Inter",
+                          "fontSize": 10,
+                          "fontWeight": "normal",
+                          "name": "ReadoutText",
+                          "type": "text",
+                          "x": 6,
+                          "y": 3
+                        }
+                      ],
+                      "cornerRadius": 3,
+                      "fill": "#00000099",
+                      "height": 18,
+                      "layout": "none",
+                      "name": "Readout",
+                      "type": "frame",
+                      "width": 72,
+                      "x": 56,
+                      "y": 96
+                    }
+                  ],
+                  "clip": true,
+                  "cornerRadius": 4,
+                  "fill": "$surface-track",
+                  "height": 150,
+                  "layout": "none",
+                  "name": "Canvas",
+                  "type": "frame",
+                  "width": 240
+                }
+              ],
+              "gap": 6,
+              "layout": "vertical",
+              "name": "Scene / ⑦ 默认",
+              "type": "frame",
+              "width": 240
+            },
+            {
+              "children": [
+                {
+                  "content": "⑧ 拖近手柄：core 450（远手柄跟随，间距不变）",
+                  "fill": "$fg-3",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "normal",
+                  "name": "Caption",
+                  "textGrowth": "fixed-width",
+                  "type": "text",
+                  "width": 240
+                },
+                {
+                  "children": [
+                    {
+                      "fill": {
+                        "colors": [
+                          {
+                            "color": "#52C6AB22",
+                            "position": 0
+                          },
+                          {
+                            "color": "#52C6AB00",
+                            "position": 1
+                          }
+                        ],
+                        "enabled": true,
+                        "gradientType": "radial",
+                        "rotation": 0,
+                        "size": {
+                          "height": 1,
+                          "width": 1
+                        },
+                        "type": "gradient"
+                      },
+                      "height": 110,
+                      "name": "PhotoHint",
+                      "type": "ellipse",
+                      "width": 160,
+                      "x": 20,
+                      "y": 20
+                    },
+                    {
+                      "children": [
+                        {
+                          "height": 20,
+                          "name": "RingBlack",
+                          "stroke": "#00000099",
+                          "strokeWidth": 1,
+                          "type": "ellipse",
+                          "width": 20,
+                          "x": 0,
+                          "y": 0
+                        },
+                        {
+                          "height": 16,
+                          "name": "RingWhite",
+                          "stroke": "#FFFFFF",
+                          "strokeWidth": 2.5,
+                          "type": "ellipse",
+                          "width": 16,
+                          "x": 2,
+                          "y": 2
+                        },
+                        {
+                          "fill": "$point-0",
+                          "height": 12,
+                          "name": "Core",
+                          "type": "ellipse",
+                          "width": 12,
+                          "x": 4,
+                          "y": 4
+                        }
+                      ],
+                      "height": 20,
+                      "layout": "none",
+                      "name": "ControlPoint",
+                      "type": "frame",
+                      "width": 20,
+                      "x": 40,
+                      "y": 70
+                    },
+                    {
+                      "fill": "#FFFFFF",
+                      "height": 3.2,
+                      "name": "LeaderCore",
+                      "type": "rectangle",
+                      "width": 144,
+                      "x": 50,
+                      "y": 78.4
+                    },
+                    {
+                      "fill": "#FFFFFF",
+                      "height": 1.2,
+                      "name": "LeaderTransition",
+                      "type": "rectangle",
+                      "width": 32,
+                      "x": 194,
+                      "y": 79.4
+                    },
+                    {
+                      "content": "控制点 1",
+                      "fill": "#FFFFFF",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "name": "AreaName",
+                      "type": "text",
+                      "x": 56,
+                      "y": 62
+                    },
+                    {
+                      "fill": "#FFFFFF",
+                      "height": 13,
+                      "name": "HandleCore",
+                      "stroke": "#00000080",
+                      "strokeWidth": 1,
+                      "type": "ellipse",
+                      "width": 13,
+                      "x": 187.5,
+                      "y": 73.5
+                    },
+                    {
+                      "fill": "#FFFFFF",
+                      "height": 13,
+                      "name": "HandleTransition",
+                      "stroke": "#00000080",
+                      "strokeWidth": 1,
+                      "type": "ellipse",
+                      "width": 13,
+                      "x": 219.5,
+                      "y": 73.5
+                    },
+                    {
+                      "children": [
+                        {
+                          "content": "100% 450",
+                          "fill": "#FFFFFF",
+                          "fontFamily": "Inter",
+                          "fontSize": 10,
+                          "fontWeight": "normal",
+                          "name": "ReadoutText",
+                          "type": "text",
+                          "x": 6,
+                          "y": 3
+                        }
+                      ],
+                      "cornerRadius": 3,
+                      "fill": "#00000099",
+                      "height": 18,
+                      "layout": "none",
+                      "name": "Readout",
+                      "type": "frame",
+                      "width": 72,
+                      "x": 56,
+                      "y": 96
+                    }
+                  ],
+                  "clip": true,
+                  "cornerRadius": 4,
+                  "fill": "$surface-track",
+                  "height": 150,
+                  "layout": "none",
+                  "name": "Canvas",
+                  "type": "frame",
+                  "width": 240
+                }
+              ],
+              "gap": 6,
+              "layout": "vertical",
+              "name": "Scene / ⑧ 拖近手柄",
+              "type": "frame",
+              "width": 240
+            },
+            {
+              "children": [
+                {
+                  "content": "⑨ 拖远手柄：delta 250（core 不动，带子变宽）",
+                  "fill": "$fg-3",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "normal",
+                  "name": "Caption",
+                  "textGrowth": "fixed-width",
+                  "type": "text",
+                  "width": 240
+                },
+                {
+                  "children": [
+                    {
+                      "fill": {
+                        "colors": [
+                          {
+                            "color": "#52C6AB22",
+                            "position": 0
+                          },
+                          {
+                            "color": "#52C6AB00",
+                            "position": 1
+                          }
+                        ],
+                        "enabled": true,
+                        "gradientType": "radial",
+                        "rotation": 0,
+                        "size": {
+                          "height": 1,
+                          "width": 1
+                        },
+                        "type": "gradient"
+                      },
+                      "height": 110,
+                      "name": "PhotoHint",
+                      "type": "ellipse",
+                      "width": 160,
+                      "x": 20,
+                      "y": 20
+                    },
+                    {
+                      "children": [
+                        {
+                          "height": 20,
+                          "name": "RingBlack",
+                          "stroke": "#00000099",
+                          "strokeWidth": 1,
+                          "type": "ellipse",
+                          "width": 20,
+                          "x": 0,
+                          "y": 0
+                        },
+                        {
+                          "height": 16,
+                          "name": "RingWhite",
+                          "stroke": "#FFFFFF",
+                          "strokeWidth": 2.5,
+                          "type": "ellipse",
+                          "width": 16,
+                          "x": 2,
+                          "y": 2
+                        },
+                        {
+                          "fill": "$point-0",
+                          "height": 12,
+                          "name": "Core",
+                          "type": "ellipse",
+                          "width": 12,
+                          "x": 4,
+                          "y": 4
+                        }
+                      ],
+                      "height": 20,
+                      "layout": "none",
+                      "name": "ControlPoint",
+                      "type": "frame",
+                      "width": 20,
+                      "x": 40,
+                      "y": 70
+                    },
+                    {
+                      "fill": "#FFFFFF",
+                      "height": 3.2,
+                      "name": "LeaderCore",
+                      "type": "rectangle",
+                      "width": 96,
+                      "x": 50,
+                      "y": 78.4
+                    },
+                    {
+                      "fill": "#FFFFFF",
+                      "height": 1.2,
+                      "name": "LeaderTransition",
+                      "type": "rectangle",
+                      "width": 80,
+                      "x": 146,
+                      "y": 79.4
+                    },
+                    {
+                      "content": "控制点 1",
+                      "fill": "#FFFFFF",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "name": "AreaName",
+                      "type": "text",
+                      "x": 56,
+                      "y": 62
+                    },
+                    {
+                      "fill": "#FFFFFF",
+                      "height": 13,
+                      "name": "HandleCore",
+                      "stroke": "#00000080",
+                      "strokeWidth": 1,
+                      "type": "ellipse",
+                      "width": 13,
+                      "x": 139.5,
+                      "y": 73.5
+                    },
+                    {
+                      "fill": "#FFFFFF",
+                      "height": 13,
+                      "name": "HandleTransition",
+                      "stroke": "#00000080",
+                      "strokeWidth": 1,
+                      "type": "ellipse",
+                      "width": 13,
+                      "x": 219.5,
+                      "y": 73.5
+                    },
+                    {
+                      "children": [
+                        {
+                          "content": "过渡 +250（到 550）",
+                          "fill": "#FFFFFF",
+                          "fontFamily": "Inter",
+                          "fontSize": 10,
+                          "fontWeight": "normal",
+                          "name": "ReadoutText",
+                          "type": "text",
+                          "x": 6,
+                          "y": 3
+                        }
+                      ],
+                      "cornerRadius": 3,
+                      "fill": "#00000099",
+                      "height": 18,
+                      "layout": "none",
+                      "name": "Readout",
+                      "type": "frame",
+                      "width": 104,
+                      "x": 56,
+                      "y": 96
+                    }
+                  ],
+                  "clip": true,
+                  "cornerRadius": 4,
+                  "fill": "$surface-track",
+                  "height": 150,
+                  "layout": "none",
+                  "name": "Canvas",
+                  "type": "frame",
+                  "width": 240
+                }
+              ],
+              "gap": 6,
+              "layout": "vertical",
+              "name": "Scene / ⑨ 拖远手柄",
+              "type": "frame",
+              "width": 240
+            }
+          ],
+          "gap": 16,
+          "name": "Row / 三态",
+          "type": "frame",
+          "width": "fill_container"
+        }
+      ]
     }
   ],
   "x-paintress": {
     "spec": "1",
-    "generator": "paintress/0.8.1",
-    "updated_at": "2026-11-16T15:39:02.321Z",
+    "generator": "paintress/0.9.1",
+    "updated_at": "2026-11-30T10:50:44.117Z",
     "created_at": "2026-11-16T15:39:02.321Z"
   }
 }

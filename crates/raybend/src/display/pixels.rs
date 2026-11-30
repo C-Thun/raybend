@@ -24,8 +24,8 @@ use std::path::Path;
 use crate::error::Result;
 use crate::media::kind::{MediaKind, kind_of_file};
 use crate::thumbnail::render::{
-    DecodeSpec, DecodedSource, PixelOrigin, SCREEN_LONG_EDGE, apply_orientation, decode_file,
-    resize_for_thumb,
+    DecodeSpec, DecodedSource, PixelOrigin, SCREEN_LONG_EDGE, apply_orientation,
+    decode_file_with_priority, resize_for_thumb,
 };
 
 /// 编辑器要的像素档。
@@ -162,13 +162,21 @@ fn is_raw(path: &Path) -> bool {
 /// # Errors
 /// 见上。
 pub fn pixels(path: &Path, size: PixelSize) -> Result<Option<DisplayPixels>> {
+    pixels_with_priority(path, size, crate::raw::DecodePriority::Normal)
+}
+
+pub fn pixels_with_priority(
+    path: &Path,
+    size: PixelSize,
+    priority: crate::raw::DecodePriority,
+) -> Result<Option<DisplayPixels>> {
     // RAW 的档位由 worker 执行（跨进程搬 72MB 再缩很亏）；位图这一层的 `max_edge`
     // 只影响 RAW 那条路，位图统一是「先解出来，再在本地缩」。
     let Some(DecodedSource {
         image,
         orientation,
         source,
-    }) = decode_file(path, size.spec())?
+    }) = decode_file_with_priority(path, size.spec(), priority)?
     else {
         return Ok(None);
     };

@@ -34,11 +34,12 @@
 //! 单测用外部给定的测试向量钉住 `map_pixel_exact`，再逐点比对「LUT 路径 vs 精确路径」
 //! （差不超过 1 级 8bit）—— 所以「快」不会把「对」甩掉。
 
-use super::areas::{AreaKind, LayerStack, PointWeightConfig, point_weight_with};
+use super::areas::{AreaKind, LayerStack, PointWeightConfig, point_weight_at};
 use super::color::{linear_to_srgb, srgb8_to_linear_table, temperature_gain_ratio};
 use super::curve::CurveSet;
 use super::local_tone::{LocalToneRows, LocalToneState};
 use super::params::DevelopParams;
+use std::sync::Arc;
 
 /// **线性 sRGB** 图像（u16 编码：`0..=65535` 对应 `0.0..=1.0`）。
 ///
@@ -651,6 +652,19 @@ impl ChannelLuts {
 /// （实测数字见实施记录）。
 #[must_use]
 pub fn render_rgb16(source: &LinearImage, params: &DevelopParams, curves: &CurveSet) -> Vec<u16> {
+    render_rgb16_cancellable(source, params, curves, None)
+}
+
+#[must_use]
+pub fn render_rgb16_cancellable(
+    source: &LinearImage,
+    params: &DevelopParams,
+    curves: &CurveSet,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Vec<u16> {
+    if cancel.is_some_and(|cancel| cancel()) {
+        return Vec::new();
+    }
     let resolved = Resolved::new(params);
     let luts = ChannelLuts::build(&resolved, curves);
     let baseline_luts = (resolved.highlights > 0.0).then(|| {
@@ -669,12 +683,13 @@ pub fn render_rgb16(source: &LinearImage, params: &DevelopParams, curves: &Curve
         .map_or(1, std::num::NonZeroUsize::get)
         .min(16);
     if threads <= 1 || source.height < 32 {
-        map_rows(
+        map_rows_cancellable(
             &source.rgb,
             &mut out,
             &luts,
             baseline_luts.as_ref(),
             &resolved,
+            cancel,
         );
         return out;
     }
@@ -696,13 +711,17 @@ pub fn render_rgb16(source: &LinearImage, params: &DevelopParams, curves: &Curve
             let baseline_ref = baseline_luts.as_ref();
             let resolved_ref = &resolved;
             scope
-                .spawn(move || map_rows(chunk_in, chunk_out, luts_ref, baseline_ref, resolved_ref));
+                .spawn(move || map_rows_cancellable(chunk_in, chunk_out, luts_ref, baseline_ref, resolved_ref, cancel));
         }
     });
+    if cancel.is_some_and(|cancel| cancel()) {
+        return Vec::new();
+    }
     out
 }
 
 /// 一段像素的逐像素映射（**唯一**的像素循环）。
+#[cfg(test)]
 fn map_rows(
     input: &[u16],
     output: &mut [u16],
@@ -710,14 +729,29 @@ fn map_rows(
     baseline_luts: Option<&ChannelLuts>,
     resolved: &Resolved,
 ) {
+    map_rows_cancellable(input, output, luts, baseline_luts, resolved, None);
+}
+
+fn map_rows_cancellable(
+    input: &[u16],
+    output: &mut [u16],
+    luts: &ChannelLuts,
+    baseline_luts: Option<&ChannelLuts>,
+    resolved: &Resolved,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+) {
     debug_assert_eq!(input.len(), output.len());
     let chroma = resolved.needs_chroma();
-    for (pixel_in, pixel_out) in input
+    for (index, (pixel_in, pixel_out)) in input
         .as_chunks::<3>()
         .0
         .iter()
         .zip(output.as_chunks_mut::<3>().0.iter_mut())
+        .enumerate()
     {
+        if index % 16_384 == 0 && cancel.is_some_and(|cancel| cancel()) {
+            return;
+        }
         let mut display = [
             luts.lookup(0, pixel_in[0]),
             luts.lookup(1, pixel_in[1]),
@@ -951,11 +985,14 @@ struct PreparedArea<'a> {
 enum AreaWeight {
     /// 全图（含默认层）：恒 1
     Full,
-    /// 控制点：冻结的种子向量 + 容差（**没有空间项**）
+    /// 控制点：冻结的种子向量 + 两段范围（**没有空间项**）
     Point {
         seed: [f32; 3],
-        tolerance: f32,
-        /// 容差 → 两个轴的映射（默认 = 固化常量；开发期可被调试面板覆盖）
+        /// 100% 范围的插值位置（`0..1`）
+        core: f32,
+        /// 过渡终点的插值位置（`0..1`）
+        end: f32,
+        /// 位置 → 两个轴的映射（默认 = 固化常量；开发期可被调试面板覆盖）
         config: PointWeightConfig,
     },
 }
@@ -965,8 +1002,8 @@ impl AreaWeight {
     fn at(&self, linear: [f32; 3]) -> f32 {
         match *self {
             Self::Full => 1.0,
-            Self::Point { seed, tolerance, config } => {
-                point_weight_with(seed, tolerance, linear, &config)
+            Self::Point { seed, core, end, config } => {
+                point_weight_at(seed, core, end, linear, &config)
             }
         }
     }
@@ -1005,9 +1042,11 @@ impl<'a> PreparedArea<'a> {
     fn from_area(area: &'a super::areas::AreaLayer, config: PointWeightConfig) -> Self {
         let weight = match area.kind {
             AreaKind::Full => AreaWeight::Full,
-            AreaKind::Point { seed, tolerance, .. } => AreaWeight::Point {
+            AreaKind::Point { seed, core, delta, .. } => AreaWeight::Point {
                 seed,
-                tolerance,
+                // 两个手柄各自一个位置：映射只算这一通，GPU 直接拿位置去 mix。
+                core: PointWeightConfig::position(core),
+                end: PointWeightConfig::position(core + delta),
                 config,
             },
         };
@@ -1093,9 +1132,188 @@ fn encode_and_curve_extended(linear: f32, channel: usize, curves: &CurveSet) -> 
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct GpuAreaLayer {
+    /// `None` = 全图层（权重恒 1）；`Some` = 控制点冻结的种子向量。
+    pub seed: Option<[f32; 3]>,
+    /// 100% 范围的插值位置（`0..1`）—— 已在 CPU 算好，GPU 只 `mix`。
+    pub core_position: f32,
+    /// 过渡终点的插值位置（`0..1`）。
+    pub end_position: f32,
+    pub weight: PointWeightConfig,
+    pub opacity: f32,
+    pub is_default: bool,
+    pub extended_display: bool,
+    pub linear: Option<[Vec<f32>; 3]>,
+    pub display: Option<[Vec<f32>; 3]>,
+    pub baseline: Option<[Vec<f32>; 3]>,
+    pub extended_linear: Option<[Vec<f32>; 3]>,
+    pub extended_display_table: Option<[Vec<f32>; 3]>,
+    pub chroma: Option<(f32, f32)>,
+    pub gains: [f32; 3],
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GpuAreaDescription {
+    /// Arc 让未变化的层连同全部 LUT 表一起复用，而不是每帧复制数十万个 f32。
+    pub layers: Vec<Arc<GpuAreaLayer>>,
+    pub default_index: usize,
+}
+
+/// 生成 area 的 GPU 表。`previous` 带上一份描述的**输入身份与内容**，
+/// 逐层判断能否复用：拖一个控制点时，默认层和其它控制点不再重新建表。
+///
+/// LUT 的具体像素在独立 3D 纹理里；area 描述只依赖「默认层是否有 LUT」，
+/// 所以换 LUT 不必重建曲线表，空 ↔ 非空才需要。
+pub(crate) fn gpu_area_layers(
+    params: &DevelopParams,
+    curves: &CurveSet,
+    stack: &LayerStack,
+    config: PointWeightConfig,
+    lut: Option<&super::lut::LutChain>,
+    previous: Option<(&GpuAreaDescription, &DevelopParams, &CurveSet, &LayerStack, bool)>,
+) -> GpuAreaDescription {
+    let has_lut = lut.is_some_and(|chain| !chain.is_empty());
+    let mut previous_default = previous.and_then(|(description, old_params, old_curves, old_stack, old_has_lut)| {
+        (old_params == params && old_curves == curves && old_has_lut == has_lut)
+            .then(|| description.layers.get(old_stack.default_index))
+            .flatten()
+            .filter(|layer| layer.is_default)
+            .map(Arc::clone)
+    });
+    let layers = layer_order(stack.default_index, stack.len())
+        .map(|source| match source {
+            None => previous_default.take().unwrap_or_else(|| {
+                let layer = PreparedArea::prepare(
+                    Resolved::new(params),
+                    curves,
+                    AreaWeight::Full,
+                    1.0,
+                    lut.filter(|chain| !chain.is_empty()),
+                    None,
+                );
+                Arc::new(gpu_area_layer(layer, true))
+            }),
+            Some(index) => {
+                let area = &stack.areas[index];
+                let reused = previous.and_then(
+                    |(description, _, _, old_stack, _)| {
+                        if old_stack.areas.get(index) != Some(area) {
+                            return None;
+                        }
+                        let old_position = extra_layer_position(old_stack.default_index, index);
+                        let old = description.layers.get(old_position)?;
+                        let expected_config = match area.kind {
+                            AreaKind::Full => PointWeightConfig::default(),
+                            AreaKind::Point { .. } => config,
+                        };
+                        (!old.is_default && old.weight == expected_config)
+                            .then(|| Arc::clone(old))
+                    },
+                );
+                reused.unwrap_or_else(|| {
+                    Arc::new(gpu_area_layer(PreparedArea::from_area(area, config), false))
+                })
+            }
+        })
+        .collect();
+    GpuAreaDescription {
+        layers,
+        default_index: stack.default_index,
+    }
+}
+
+fn gpu_area_layer(layer: PreparedArea<'_>, is_default: bool) -> GpuAreaLayer {
+    let extended_linear = layer.linear.as_ref().map(|_| {
+        std::array::from_fn(|channel| {
+            (0..LUT_LEN)
+                .map(|index| {
+                    let linear = index as f32 / (LUT_LEN - 1) as f32 * 8.0 - 4.0;
+                    chain_linear(linear, layer.resolved.gains[channel], &layer.resolved)
+                })
+                .collect()
+        })
+    });
+    let extended_display_table = layer.display.as_ref().map(|_| {
+        std::array::from_fn(|channel| {
+            (0..LUT_LEN)
+                .map(|index| {
+                    let value = index as f32 / (LUT_LEN - 1) as f32 * 8.0 - 4.0;
+                    let based = layer.curves.base.eval_extended(value);
+                    let composite = layer.curves.rgb.eval_extended(based);
+                    match channel {
+                        0 => layer.curves.r.eval_extended(composite),
+                        1 => layer.curves.g.eval_extended(composite),
+                        _ => layer.curves.b.eval_extended(composite),
+                    }
+                })
+                .collect()
+        })
+    });
+    let (seed, core_position, end_position) = layer.weight.point_parts().map_or(
+        (None, 0.0, 0.0),
+        |(seed, core, end)| (Some(seed), core, end),
+    );
+    GpuAreaLayer {
+        seed,
+        core_position,
+        end_position,
+        weight: layer.weight.config(),
+        opacity: layer.opacity,
+        is_default,
+        extended_display: layer.extended_display,
+        linear: layer.linear.map(|tables| tables.tables),
+        display: layer.display.map(|tables| tables.tables),
+        baseline: layer.baseline.map(|tables| tables.tables),
+        extended_linear,
+        extended_display_table,
+        chroma: layer.chroma.then_some((
+            layer.resolved.saturation,
+            layer.resolved.vibrance,
+        )),
+        gains: layer.resolved.gains,
+    }
+}
+
+impl AreaWeight {
+    /// `(seed, core position, end position)`；全图层没有这两段。
+    fn point_parts(self) -> Option<([f32; 3], f32, f32)> {
+        match self {
+            Self::Full => None,
+            Self::Point { seed, core, end, .. } => Some((seed, core, end)),
+        }
+    }
+
+    fn config(self) -> PointWeightConfig {
+        match self {
+            Self::Full => PointWeightConfig::default(),
+            Self::Point { config, .. } => config,
+        }
+    }
+}
+
 /// **链循环**（`specs/editor-area.md` §4.1）：默认层插在 `default_index` 的位置。
 struct LayerChain<'a> {
     layers: Vec<PreparedArea<'a>>,
+}
+
+/// 列表位置 → 源层：`None` = 默认层，`Some(i)` = `stack.areas[i]`。
+/// CPU 求值与 GPU 表生成共用这一份顺序，不能在 WGSL 描述侧另写一套默认层插入规则。
+fn layer_order(default_index: usize, len: usize) -> impl Iterator<Item = Option<usize>> {
+    let mut extra = 0;
+    (0..len).map(move |position| {
+        if position == default_index {
+            None
+        } else {
+            let index = extra;
+            extra += 1;
+            Some(index)
+        }
+    })
+}
+
+fn extra_layer_position(default_index: usize, extra_index: usize) -> usize {
+    extra_index + usize::from(extra_index >= default_index)
 }
 
 impl<'a> LayerChain<'a> {
@@ -1104,18 +1322,13 @@ impl<'a> LayerChain<'a> {
         stack: &'a LayerStack,
         config: PointWeightConfig,
     ) -> Self {
-        let mut layers = Vec::with_capacity(stack.len());
-        let mut areas = stack.areas.iter();
         let mut default = Some(default);
-        for position in 0..stack.len() {
-            if position == stack.default_index {
-                if let Some(layer) = default.take() {
-                    layers.push(layer);
-                }
-            } else if let Some(area) = areas.next() {
-                layers.push(PreparedArea::from_area(area, config));
-            }
-        }
+        let layers = layer_order(stack.default_index, stack.len())
+            .filter_map(|source| match source {
+                None => default.take(),
+                Some(index) => Some(PreparedArea::from_area(&stack.areas[index], config)),
+            })
+            .collect();
         Self { layers }
     }
 
@@ -1267,6 +1480,9 @@ fn render_layered16(
     stages: &DevelopStages<'_>,
     stack: &LayerStack,
 ) -> Vec<u16> {
+    if stages.cancelled() {
+        return Vec::new();
+    }
     let resolved = Resolved::new(params);
     let default = PreparedArea::prepare(
         resolved,
@@ -1285,7 +1501,7 @@ fn render_layered16(
         .all(|layer| layer.opacity <= 1e-6 || (layer.linear.is_none() && layer.display.is_none()))
     {
         // 退化的**层**省掉了，但 LUT 仍要套（它是默认层那一段的末尾）
-        let mut out = render_rgb16_with_local_tone(source, params, curves, stages.local_tone);
+        let mut out = render_rgb16_with_local_tone_cancellable(source, params, curves, stages.local_tone, stages.cancel);
         if let Some(chain) = stages.lut.filter(|chain| !chain.is_empty()) {
             chain
                 .apply_rgb(&mut out)
@@ -1300,13 +1516,16 @@ fn render_layered16(
         let mut rows = chain
             .local_tone()
             .map(|(state, strength)| LocalToneRows::new(state, strength, source.width, source.height));
-        for (row, (line_in, line_out)) in input
+            for (row, (line_in, line_out)) in input
             .as_chunks::<3>()
             .0
             .chunks(width)
             .zip(output.as_chunks_mut::<3>().0.chunks_mut(width))
             .enumerate()
         {
+            if row % 16 == 0 && stages.cancelled() {
+                return;
+            }
             if let Some(tone) = rows.as_mut() {
                 tone.set_row(first_row + row);
             }
@@ -1350,6 +1569,146 @@ fn render_layered16(
             scope.spawn(move || run_ref(chunk_in, chunk_out, start));
         }
     });
+    if stages.cancelled() {
+        return Vec::new();
+    }
+    out
+}
+
+/// V2 工作图的 f32 层链：层内求值仍由 [`LayerChain`] 唯一执行，
+/// 外侧不再经过 u16 / 0..1 中转，输出直接转为 Rec.2020 线性。
+#[must_use]
+pub(crate) fn render_layered_working_f32(
+    source: &super::working::WorkingReferenceImage,
+    params: &DevelopParams,
+    curves: &CurveSet,
+    stages: &DevelopStages<'_>,
+    stack: &LayerStack,
+) -> Vec<f32> {
+    if stages.cancelled() {
+        return Vec::new();
+    }
+    let warped = stages
+        .lens
+        .filter(|map| !map.is_identity())
+        .map(|map| super::lens::warp_rgb(source.view(), map));
+    let view = warped.as_deref().map_or_else(
+        || source.view(),
+        |rgb| super::sample::RgbView { rgb, ..source.view() },
+    );
+    let denoised = stages
+        .denoise
+        .filter(|plan| !plan.is_identity())
+        .map(|plan| match stages.nr_method {
+            super::denoise::NrMethod::Fast => super::denoise::denoise_rgb(view, plan),
+            super::denoise::NrMethod::High => super::bm3d::denoise_high_rgb(
+                view,
+                plan,
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .expect("not cancelled"),
+        });
+    let input = denoised.as_deref().unwrap_or(view.rgb);
+    let resolved = Resolved::new(params);
+    let default = PreparedArea::prepare(
+        resolved,
+        curves,
+        AreaWeight::Full,
+        1.0,
+        stages.lut.filter(|chain| !chain.is_empty()),
+        stages.local_tone.filter(|(_, strength)| *strength > 0.0),
+    );
+    let chain = LayerChain::build(default, stack, stages.weight);
+    let decode = DecodeLut::build();
+    let width = source.width as usize;
+    let mut out = vec![0.0_f32; input.len()];
+    let run = |input: &[f32], output: &mut [f32], first_row: usize| {
+        let mut rows = chain
+            .local_tone()
+            .map(|(state, strength)| LocalToneRows::new(state, strength, source.width, source.height));
+        for (row, (line_in, line_out)) in input
+            .as_chunks::<3>()
+            .0
+            .chunks(width)
+            .zip(output.as_chunks_mut::<3>().0.chunks_mut(width))
+            .enumerate()
+        {
+            if row % 16 == 0 && stages.cancelled() {
+                return;
+            }
+            if let Some(tone) = rows.as_mut() {
+                tone.set_row(first_row + row);
+            }
+            for (x, (pixel_in, pixel_out)) in line_in.iter().zip(line_out.iter_mut()).enumerate() {
+                let display = chain.eval(*pixel_in, x, &mut rows, &decode);
+                let linear = [
+                    decode_signed(display[0]),
+                    decode_signed(display[1]),
+                    decode_signed(display[2]),
+                ];
+                *pixel_out = super::color::mat3_vec3(
+                    crate::color::working::LINEAR_SRGB_TO_REC2020,
+                    linear,
+                );
+            }
+        }
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(16);
+    if threads <= 1 || source.height < 32 {
+        run(input, &mut out, 0);
+    } else {
+        let rows_per_chunk = (source.height as usize).div_ceil(threads);
+        std::thread::scope(|scope| {
+            let mut remaining_in = input;
+            let mut remaining_out = out.as_mut_slice();
+            let mut first_row = 0usize;
+            while !remaining_out.is_empty() {
+                let rows = (remaining_out.len() / (width * 3)).min(rows_per_chunk).max(1);
+                let take = rows * width * 3;
+                let (chunk_out, rest_out) = remaining_out.split_at_mut(take);
+                let (chunk_in, rest_in) = remaining_in.split_at(take);
+                remaining_in = rest_in;
+                remaining_out = rest_out;
+                let start = first_row;
+                first_row += rows;
+                let run_ref = &run;
+                scope.spawn(move || run_ref(chunk_in, chunk_out, start));
+            }
+        });
+    }
+    if stages.cancelled() {
+        return Vec::new();
+    }
+    if let Some(plan) = stages.sharpen.filter(|plan| !plan.is_identity()) {
+        for pixel in out.as_chunks_mut::<3>().0 {
+            let linear = super::color::mat3_vec3(
+                crate::color::working::LINEAR_REC2020_TO_SRGB,
+                *pixel,
+            );
+            *pixel = [
+                encode_signed(linear[0]),
+                encode_signed(linear[1]),
+                encode_signed(linear[2]),
+            ];
+        }
+        super::sharpen::sharpen_display(&mut out, source.width, source.height, plan);
+        for pixel in out.as_chunks_mut::<3>().0 {
+            let linear = [
+                decode_signed(pixel[0]),
+                decode_signed(pixel[1]),
+                decode_signed(pixel[2]),
+            ];
+            *pixel = super::color::mat3_vec3(
+                crate::color::working::LINEAR_SRGB_TO_REC2020,
+                linear,
+            );
+        }
+    }
+    if stages.cancelled() {
+        return Vec::new();
+    }
     out
 }
 
@@ -1481,11 +1840,22 @@ pub fn render_rgb16_with_local_tone(
     curves: &CurveSet,
     local: Option<(&LocalToneState, f32)>,
 ) -> Vec<u16> {
+    render_rgb16_with_local_tone_cancellable(source, params, curves, local, None)
+}
+
+#[must_use]
+pub fn render_rgb16_with_local_tone_cancellable(
+    source: &LinearImage,
+    params: &DevelopParams,
+    curves: &CurveSet,
+    local: Option<(&LocalToneState, f32)>,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Vec<u16> {
     let Some((state, strength)) = local else {
-        return render_rgb16(source, params, curves);
+        return render_rgb16_cancellable(source, params, curves, cancel);
     };
     if strength <= 0.0 || strength.is_nan() {
-        return render_rgb16(source, params, curves);
+        return render_rgb16_cancellable(source, params, curves, cancel);
     }
     let resolved = Resolved::new(params);
     let baseline_chain = (resolved.highlights > 0.0).then(|| {
@@ -1504,6 +1874,7 @@ pub fn render_rgb16_with_local_tone(
         chroma: resolved.needs_chroma(),
         width: source.width as usize,
         height: source.height as usize,
+        cancel,
     };
     let mut out = vec![0u16; source.rgb.len()];
     let threads = std::thread::available_parallelism()
@@ -1511,6 +1882,9 @@ pub fn render_rgb16_with_local_tone(
         .min(16);
     if threads <= 1 || pass.height < 32 {
         pass.run(&source.rgb, &mut out, 0);
+        if cancel.is_some_and(|cancel| cancel()) {
+            return Vec::new();
+        }
         return out;
     }
     let rows_per_chunk = pass.height.div_ceil(threads);
@@ -1533,6 +1907,9 @@ pub fn render_rgb16_with_local_tone(
             scope.spawn(move || pass_ref.run(chunk_in, chunk_out, start));
         }
     });
+    if cancel.is_some_and(|cancel| cancel()) {
+        return Vec::new();
+    }
     out
 }
 
@@ -1573,6 +1950,14 @@ pub struct DevelopStages<'a> {
     ///
     /// 默认就是固化常量；开发期的调试面板可以逐次覆盖它（只在编辑器真帧那条路上生效）。
     pub weight: PointWeightConfig,
+    /// 交互会话的协作式取消；导出/定稿为 `None`，永远完整执行。
+    pub cancel: Option<&'a (dyn Fn() -> bool + Sync)>,
+}
+
+impl DevelopStages<'_> {
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel.is_some_and(|cancel| cancel())
+    }
 }
 
 /// **从编辑参数里解析出来的可选阶段**（显影线程与缩略图**共用一份**，免得两处各拼一遍 ——
@@ -1630,11 +2015,17 @@ pub fn render_develop16(
     curves: &CurveSet,
     stages: &DevelopStages<'_>,
 ) -> Vec<u16> {
+    if stages.cancelled() {
+        return Vec::new();
+    }
     let warped = stages
         .lens
         .filter(|map| !map.is_identity())
         .map(|map| super::lens::warp_lens(source, map));
     let source = warped.as_ref().unwrap_or(source);
+    if stages.cancelled() {
+        return Vec::new();
+    }
     let denoised = stages
         .denoise
         .filter(|plan| !plan.is_identity())
@@ -1646,13 +2037,16 @@ pub fn render_develop16(
             }
         });
     let source = denoised.as_ref().unwrap_or(source);
+    if stages.cancelled() {
+        return Vec::new();
+    }
     let layered = stages.areas.filter(|stack| !stack.is_degenerate());
     let mut out = match layered {
         // 有额外层：一条链一次算完（LUT 在默认层那一段的末尾，已在链里）
         Some(stack) => render_layered16(source, params, curves, stages, stack),
         None => {
             let mut out =
-                render_rgb16_with_local_tone(source, params, curves, stages.local_tone);
+                render_rgb16_with_local_tone_cancellable(source, params, curves, stages.local_tone, stages.cancel);
             // LUT = **默认层那一段的末尾**（§4.7）：默认层在第 1 位时它就落在锐化之前。
             if let Some(chain) = stages.lut.filter(|chain| !chain.is_empty()) {
                 chain
@@ -1662,8 +2056,14 @@ pub fn render_develop16(
             out
         }
     };
+    if stages.cancelled() {
+        return Vec::new();
+    }
     if let Some(plan) = stages.sharpen.filter(|plan| !plan.is_identity()) {
         super::sharpen::sharpen_display(&mut out, source.width, source.height, plan);
+    }
+    if stages.cancelled() {
+        return Vec::new();
     }
     out
 }
@@ -1679,6 +2079,7 @@ struct LocalPass<'a> {
     chroma: bool,
     width: usize,
     height: usize,
+    cancel: Option<&'a (dyn Fn() -> bool + Sync)>,
 }
 
 impl LocalPass<'_> {
@@ -1693,6 +2094,9 @@ impl LocalPass<'_> {
         let input_rows = input.as_chunks::<3>().0.chunks(self.width);
         let output_rows = output.as_chunks_mut::<3>().0.chunks_mut(self.width);
         for (local_row, (line_in, line_out)) in input_rows.zip(output_rows).enumerate() {
+            if local_row % 16 == 0 && self.cancel.is_some_and(|cancel| cancel()) {
+                return;
+            }
             rows.set_row(first_row + local_row);
             for (x, (pixel_in, pixel_out)) in line_in.iter().zip(line_out.iter_mut()).enumerate() {
                 let chained = [
@@ -1777,6 +2181,26 @@ mod tests {
             params.set(id, *value).expect("测试参数要合法");
         }
         params
+    }
+
+    #[test]
+    fn cancelled_develop_returns_no_partial_frame() {
+        let source = LinearImage::new(256, 256, vec![32768; 256 * 256 * 3]).unwrap();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let cancel = || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2
+        };
+        let out = render_develop16(
+            &source,
+            &params(&[("exposure", 1.0)]),
+            &CurveSet::identity(),
+            &DevelopStages {
+                cancel: Some(&cancel),
+                ..DevelopStages::default()
+            },
+        );
+        assert!(out.is_empty(), "取消后不能返回部分像素");
+        assert!(calls.load(std::sync::atomic::Ordering::Relaxed) > 0);
     }
 
     #[test]
@@ -2738,7 +3162,8 @@ mod tests {
 
     fn point_area(
         seed: [f32; 3],
-        tolerance: f32,
+        core: f32,
+        delta: f32,
         params: &[(&str, f64)],
     ) -> super::super::areas::AreaSpec {
         let mut area = full_area(params);
@@ -2746,7 +3171,8 @@ mod tests {
             x: 0.5,
             y: 0.5,
             seed,
-            tolerance,
+            core,
+            delta,
         };
         area
     }
@@ -2766,6 +3192,112 @@ mod tests {
             }
         }
         LinearImage::new(16, 16, rgb).expect("形状对得上")
+    }
+
+    #[test]
+    fn gpu_area_tables_reuse_only_unchanged_semantic_layers() {
+        let global = params(&[("exposure", 0.2), ("contrast", 10.0)]);
+        let curves = CurveSet::identity();
+        let old_stack = layer_stack(
+            vec![
+                point_area([0.4, 0.0, 0.0], 300.0, 100.0, &[("exposure", 0.3)]),
+                full_area(&[("saturation", 20.0)]),
+                point_area([0.7, 0.1, -0.1], 500.0, 150.0, &[("contrast", 15.0)]),
+            ],
+            Some(1),
+        );
+        let old = gpu_area_layers(
+            &global,
+            &curves,
+            &old_stack,
+            PointWeightConfig::default(),
+            None,
+            None,
+        );
+
+        // 只改第 2 个额外地：默认层与其它两层必须连同大表一起复用。
+        let mut changed_stack = old_stack.clone();
+        changed_stack.areas[1]
+            .params
+            .set("saturation", 35.0)
+            .expect("测试参数要合法");
+        let changed = gpu_area_layers(
+            &global,
+            &curves,
+            &changed_stack,
+            PointWeightConfig::default(),
+            None,
+            Some((&old, &global, &curves, &old_stack, false)),
+        );
+        let full_rebuild = gpu_area_layers(
+            &global,
+            &curves,
+            &changed_stack,
+            PointWeightConfig::default(),
+            None,
+            None,
+        );
+        for position in 0..changed_stack.len() {
+            assert_eq!(
+                changed.layers[position].as_ref(),
+                full_rebuild.layers[position].as_ref(),
+                "复用不能改变第 {} 层内容",
+                position + 1
+            );
+        }
+        assert!(Arc::ptr_eq(
+            &old.layers[old_stack.default_index],
+            &changed.layers[changed_stack.default_index]
+        ));
+        let changed_position = extra_layer_position(changed_stack.default_index, 1);
+        for extra in 0..changed_stack.areas.len() {
+            let old_position = extra_layer_position(old_stack.default_index, extra);
+            let new_position = extra_layer_position(changed_stack.default_index, extra);
+            assert_eq!(
+                Arc::ptr_eq(&old.layers[old_position], &changed.layers[new_position]),
+                extra != 1,
+                "只有改过的额外地应重建"
+            );
+        }
+        assert!(!Arc::ptr_eq(
+            &old.layers[extra_layer_position(old_stack.default_index, 1)],
+            &changed.layers[changed_position]
+        ));
+
+        // 改全局参数只重建默认层；移动默认层的位置也不该重建任何表。
+        let new_global = params(&[("exposure", 0.8), ("contrast", 10.0)]);
+        let global_changed = gpu_area_layers(
+            &new_global,
+            &curves,
+            &changed_stack,
+            PointWeightConfig::default(),
+            None,
+            Some((&changed, &global, &curves, &changed_stack, false)),
+        );
+        assert!(!Arc::ptr_eq(
+            &changed.layers[changed_stack.default_index],
+            &global_changed.layers[changed_stack.default_index]
+        ));
+        let mut moved_stack = changed_stack.clone();
+        moved_stack.default_index = 0;
+        let moved = gpu_area_layers(
+            &new_global,
+            &curves,
+            &moved_stack,
+            PointWeightConfig::default(),
+            None,
+            Some((&global_changed, &new_global, &curves, &changed_stack, false)),
+        );
+        assert!(Arc::ptr_eq(
+            &global_changed.layers[changed_stack.default_index],
+            &moved.layers[moved_stack.default_index]
+        ));
+        for extra in 0..changed_stack.areas.len() {
+            assert!(Arc::ptr_eq(
+                &global_changed.layers[extra_layer_position(changed_stack.default_index, extra)],
+                &moved.layers[extra_layer_position(moved_stack.default_index, extra)]
+            ));
+        }
     }
 
     /// **退化等价**：多一层「什么都不做」的层，逐位等于单层快路径。
@@ -2913,17 +3445,29 @@ mod tests {
         assert_ne!(a, b, "曝光→反差 与 反差→曝光 必须是两种结果");
     }
 
-    /// **容差变大 ⇒ 受影响的像素变多**（权重单调）。
+    /// **远点外拉 ⇒ 更远的像素被带上**（近点不动）。
+    ///
+    /// 用**纯灰渐变**：两轴相乘时色相轴会先成为闸门，彩色渐变上「只改亮度轴」
+    /// 的单调性会被色相闸门挡住（同一条 seed 下看不出差别）。
+    /// 种子钉在暗端、观察亮端：亮端压暗的变化量大，不会被 16bit 量化吃掉。
     #[test]
-    fn larger_tolerance_affects_more_pixels() {
-        let source = gradient_image();
+    fn larger_transition_affects_more_pixels() {
+        let mut rgb = Vec::new();
+        for _ in 0..16u32 {
+            for x in 0..16u32 {
+                let luma = linear(0.02 + 0.88 * (x as f32 / 15.0));
+                rgb.extend([luma, luma, luma]);
+            }
+        }
+        let source = LinearImage::new(16, 16, rgb).expect("灰渐变");
         let params = DevelopParams::new(None);
         let curves = CurveSet::identity();
         let base = render_develop16(&source, &params, &curves, &DevelopStages::default());
-        let seed = super::super::areas::feature_vector([0.5, 0.5, 0.5]);
-        let affected = |tolerance: f32| {
+        // 种子钉在暗端（线性 0.02 ⇒ Y′≈0.153）：最亮那一列离它最远。
+        let seed = super::super::areas::feature_vector([0.02, 0.02, 0.02]);
+        let render = |delta: f32| {
             let stack = layer_stack(
-                vec![point_area(seed, tolerance, &[("exposure", 0.5)])],
+                vec![point_area(seed, 300.0, delta, &[("exposure", -0.4)])],
                 None,
             );
             let stages = DevelopStages {
@@ -2931,21 +3475,22 @@ mod tests {
                 ..DevelopStages::default()
             };
             render_develop16(&source, &params, &curves, &stages)
-                .iter()
-                .zip(&base)
-                .filter(|(after, before)| after != before)
-                .count()
         };
-        // 容差是 100..1000 的**数值域**（映射到两个轴的区间见 `POINT_WEIGHT_CONFIG`）。
-        // 这两个取值让「小」只圈住种子附近、「大」明显更宽但还不到全图。
-        let small = affected(300.0);
-        let large = affected(700.0);
-        assert!(small > 0, "种子附近必须真的改到像素");
+        let near = 0; // 第一列（线性 0.02）：就是种子所在
+        let far = 15 * 3; // 最后一列（线性 0.90）：离种子最远
+        let narrow = render(50.0);
+        let wide = render(400.0);
+        assert_ne!(narrow[near], base[near], "近点圈住的像素必须被改到");
+        let narrow_delta = i32::from(narrow[far]) - i32::from(base[far]);
+        let wide_delta = i32::from(wide[far]) - i32::from(base[far]);
         assert!(
-            large > small,
-            "容差变大要让更多像素进入（300 → {small}，700 → {large}）"
+            narrow_delta.abs() <= 1,
+            "差值 50 时，最亮那一列还在过渡终点之外（最多一个量化级，实际 {narrow_delta}）"
         );
-        assert!(large < base.len(), "容差再大也不该命中全部像素");
+        assert!(
+            wide_delta.abs() > 100,
+            "远点拉到 400 后，最亮那一列必须明显进入渐变带（实际 {wide_delta}）"
+        );
     }
 
     /// **没有空间项**：采样位（`x` / `y`）怎么动，画面都逐位一样。
@@ -2962,7 +3507,9 @@ mod tests {
                 x,
                 y,
                 seed: [0.4, 0.55, 0.5],
-                tolerance: 0.2,
+                tolerance: 200.0,
+                core: None,
+                delta: None,
             },
             name: String::new(),
             enabled: true,

@@ -102,10 +102,22 @@ impl From<DevelopStack> for DevelopStackDto {
             nr_method: stack.nr_method.map(|method| method.as_str().to_string()),
             geometry: stack.geometry,
             auto_adjust: stack.auto_adjust,
-            areas: Some(stack.areas),
+            // 旧形状的控制点在这里补齐两个手柄值：前端只认 `core` / `delta`，
+            // 迁移规则仍然只有 `Develop::point_range` 那一处。
+            areas: Some(stack.areas.into_iter().map(normalized_area).collect()),
             default_index: stack.default_index,
         }
     }
+}
+
+/// 出站前的**唯一**补齐点：旧控制点（只有 `tolerance`）也带上一对范围值。
+fn normalized_area(mut area: raybend::store::develop::Area) -> raybend::store::develop::Area {
+    if let Some((core, end)) = area.point_range()
+        && !area.has_point_range()
+    {
+        area.set_point_range(core, end - core);
+    }
+    area
 }
 
 impl DevelopStackDto {
@@ -617,6 +629,7 @@ pub async fn develop_edit_target<R: Runtime>(
 pub async fn develop_preview_refresh<R: Runtime>(
     app: AppHandle<R>,
     path: String,
+    editor_session: Option<u64>,
 ) -> Result<bool, String> {
     let handle = app.clone();
     blocking(move || {
@@ -634,19 +647,37 @@ pub async fn develop_preview_refresh<R: Runtime>(
          */
         let key = latest_preview_key(&asset.repository_id, asset.asset_id, &stack)?;
         let queue = handle.state::<crate::work::WorkQueue>();
+        let scope = editor_session.map_or(
+            crate::work::WorkScope::Global,
+            crate::work::WorkScope::Editor,
+        );
         let task_app = handle.clone();
-        queue.run(crate::work::Priority::Warm, key, move |_token| {
-            crate::thumbs::render_latest_cached(&task_app, &asset, &stack)?;
+        queue.run_scoped(crate::work::Priority::Warm, scope, key, move |token| {
+            if token.cancelled() {
+                return Err("任务已取消".to_string());
+            }
+            crate::thumbs::render_latest_cached(
+                &task_app,
+                &asset,
+                &stack,
+                raybend::raw::DecodePriority::Low,
+                Some(token),
+            )?;
             let db = task_app
                 .state::<crate::browse::BrowseState>()
                 .library_thumbs(&task_app, &asset.repository_id)?;
             let source = source_path_of(&task_app, &asset, stack.source_base)
                 .ok_or("最新编辑源不可用")?;
             let variant = latest_variant(&stack)?;
+            if token.cancelled() {
+                return Err("任务已取消".to_string());
+            }
             // 只备缩略图那一档（384）—— 胶片带也吃它（192 那一档 2026-10-11 取消）
-            crate::thumbs::render_profile_thumb(
+            crate::thumbs::render_profile_thumb_cancellable(
                 &task_app, &db, &asset, &source, &stack,
                 raybend::thumbnail::SizeClass::Grid, Some(&variant),
+                raybend::raw::DecodePriority::Low,
+                Some(token),
             )
             .map_err(|e| e.to_string())?;
             Ok(())
@@ -1131,7 +1162,9 @@ mod geometry_tests {
                     x: 0.4,
                     y: 0.6,
                     seed: [0.3, 0.05, 0.0],
-                    tolerance: 300.0,
+                    tolerance: 400.0,
+                    core: Some(300.0),
+                    delta: Some(100.0),
                 },
                 &[("saturation", 30.0)],
             );
@@ -1154,7 +1187,9 @@ mod geometry_tests {
                 x: 0.4,
                 y: 0.6,
                 seed: [0.3, 0.05, 0.0],
-                tolerance: 650.0,
+                tolerance: 800.0,
+                core: Some(500.0),
+                delta: Some(300.0),
             };
             let added = area(4, "新的", AreaKind::Full, &[("highlights", -30.0)]);
             let after = DevelopStack {

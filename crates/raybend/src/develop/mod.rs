@@ -53,8 +53,9 @@ pub mod sample;
 pub mod working;
 
 pub use areas::{
-    AreaKind, AreaSpec, Band, LayerStack, PointWeightConfig, TOLERANCE_DEFAULT, TOLERANCE_MAX,
-    TOLERANCE_MIN, feature_vector, point_weight, point_weight_with,
+    AreaKind, AreaSpec, Band, CORE_DEFAULT, CORE_MAX, CORE_MIN, DELTA_DEFAULT, DELTA_MAX,
+    DELTA_MIN, LayerStack, PointWeightConfig, TOLERANCE_MAX, TOLERANCE_MIN, feature_vector,
+    legacy_point_range, point_weight, point_weight_at, point_weight_with,
 };
 pub use color::{linear_to_srgb, srgb_to_linear, temperature_gain_ratio};
 pub use curve::{Curve, CurveChannel, CurveSet};

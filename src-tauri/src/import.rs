@@ -679,7 +679,13 @@ fn consume_source_images<R: Runtime>(app: &AppHandle<R>, catalog: &std::sync::Ar
             let asset = crate::develop::resolve_asset(app, &path).ok_or("缩略图任务找不到资产")?;
             if asset.repository_id != repo { return Err("缩略图任务的库身份不匹配".to_string()); }
             if raybend::store::develop::EditBase::of_file(&path) == raybend::store::develop::EditBase::Sooc {
-                crate::thumbs::prepare_source_images(app, &asset, raybend::store::develop::EditBase::Sooc)?;
+                let token = crate::work::CancelToken::new();
+                crate::thumbs::prepare_source_images(
+                    app,
+                    &asset,
+                    raybend::store::develop::EditBase::Sooc,
+                    &token,
+                )?;
             } else {
                 // RAW-only 导入只备小图。真实 RAW 原始快照推迟到明确进入编辑。
                 let db = app

@@ -17,6 +17,7 @@
  */
 
 import type { MessageKey } from "../../i18n/index.ts";
+import { POINT_RANGE_DEFAULT } from "../../lib/mask-debug.ts";
 // `with { type: "json" }` 不是多余的：`node --test` 跑单测时（`pnpm test`）
 // 没有它就报 ERR_IMPORT_ATTRIBUTE_MISSING —— Vite 那边两种写法都认。
 import contract from "../../../crates/raybend/assets/develop-params.json" with { type: "json" };
@@ -209,18 +210,29 @@ function maskParam(id: string): ContractParam {
   return found;
 }
 
-/** 控制点容差（0..100 的界面口径；层里存的是 `0..1`）。 */
-export const POINT_TOLERANCE = Object.freeze({
+/**
+ * 控制点两个手柄共用的**数值域**（100..1000）。
+ *
+ * 白线长度、拖手柄的像素换算都按这套数字说话；两个手柄各自的产品范围
+ * （`core` / `delta`）在 `lib/mask-debug.ts` 里，可被开发面板覆盖。
+ */
+export const POINT_RANGE = Object.freeze({
   min: maskParam("areaTolerance").min,
   max: maskParam("areaTolerance").max,
-  step: maskParam("areaTolerance").step,
-  /**
-   * **创建时的默认容差**（直接就是层里存的数值：100..1000，默认 300）。
-   *
-   * 界面上的白线长度、拖手柄的换算都按这套数字说话；映射到实际的
-   * 亮度/色相区间由 Rust 的 `PointWeightConfig` 决定。
-   */
-  default: maskParam("areaTolerance").default,
+});
+
+/** **100% 范围**（近手柄）的默认产品范围与初始值（调试面板可覆盖）。 */
+export const POINT_CORE = Object.freeze({
+  min: POINT_RANGE_DEFAULT.coreMin,
+  max: POINT_RANGE_DEFAULT.coreMax,
+  initial: POINT_RANGE_DEFAULT.coreInitial,
+});
+
+/** **过渡差值**（远手柄 − 近手柄）的默认产品范围与初始值。 */
+export const POINT_DELTA = Object.freeze({
+  min: POINT_RANGE_DEFAULT.deltaMin,
+  max: POINT_RANGE_DEFAULT.deltaMax,
+  initial: POINT_RANGE_DEFAULT.deltaInitial,
 });
 
 /** 层不透明度（0..100 的界面口径）。 */

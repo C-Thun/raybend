@@ -11,10 +11,12 @@
 //! 为什么要有它：`AGENTS.md` §2.8 —— 交互帧率这类东西 Agent 只能量数字、不能下结论，
 //! 但**数字必须是真的**。实施记录里的耗时就是这里跑出来的。
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
 use raybend::develop::denoise::denoise_fast;
+use raybend::develop::{AreaKind, AreaSpec, LayerStack};
 use raybend::develop::lens::{LensMap, warp_lens};
 use raybend::develop::{
     CurveSet, DevelopParams, DevelopPlans, DevelopStages, LinearImage, render_develop, render_rgb8,
@@ -69,6 +71,29 @@ fn time(label: &str, source: &LinearImage, params: &DevelopParams, curves: &Curv
         megapixels,
         millis / megapixels
     );
+}
+
+fn area_layers(count: usize) -> LayerStack {
+    let specs = (0..count)
+        .map(|index| AreaSpec {
+            kind: if index % 2 == 0 {
+                AreaKind::Point {
+                    x: 0.5,
+                    y: 0.5,
+                    seed: [0.5, 0.0, 0.0],
+                    core: 300.0,
+                    delta: 100.0,
+                }
+            } else {
+                AreaKind::Full
+            },
+            enabled: true,
+            opacity: 1.0,
+            params: BTreeMap::from([("exposure".to_string(), 0.2)]),
+            curves: BTreeMap::new(),
+        })
+        .collect::<Vec<_>>();
+    LayerStack::from_specs(&specs, None, Some(5200.0)).expect("基准层合法")
 }
 
 /// 量一趟 `render_develop`（可选阶段全在里面）。
@@ -158,6 +183,21 @@ fn main() {
     time("1:1 档 6000×4000 · 全部调性", &full, &all_tone, &curves);
     time("1:1 档 6000×4000 · 带色度", &full, &with_chroma, &curves);
     time("1:1 档 6000×4000 · 缩到预览档", &full, &default, &curves);
+
+    println!("\n── area 层链（控制点 / 全图交替）──");
+    for count in [1, 3, 32] {
+        let layers = area_layers(count);
+        time_with(
+            &format!("1:1 档 6000×4000 · {count} 个额外 area 层"),
+            &full,
+            &all_tone,
+            &curves,
+            &DevelopStages {
+                areas: Some(&layers),
+                ..DevelopStages::default()
+            },
+        );
+    }
 
     // ── M3-W4：可选阶段（镜头 / 降噪 / 锐化）的代价 ──
     println!("\n── 可选阶段（M3-W4）──");

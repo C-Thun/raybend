@@ -29,8 +29,34 @@ export interface MaskWeightConfig {
   chromaEnd: [number, number];
 }
 
-/** 调试面板的完整状态 = 权重参数 + 两个纯界面参数。 */
-export interface MaskDebugState extends MaskWeightConfig {
+/**
+ * 两个手柄的**产品范围**（`core` = 100% 范围，`delta` = 过渡差值）。
+ *
+ * 这是唯一一份默认值：界面夹取、落点初值都读 `maskPointRange()`（开发期可覆盖）。
+ */
+export const POINT_RANGE_DEFAULT = Object.freeze({
+  coreMin: 100,
+  coreMax: 600,
+  coreInitial: 300,
+  deltaMin: 50,
+  deltaMax: 500,
+  deltaInitial: 100,
+});
+
+export interface PointRangeConfig {
+  coreMin: number;
+  coreMax: number;
+  coreInitial: number;
+  deltaMin: number;
+  deltaMax: number;
+  deltaInitial: number;
+}
+
+/** 送给 Rust 的完整覆盖：物理映射 + 两个手柄的产品范围。 */
+export interface MaskRuntimeConfig extends MaskWeightConfig, PointRangeConfig {}
+
+/** 调试面板的完整状态 = 运行时覆盖 + 两个纯界面参数。 */
+export interface MaskDebugState extends MaskRuntimeConfig {
   /** 白线最短（容差 100 时，屏幕像素） */
   lineMin: number;
   /** 白线最长（容差 1000 时） */
@@ -70,13 +96,61 @@ export function setMaskDebug(next: MaskDebugState | null): void {
   }
 }
 
-/** 载荷里要带的那一份（去掉两个纯界面参数）。 */
-export function maskWeightPayload(): MaskWeightConfig | null {
+/** 载荷里要带的那一份（去掉两个纯界面线长）。 */
+export function maskWeightPayload(): MaskRuntimeConfig | null {
   if (!IS_DEV) return null;
   const current = state();
   if (current === null) return null;
-  const { lumaCore, lumaEnd, chromaCore, chromaEnd } = current;
-  return { lumaCore, lumaEnd, chromaCore, chromaEnd };
+  const {
+    lumaCore,
+    lumaEnd,
+    chromaCore,
+    chromaEnd,
+    coreMin,
+    coreMax,
+    coreInitial,
+    deltaMin,
+    deltaMax,
+    deltaInitial,
+  } = current;
+  return {
+    lumaCore,
+    lumaEnd,
+    chromaCore,
+    chromaEnd,
+    coreMin,
+    coreMax,
+    coreInitial,
+    deltaMin,
+    deltaMax,
+    deltaInitial,
+  };
+}
+
+/** 两个手柄的范围（没有调试值时用默认）。 */
+export function maskPointRange(): PointRangeConfig {
+  if (!IS_DEV) return { ...POINT_RANGE_DEFAULT };
+  const current = state();
+  const deltaMin = Math.max(50, current?.deltaMin ?? POINT_RANGE_DEFAULT.deltaMin);
+  const coreInitial = Math.min(
+    1000 - deltaMin,
+    current?.coreInitial ?? POINT_RANGE_DEFAULT.coreInitial,
+  );
+  return {
+    coreMin: current?.coreMin ?? POINT_RANGE_DEFAULT.coreMin,
+    coreMax: current?.coreMax ?? POINT_RANGE_DEFAULT.coreMax,
+    coreInitial,
+    deltaMin,
+    // 差值上限还受结构约束 `core + delta ≤ 1000`，且不能低于 deltaMin。
+    deltaMax: Math.max(
+      deltaMin,
+      Math.min(
+        current?.deltaMax ?? POINT_RANGE_DEFAULT.deltaMax,
+        1000 - coreInitial,
+      ),
+    ),
+    deltaInitial: current?.deltaInitial ?? POINT_RANGE_DEFAULT.deltaInitial,
+  };
 }
 
 /** 白线长度的当前端点（没有调试值时用默认）。 */
@@ -95,7 +169,17 @@ function readStored(): MaskDebugState | null {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw === null) return null;
     const parsed: unknown = JSON.parse(raw);
-    return isState(parsed) ? parsed : null;
+    if (!isState(parsed)) return null;
+    // 旧版本存过没有手柄范围的状态：缺的字段用默认补上，不丢已调好的权重。
+    return {
+      ...parsed,
+      coreMin: parsed.coreMin ?? POINT_RANGE_DEFAULT.coreMin,
+      coreMax: parsed.coreMax ?? POINT_RANGE_DEFAULT.coreMax,
+      coreInitial: parsed.coreInitial ?? POINT_RANGE_DEFAULT.coreInitial,
+      deltaMin: parsed.deltaMin ?? POINT_RANGE_DEFAULT.deltaMin,
+      deltaMax: parsed.deltaMax ?? POINT_RANGE_DEFAULT.deltaMax,
+      deltaInitial: parsed.deltaInitial ?? POINT_RANGE_DEFAULT.deltaInitial,
+    };
   } catch {
     return null;
   }
@@ -111,6 +195,10 @@ function isState(value: unknown): value is MaskDebugState {
   };
   const scalar = (key: string): boolean =>
     typeof record[key] === "number" && Number.isFinite(record[key] as number);
+  // 手柄范围是后加的：缺省合法（读的时候用默认补），写进来的就必须是有限数。
+  const optional = (key: string): boolean =>
+    record[key] === undefined || scalar(key);
   return pair("lumaCore") && pair("lumaEnd") && pair("chromaCore") && pair("chromaEnd")
-    && scalar("lineMin") && scalar("lineMax");
+    && scalar("lineMin") && scalar("lineMax")
+    && ["coreMin", "coreMax", "coreInitial", "deltaMin", "deltaMax", "deltaInitial"].every(optional);
 }

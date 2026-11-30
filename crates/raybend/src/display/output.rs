@@ -258,6 +258,21 @@ pub fn render_working_params(
     geometry: Option<crate::develop::geometry::EditGeometry>, max_edge: u32,
     areas: Option<&crate::develop::LayerStack>,
 ) -> Result<crate::color::working::WorkingImage> {
+    render_working_params_cancellable(
+        source, params, curves, nr_method, lens, lut, geometry, max_edge, areas, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_working_params_cancellable(
+    source: &crate::develop::working::WorkingReferenceImage,
+    params: &crate::develop::DevelopParams, curves: &crate::develop::CurveSet,
+    nr_method: crate::develop::denoise::NrMethod,
+    lens: Option<&crate::develop::lens::LensCorrection>, lut: Option<&crate::develop::lut::LutChain>,
+    geometry: Option<crate::develop::geometry::EditGeometry>, max_edge: u32,
+    areas: Option<&crate::develop::LayerStack>,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<crate::color::working::WorkingImage> {
     use crate::develop::working::{WorkingTonePlan, render_working_reference};
     let tone = WorkingTonePlan::new(params, curves);
     let plans = DevelopPlans::from_params(source.width, source.height, params);
@@ -270,7 +285,7 @@ pub fn render_working_params(
     });
     let stages = DevelopStages { nr_method, lens: Some(&lens_map),
         denoise: Some(&plans.denoise), local_tone: local.as_ref().map(|state| (state, plans.local_tone)),
-        sharpen: Some(&plans.sharpen), lut, areas, ..DevelopStages::default() };
+        sharpen: Some(&plans.sharpen), lut, areas, cancel, ..DevelopStages::default() };
     let image = render_working_reference(source, &tone, &stages).map_err(|e| Error::Unsupported(e.to_string()))?;
     let image = match geometry.filter(|geometry| !geometry.is_identity()) {
         Some(geometry) => {

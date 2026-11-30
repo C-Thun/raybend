@@ -237,8 +237,8 @@ pub enum Op {
     AreaPoint {
         asset_id: i64,
         id: u32,
-        before: [u32; 6],
-        after: [u32; 6],
+        before: [u32; 7],
+        after: [u32; 7],
     },
     /// 改一项**编辑栈设置**（镜头配置文件 / 启用开关 / 降噪方式；M3-W4）。
     ///

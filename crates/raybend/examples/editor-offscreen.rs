@@ -26,9 +26,21 @@
 //!
 //! 落盘的 PNG 给人看（`AGENTS.md` §2.8：像素级的目视判断归人类）。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use image::{Rgba, RgbaImage};
+use raybend::color::icc::srgb_icc;
+use raybend::color::working::WorkingImage;
+use raybend::develop::denoise::NrMethod;
+use raybend::develop::lut::{Lut, LutChain};
+use raybend::develop::working::{WorkingReferenceImage, WorkingTonePlan};
+use raybend::develop::{
+    AreaKind, AreaSpec, Curve, CurveChannel, CurveSet, DevelopParams, DevelopStages, LayerStack,
+};
+use raybend::develop::working::render_working_reference;
+use raybend::render::working_preview::WorkingPreview;
 use raybend::render::color::Srgb8;
 use raybend::render::viewport::{ClipRect, FitMode, Viewport};
 use raybend::render::{OffscreenRenderer, RenderImage};
@@ -117,6 +129,292 @@ fn save_png(path: &PathBuf, pixels: &[u8], width: u32, height: u32) -> Result<()
         }
     }
     image.save(path).map_err(|e| format!("写 PNG 失败：{e}"))
+}
+
+fn area_spec(index: usize) -> AreaSpec {
+    AreaSpec {
+        kind: if index % 2 == 0 {
+            AreaKind::Point {
+                x: 0.5,
+                y: 0.5,
+                seed: [0.5, 0.0, 0.0],
+                core: 400.0,
+                delta: 150.0,
+            }
+        } else {
+            AreaKind::Full
+        },
+        enabled: true,
+        opacity: 1.0,
+        params: BTreeMap::from([
+            ("exposure".to_string(), 0.2),
+            ("saturation".to_string(), 6.0),
+        ]),
+        curves: BTreeMap::new(),
+    }
+}
+
+fn area_source() -> WorkingReferenceImage {
+    let values = [
+        [0.2, 0.4, 0.6], [0.8, 0.2, 0.1], [1.8, 0.5, -0.1], [0.1, 0.9, 0.3],
+        [0.4, 0.3, 0.2], [0.6, 0.6, 0.6], [0.05, 0.2, 0.7], [0.9, 0.8, 0.7],
+        [0.3, 0.7, 0.2], [0.7, 0.1, 0.4], [0.2, 0.5, 0.9], [0.5, 0.4, 0.3],
+        [0.6, 0.2, 0.5], [0.1, 0.3, 0.8], [0.8, 0.6, 0.2], [0.4, 0.9, 0.4],
+    ];
+    WorkingReferenceImage::from_working(WorkingImage::new(4, 4, values.to_vec()).unwrap())
+        .expect("area 合成源")
+}
+
+fn area_cpu(
+    source: &WorkingReferenceImage,
+    params: &DevelopParams,
+    curves: &CurveSet,
+    lut: Option<&Arc<LutChain>>,
+    stack: &LayerStack,
+) -> Vec<u8> {
+    let image = render_working_reference(
+        source,
+        &WorkingTonePlan::new(params, curves),
+        &DevelopStages {
+            areas: Some(stack),
+            lut: lut.map(Arc::as_ref),
+            ..Default::default()
+        },
+    )
+    .expect("CPU area 参考");
+    image
+        .to_rgb16_flat(&srgb_icc().expect("sRGB ICC"))
+        .expect("CPU 转 8bit")
+        .into_iter()
+        .map(|value| ((u32::from(value) + 128) / 257) as u8)
+        .collect()
+}
+
+fn area_gpu(
+    source: WorkingReferenceImage,
+    params: &DevelopParams,
+    curves: &CurveSet,
+    lut: Option<&Arc<LutChain>>,
+    stack: &LayerStack,
+) -> Vec<u8> {
+    area_gpu_impl(source, params, curves, lut, stack, false)
+}
+
+fn area_gpu_recovery(
+    source: WorkingReferenceImage,
+    params: &DevelopParams,
+    curves: &CurveSet,
+    lut: Option<&Arc<LutChain>>,
+    stack: &LayerStack,
+) -> Vec<u8> {
+    area_gpu_impl(source, params, curves, lut, stack, true)
+}
+
+fn area_gpu_impl(
+    source: WorkingReferenceImage,
+    params: &DevelopParams,
+    curves: &CurveSet,
+    lut: Option<&Arc<LutChain>>,
+    stack: &LayerStack,
+    recover: bool,
+) -> Vec<u8> {
+    let mut preview = WorkingPreview::new(source);
+    let frame = preview
+        .render(0, params, curves, NrMethod::Fast, None, lut, None, Some(stack))
+        .expect("GPU area 快速路");
+    assert!(frame.tone.as_ref().is_some_and(|tone| tone.has_areas() == !stack.is_degenerate()));
+    let mut renderer = OffscreenRenderer::with_image(
+        None,
+        RenderImage::clone(&frame.image),
+        "area-offscreen",
+    )
+    .expect("area 离屏渲染器");
+    renderer.set_global_tone(frame.tone.clone());
+    renderer.set_creative_lut(frame.gpu_lut.clone());
+    if recover {
+        renderer.simulate_device_loss();
+        renderer.recover().expect("area 设备恢复");
+    }
+    let (width, height) = (frame.image.width, frame.image.height);
+    let mut viewport = Viewport {
+        image_size: (width, height),
+        viewport_size: (width as f32, height as f32),
+        fit_mode: FitMode::Fit,
+        ..Default::default()
+    };
+    viewport.refit();
+    renderer
+        .render(&viewport, (width, height))
+        .chunks(4)
+        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+        .collect()
+}
+
+fn check_area_layers() {
+    println!("\n⑤ area 层链（CPU / GPU 8bit 对照）：");
+    let params = DevelopParams::from_values(
+        [("exposure".into(), 0.2), ("contrast".into(), 12.0), ("saturation".into(), 8.0)],
+        Some(5200.0),
+    )
+    .unwrap();
+    for (count, default_index) in [(1, 0), (1, 1), (3, 0), (3, 2), (3, 3), (32, 0)] {
+        let specs = (0..count).map(area_spec).collect::<Vec<_>>();
+        let stack = LayerStack::from_specs(&specs, Some(default_index), Some(5200.0)).unwrap();
+        let gpu = area_gpu(area_source(), &params, &CurveSet::identity(), None, &stack);
+        let cpu = area_cpu(&area_source(), &params, &CurveSet::identity(), None, &stack);
+        let mut max = 0_i32;
+        let mut witness = None;
+        for (index, (actual, expected)) in gpu.iter().zip(cpu.iter()).enumerate() {
+            let diff = (i32::from(*actual) - i32::from(*expected)).abs();
+            if diff > max {
+                max = diff;
+                witness = Some((index, *actual, *expected));
+            }
+        }
+        println!("  额外层 {count:>2} · 默认层位置 {default_index} · max={max} · witness={witness:?}");
+        assert!(max <= 2, "area CPU/GPU 最大差 {max}（{count} 层）");
+    }
+
+    let mut disabled_spec = AreaSpec::full();
+    disabled_spec.enabled = false;
+    disabled_spec.params.insert("exposure".into(), 1.0);
+    let mut curves = CurveSet::identity();
+    curves.set_channel(
+        CurveChannel::Rgb,
+        Curve::from_points(vec![[0.0, 0.0], [0.5, 0.65], [1.0, 1.0]]).unwrap(),
+    );
+    let lut = Arc::new(LutChain::single(Arc::new(
+        Lut::parse_cube("LUT_1D_SIZE 2\n0.1 0.1 0.1\n0.9 0.9 0.9\n").unwrap(),
+    )));
+    let mut custom = (0..3).map(area_spec).collect::<Vec<_>>();
+    custom[0].curves.insert(
+        "rgb".into(),
+        vec![[0.0, 0.0], [0.5, 0.65], [1.0, 1.0]],
+    );
+    for (label, specs, default_index, custom_curves, custom_lut) in [
+        ("空层", vec![AreaSpec::full()], 0, false, false),
+        ("停用层", vec![disabled_spec], 0, false, false),
+        ("仅 LUT · 默认第 1 位", custom.clone(), 0, false, true),
+        ("仅 LUT · 默认第 2 位", custom.clone(), 1, false, true),
+        ("仅曲线", custom.clone(), 1, true, false),
+        ("曲线 + LUT", custom, 1, true, true),
+    ] {
+        let stack = LayerStack::from_specs(&specs, Some(default_index), Some(5200.0)).unwrap();
+        let lut_ref = custom_lut.then_some(&lut);
+        let curve_ref = if custom_curves { &curves } else { &CurveSet::identity() };
+        let gpu = area_gpu(area_source(), &params, curve_ref, lut_ref, &stack);
+        let cpu = area_cpu(&area_source(), &params, curve_ref, lut_ref, &stack);
+        let max = gpu.iter().zip(cpu.iter()).fold(0_i32, |max, (a, b)| {
+            max.max((i32::from(*a) - i32::from(*b)).abs())
+        });
+        let witness = gpu.iter().zip(cpu.iter()).enumerate().find_map(|(index, (a, b))| {
+            ((i32::from(*a) - i32::from(*b)).abs() == max).then_some((index, *a, *b))
+        });
+        println!("  {label} · max={max} · witness={witness:?}");
+        assert!(max <= 2, "{label} CPU/GPU 最大差 {max}");
+    }
+
+    let specs = (0..3).map(area_spec).collect::<Vec<_>>();
+    let stack = LayerStack::from_specs(&specs, Some(1), Some(5200.0)).unwrap();
+    let gpu = area_gpu_recovery(area_source(), &params, &curves, Some(&lut), &stack);
+    let cpu = area_cpu(&area_source(), &params, &curves, Some(&lut), &stack);
+    let max = gpu.iter().zip(cpu.iter()).fold(0_i32, |max, (a, b)| {
+        max.max((i32::from(*a) - i32::from(*b)).abs())
+    });
+    println!("  设备丢失恢复 · max={max}");
+    assert!(max <= 2, "设备恢复后 CPU/GPU 最大差 {max}");
+
+    // 默认层只有 LUT（无曲线 / 色度）：显示段仍应存在并在默认层位置套 LUT。
+    let mut tone_only = AreaSpec::full();
+    tone_only.params.insert("exposure".into(), 0.4);
+    let stack = LayerStack::from_specs(&[tone_only], None, Some(5200.0)).unwrap();
+    let tone_params = DevelopParams::from_values(
+        [("exposure".into(), 0.2), ("contrast".into(), 12.0)],
+        Some(5200.0),
+    )
+    .unwrap();
+    let gpu = area_gpu(area_source(), &tone_params, &CurveSet::identity(), Some(&lut), &stack);
+    let cpu = area_cpu(&area_source(), &tone_params, &CurveSet::identity(), Some(&lut), &stack);
+    let max = gpu.iter().zip(cpu.iter()).fold(0_i32, |max, (a, b)| {
+        max.max((i32::from(*a) - i32::from(*b)).abs())
+    });
+    println!("  LUT · 默认层无曲线/色度 · max={max}");
+    assert!(max <= 2, "LUT 默认层无显示段时 CPU/GPU 最大差 {max}");
+
+    // 高光被 +2EV 推过 1，再被 -2EV 拉回 0..1：CPU 仍会过反差，GPU 不能用 value*gain 近似。
+    let mut push = AreaSpec::full();
+    push.params.insert("exposure".into(), 2.0);
+    let mut pull = AreaSpec::full();
+    pull.params.insert("exposure".into(), -2.0);
+    let stack = LayerStack::from_specs(&[push, pull], Some(2), Some(5200.0)).unwrap();
+    let gpu = area_gpu(area_source(), &params, &CurveSet::identity(), None, &stack);
+    let cpu = area_cpu(&area_source(), &params, &CurveSet::identity(), None, &stack);
+    let max = gpu.iter().zip(cpu.iter()).fold(0_i32, |max, (a, b)| {
+        max.max((i32::from(*a) - i32::from(*b)).abs())
+    });
+    println!("  域外值回落 0..1 的负增益层 · max={max}");
+    assert!(max <= 2, "负增益层 CPU/GPU 最大差 {max}");
+
+    // 两个手柄的三组工况：紧凑 / 默认 / 极宽（end = 1000）。
+    for (label, core, delta) in [
+        ("紧凑", 150.0_f32, 50.0_f32),
+        ("默认", 300.0, 100.0),
+        ("极宽", 500.0, 500.0),
+        ("迁移极值", 900.0, 100.0),
+    ] {
+        let mut spec = AreaSpec::full();
+        spec.kind = AreaKind::Point {
+            x: 0.5,
+            y: 0.5,
+            seed: [0.5, 0.0, 0.0],
+            core,
+            delta,
+        };
+        spec.params.insert("exposure".into(), 0.25);
+        let stack = LayerStack::from_specs(&[spec], None, Some(5200.0)).unwrap();
+        let gpu = area_gpu(area_source(), &params, &CurveSet::identity(), None, &stack);
+        let cpu = area_cpu(&area_source(), &params, &CurveSet::identity(), None, &stack);
+        let max = gpu.iter().zip(cpu.iter()).fold(0_i32, |max, (a, b)| {
+            max.max((i32::from(*a) - i32::from(*b)).abs())
+        });
+        println!("  双柄 {label}（core {core} / delta {delta}）· max={max}");
+        assert!(max <= 2, "双柄 {label} CPU/GPU 最大差 {max}");
+    }
+
+    // R/G/B 独立曲线必须各查自己的通道；同时带正向高光，覆盖 baseline 的通道选择。
+    // 默认层走 0..1 表，额外层还会走 signed 扩展表，两种路径一起对照。
+    let mut channel_curves = CurveSet::identity();
+    for (channel, middle) in [
+        (CurveChannel::Red, 0.20),
+        (CurveChannel::Green, 0.80),
+        (CurveChannel::Blue, 0.35),
+    ] {
+        channel_curves.set_channel(
+            channel,
+            Curve::from_points(vec![[0.0, 0.0], [0.5, middle], [1.0, 1.0]]).unwrap(),
+        );
+    }
+    let mut channel_area = area_spec(1);
+    channel_area.params.insert("highlights".into(), 35.0);
+    for (channel, middle) in [("r", 0.75), ("g", 0.25), ("b", 0.65)] {
+        channel_area.curves.insert(
+            channel.into(),
+            vec![[0.0, 0.0], [0.5, middle], [1.0, 1.0]],
+        );
+    }
+    let channel_params = DevelopParams::from_values(
+        [("exposure".into(), 0.2), ("highlights".into(), 25.0)],
+        Some(5200.0),
+    )
+    .unwrap();
+    let stack = LayerStack::from_specs(&[channel_area], Some(0), Some(5200.0)).unwrap();
+    let gpu = area_gpu(area_source(), &channel_params, &channel_curves, None, &stack);
+    let cpu = area_cpu(&area_source(), &channel_params, &channel_curves, None, &stack);
+    let max = gpu.iter().zip(cpu.iter()).fold(0_i32, |max, (a, b)| {
+        max.max((i32::from(*a) - i32::from(*b)).abs())
+    });
+    println!("  R/G/B 独立曲线 + 高光基线 · max={max}");
+    assert!(max <= 2, "独立通道曲线 CPU/GPU 最大差 {max}");
 }
 
 fn main() -> Result<(), String> {
@@ -317,6 +615,7 @@ fn main() -> Result<(), String> {
     }
     save_png(&out_dir.join("04-logical-size.png"), &downscaled, size.0, size.1)?;
     renderer.set_image(make_photo()); // 还原，别把状态留给后来的人
+    check_area_layers();
 
     println!("\nPNG 已写入 {}", out_dir.display());
     if failures.is_empty() {

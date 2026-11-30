@@ -8,16 +8,17 @@
 > 导出**可以留在 CPU**（崔总 2026-10-31 明确接受）；能 GPU 化更好，但不是阻塞项。
 > 缩略图 / 预览缓存同理（后台批处理，不是交互手感问题）。
 
-## 0. 一句话现状（2026-10-31）
+## 0. 一句话现状（2026-11-28）
 
-编辑器的「全局影调 + 曲线 + 饱和度/自然饱和度 + 显示 ICC/软打样」在 GPU 上；
-**镜头校正、锐化、动态反差、几何（裁切/旋转）、创意 LUT、降噪 High** 都在 CPU。
+编辑器的「全局影调 + 曲线 + 饱和度/自然饱和度 + **area 逐像素层链 + 创意 LUT + 显示 ICC/软打样**」在 GPU 上；
+**镜头校正、锐化、动态反差、几何（裁切/旋转）、降噪 High** 都在 CPU。
 只要碰了其中任何一项，整个视口就从「GPU 每帧重画」掉回「CPU 全分辨率重渲一遍」。
 
 ## 1. 判据：什么时候掉出 GPU 快速路
 
 `crates/raybend/src/render/working_preview.rs::WorkingPreview::render` 里那个 `fast` 布尔就是
-**GPU 快速路的唯一开关**。它成立时：只上传一次源图 + 一张 192 KiB 影调表，滑杆拖动**不重算像素**；
+**GPU 快速路的唯一开关**。它成立时：复用源纹理与影调/area 表，滑杆拖动**不重算整幅像素**；
+只有变化层会重建并上传自己的表，未变化层连同大表一起用 Arc 复用。
 它不成立时：走 `render_working_params` → CPU 全画幅重渲，再整张上传。
 
 | 条件 | 现在（2026-10-31 之前） | 本次改动后 |
@@ -27,6 +28,7 @@
 | `dynamicContrast > 0`（局部色调） | ❌ 掉出 | ❌ 仍掉出 |
 | `geometry` 非恒等（裁切/旋转） | ❌ 掉出 | ❌ 仍掉出 |
 | **启用了 LUT** | ❌ 掉出 | ✅ **进入快速路（本次改动）** |
+| **存在有效 area 层** | ❌ 掉出 | ✅ **进入快速路（2026-11-28；空/停用/恒等层也不再误关）** |
 
 镜头校正与降噪 Fast **不在判据里**：它们被折进一次性算好的「neutral 源」（`tier.neutral` 缓存），
 所以调它们要重算一次源，但之后拖滑杆仍是 GPU。
@@ -38,6 +40,7 @@
 | 白平衡 / 曝光 / 对比 / 高光 / 黑区 | `develop/pipeline.rs::chain_linear` + `Resolved` | **GPU**（折成影调表） | `spike.wgsl::tone_channel` + `render/tone.rs` | 表 8192×3 行，参数变化只重写 192 KiB |
 | 曲线（基础曲线 + RGB + 单通道） | `develop/curve.rs`、`gpu_description()` | **GPU**（折进同一张表） | `develop/working.rs::gpu_description` | CPU 与 GPU 共用同一份 `curve_at` 定义 |
 | 饱和度 / 自然饱和度（chroma） | `pipeline.rs::apply_chroma_unbounded` | **GPU** | `spike.wgsl::adjust_global` 尾部 | 在编码域做，和 CPU 同口径 |
+| **area 层链（全图 / 控制点 / 默认层排序）** | `develop/pipeline.rs::LayerChain` + `render/area.rs` | **GPU**（2026-11-28；CPU 保留 f32 参照与慢路） | `spike.wgsl::adjust_area` + `render/area.rs` | group(2) 内最多 `MAX_AREAS + 1` 层；表用 RGBA32F + `textureLoad` 插值；按语义层复用 Arc，只重建/上传变化层 |
 | 显示 ICC / 软打样 / EDR | `color/display*.rs`、`render/color_transform.rs` | **GPU** | `spike.wgsl::screen_color` | 三套：矩阵/TRC 快路、采样 CLUT、原生 mBA CLUT（手动三线性） |
 | 降噪 Fast（wavelet） | `develop/denoise.rs` + `render/wavelet.rs` | **GPU**（headless compute，失败回落 CPU） | `render/wavelet.wgsl` | 分块 512、halo 30，与整图等价 |
 | 降噪 High（BM3D） | `develop/bm3d.rs` | **CPU** | — | 后台任务，不逐帧；优先队列已解决卡首帧 |
@@ -65,6 +68,13 @@
    直接报「group index 4 that exceeds the max_bind_groups limit of 4」。抬上限等于赌驱动，
    本地桌面软件不赌 —— 把新阶段挂进已有的组里。创意 LUT 就是这么做的：挂进 **group 0**
    （图像绑定组，binding 4..7），顺带让「参照帧不套 LUT」变成结构事实而不是运行时开关。
+7. **area 的显示编码域与全局 LUT 不同**：`apply_creative_lut` 收线性值、出线性值；
+   `LayerChain::apply_display` 收/出显示编码值。area 内嵌 LUT 必须 `signed_decode → apply_creative_lut → signed_encode`，
+   不能直接把显示编码值喂进去，也不能漏掉无 LUT 时的早退。area 表用 RGBA32F + `textureLoad`，
+   因为默认 wgpu 特性不允许 RGBA32F 过滤采样；不要直接改成 `textureSampleLevel`。
+8. **area 的曲线表是三通道表**：R/G/B 独立曲线与高光基线都必须把 channel 传进 `area_sample`，
+   固定查 0 会把三条通道都变成 R 曲线；域内与 signed 扩展表都适用。离屏对照必须包含独立通道，
+   只测 RGB 复合曲线抓不到这个错误。
 
 ## 4. 下一步建议顺序（改之前先量）
 
@@ -83,6 +93,7 @@
 - 纯 GPU 绘制成本：`cargo run -p raybend --example color-draw-cost`（`OffscreenRenderer::measure_draws`）。
 - 管线各阶段：`cargo run -p raybend --example develop-probe`（ms/MP 口径）。
 - 像素正确性：`cargo run -p raybend --example lut-offscreen`（CPU vs GPU 逐点对照）。
+- area 层链：`cargo run -p raybend --example editor-offscreen`（1/3/32 层、空/停用层、RGB 与独立通道曲线、LUT、域外值与设备恢复对照）。
 
 ## 6. 变更日志
 
@@ -90,3 +101,12 @@
   快速路判据去掉 `lut.is_none()`。此前只要启用 LUT，拖任何滑杆都是 CPU 全画幅重渲。
   离屏对照：CPU vs GPU 最大差 1/255（带 shaper 的样例 3/255），`examples/lut-offscreen.rs`。
   详见 `.agents/implementations/2026-10-31_lut-on-gpu.md`。
+- **2026-11-28**：area 逐像素层链上 GPU（`render/area.rs` + group(2) 的 `spike.wgsl::adjust_area`）；
+  V2 CPU 对照也改为 f32 工作域，不再经过 16bit / 0..1 中转，缓存管线版本升为 **v21**。
+  同批完成 RAW 许可缩域、High/Normal/Low 优先级贯通、编辑取消与 WorkScope 生命周期收口。
+  规格 `specs/editor-stall-and-area-performance.md`；实施证据见
+  `.agents/implementations/2026-11-28_0411_editor-stall-and-area-performance.md`。
+  复审补齐逐层 Arc 复用、R/G/B 独立曲线查表与缓存/singleflight 取消交接。
+- **2026-11-28（双柄）**：控制点拆成 `core`（100% 范围）+ `delta`（过渡差值）两个手柄；
+  uniform 第 3 个 vec4 的 `z` / `w` 改存两个**插值位置**，`area_weight` 只做 `mix`，
+  着色器不再自己算 `(tolerance−100)/900`。管线版本 v22（权重口径变了）。

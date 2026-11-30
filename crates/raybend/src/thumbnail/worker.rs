@@ -428,8 +428,35 @@ pub fn render_cached_with(
     edit: Option<&crate::store::develop::DevelopStack>,
     render: impl FnOnce() -> Result<Option<render::Thumb>>,
 ) -> Result<Vec<u8>> {
+    render_cached_with_cancellable(thumbs, abs_path, size, now_ms, edit, None, render)
+}
+
+/// 可取消的小图缓存入口。取消只发生在阶段边界，绝不把半截像素写进缓存；
+/// 若等待的旧 leader 被取消，仍需要结果的新调用者会重新认领 leader，而不是继承取消错误。
+pub fn render_cached_with_cancellable(
+    thumbs: &ThumbsDb,
+    abs_path: &Path,
+    size: SizeClass,
+    now_ms: i64,
+    edit: Option<&crate::store::develop::DevelopStack>,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+    render: impl FnOnce() -> Result<Option<render::Thumb>>,
+) -> Result<Vec<u8>> {
     let sig = render::render_sig_with_edit(size, edit);
-    render_cached_with_signature(thumbs, abs_path, size, now_ms, &sig, render)
+    render_cached_with_signature(thumbs, abs_path, size, now_ms, &sig, cancel, render)
+}
+
+fn cache_cancelled(cancel: Option<&(dyn Fn() -> bool + Sync)>) -> bool {
+    cancel.is_some_and(|cancel| cancel())
+}
+
+fn cache_cancel_error() -> crate::Error {
+    crate::Error::Unsupported("任务已取消".into())
+}
+
+fn cache_cancel_error_text(text: &str) -> bool {
+    // leader 的 Error 经 Display 发布给等待者；等待者尚未再包一层 Unsupported。
+    text == "任务已取消" || text == "不支持：任务已取消"
 }
 
 /// 同一张小图在执行中的身份。
@@ -468,8 +495,12 @@ fn render_cached_with_signature(
     size: SizeClass,
     now_ms: i64,
     sig: &str,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
     render: impl FnOnce() -> Result<Option<render::Thumb>>,
 ) -> Result<Vec<u8>> {
+    if cache_cancelled(cancel) {
+        return Err(cache_cancel_error());
+    }
     // 源文件还没入库，「身份字符串」就是**绝对路径**（见 `cache_key_for`）
     let material = abs_path.to_string_lossy().into_owned();
     let key = cache_key_for(abs_path, &material);
@@ -489,50 +520,71 @@ fn render_cached_with_signature(
         sig: sig.clone(),
         path: abs_path.to_path_buf(),
     };
-    match thumbnail_flights().begin(flight_key) {
-        crate::thumbnail::flight::FlightClaim::Wait(wait) => wait
-            .wait()
-            .map(crate::thumbnail::flight::into_owned)
-            .map_err(crate::error::Error::Unsupported),
-        crate::thumbnail::flight::FlightClaim::Leader(leader) => {
-            let result = (|| {
-                // 初次未命中到拿到 leader 之间，另一张请求可能刚写完；再读一次，
-                // 避免把「先后到达」也变成一次重复渲染。
-                let read_key = key.clone();
-                let read_sig = sig.clone();
-                if let Some(bytes) = thumbs.read(move |conn| {
-                    cache::get(conn, &read_key, size, &read_sig)
-                })? {
-                    thumbs.note_use(&key, size, &sig, now_ms);
-                    return Ok(bytes);
-                }
-
-                let file_name = abs_path
-                    .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                let kind = kind::kind_of_file(&file_name);
-                let thumb = match render()? {
-                    Some(t) => t,
-                    // 不可解码（RAW）：先用占位图兜住（与队列那条路同一取舍）
-                    None => render::placeholder(kind, size)?,
-                };
-                let (data, width, height) = (thumb.data, thumb.width, thumb.height);
-
-                let bytes = data.clone();
-                thumbs.write(move |conn| {
-                    cache::put(conn, &key, size, &sig, &data, width, height, now_ms)
-                })?;
-                // 写后顺手维护：内部有 6 小时节流，不会每次写都扫全表（FUTURE G26）。
-                let _ = thumbs.maybe_maintain(cache::DEFAULT_MAX_BYTES, now_ms);
-                Ok(bytes)
-            })();
-            match result {
-                // 共享后的结果由最后一个持者直接拿走（无等待者时零拷贝）。
-                Ok(bytes) => Ok(crate::thumbnail::flight::into_owned(leader.publish(bytes))),
-                Err(error) => {
-                    leader.publish_error(&error);
+    loop {
+        match thumbnail_flights().begin(flight_key.clone()) {
+            crate::thumbnail::flight::FlightClaim::Wait(wait) => {
+                match wait.wait() {
+                    Ok(_bytes) if cache_cancelled(cancel) => return Err(cache_cancel_error()),
+                    Ok(bytes) => {
+                        return Ok(crate::thumbnail::flight::into_owned(bytes));
+                    }
                     Err(error)
+                        if cache_cancel_error_text(&error) && !cache_cancelled(cancel) =>
+                    {
+                        // 旧编辑 leader 已取消；这个调用者仍需要同 key 的结果，重新认领。
+                        continue;
+                    }
+                    Err(error) => return Err(crate::Error::Unsupported(error)),
                 }
+            }
+            crate::thumbnail::flight::FlightClaim::Leader(leader) => {
+                let result = (|| {
+                    if cache_cancelled(cancel) && !leader.has_waiters() {
+                        return Err(cache_cancel_error());
+                    }
+                    // 初次未命中到拿到 leader 之间，另一张请求可能刚写完；再读一次，
+                    // 避免把「先后到达」也变成一次重复渲染。
+                    let read_key = key.clone();
+                    let read_sig = sig.clone();
+                    if let Some(bytes) = thumbs.read(move |conn| {
+                        cache::get(conn, &read_key, size, &read_sig)
+                    })? {
+                        thumbs.note_use(&key, size, &sig, now_ms);
+                        return Ok(bytes);
+                    }
+
+                    let file_name = abs_path
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    let kind = kind::kind_of_file(&file_name);
+                    let thumb = match render()? {
+                        Some(t) => t,
+                        // 不可解码（RAW）：先用占位图兜住（与队列那条路同一取舍）
+                        None => render::placeholder(kind, size)?,
+                    };
+                    let (data, width, height) = (thumb.data, thumb.width, thumb.height);
+                    // 等待者就是 singleflight 层的前台/新全局执行兴趣：有人接管时完成并共享；
+                    // 只有无人需要的旧任务才在这里取消，且绝不写旧帧。
+                    if cache_cancelled(cancel) && !leader.has_waiters() {
+                        return Err(cache_cancel_error());
+                    }
+
+                    let bytes = data.clone();
+                    thumbs.write(move |conn| {
+                        cache::put(conn, &key, size, &sig, &data, width, height, now_ms)
+                    })?;
+                    // 写后顺手维护：内部有 6 小时节流，不会每次写都扫全表（FUTURE G26）。
+                    let _ = thumbs.maybe_maintain(cache::DEFAULT_MAX_BYTES, now_ms);
+                    Ok(bytes)
+                })();
+                return match result {
+                    // 共享后的结果由最后一个持者直接拿走（无等待者时零拷贝）。
+                    Ok(bytes) => Ok(crate::thumbnail::flight::into_owned(leader.publish(bytes))),
+                    Err(error) => {
+                        leader.publish_error(&error);
+                        Err(error)
+                    }
+                };
             }
         }
     }
@@ -1157,6 +1209,112 @@ mod tests {
         })
         .unwrap();
         assert_eq!(cached, vec![7, 8, 9]);
+    }
+
+    #[test]
+    fn a_waiter_keeps_a_cancelled_leader_alive_and_shares_its_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let abs = dir.path().join("handoff.jpg");
+        std::fs::write(&abs, b"source identity").unwrap();
+        let thumbs = thumbs_db(dir.path());
+        let material = abs.to_string_lossy().into_owned();
+        let flight_key = ThumbFlightKey {
+            cache_key: cache_key_for(&abs, &material),
+            size: SizeClass::Grid,
+            sig: render::render_sig_with_edit(SizeClass::Grid, None).to_string(),
+            path: abs.clone(),
+        };
+        let first_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let second_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+
+        let (first, second) = std::thread::scope(|scope| {
+            let thumbs = &thumbs;
+            let abs = &abs;
+            let first_cancel = std::sync::Arc::clone(&first_cancel);
+            let first = scope.spawn(move || {
+                let cancelled = || first_cancel.load(std::sync::atomic::Ordering::SeqCst);
+                render_cached_with_cancellable(
+                    &thumbs,
+                    &abs,
+                    SizeClass::Grid,
+                    T0,
+                    None,
+                    Some(&cancelled),
+                    || {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        // 渲染结束、尚未写缓存时取消编辑侧兴趣；等待者已经接管执行。
+                        first_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(Some(render::Thumb {
+                            data: vec![1, 2, 3],
+                            width: 1,
+                            height: 1,
+                            placeholder: false,
+                        }))
+                    },
+                )
+            });
+            entered_rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+            let second_calls = std::sync::Arc::clone(&second_calls);
+            let second = scope.spawn(move || {
+                render_cached_with(&thumbs, &abs, SizeClass::Grid, T0, None, || {
+                    second_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(Some(render::Thumb {
+                        data: vec![7, 8, 9],
+                        width: 1,
+                        height: 1,
+                        placeholder: false,
+                    }))
+                })
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while thumbnail_flights().waiter_count(&flight_key) == 0 {
+                assert!(std::time::Instant::now() < deadline, "第二个请求未挂上 singleflight");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            release_tx.send(()).unwrap();
+            (first.join().unwrap(), second.join().unwrap())
+        });
+
+        assert!(first.is_ok(), "执行已被等待者接管，leader 应完成共享");
+        assert_eq!(second.unwrap(), vec![1, 2, 3], "等待者应复用同一次渲染，不能重做");
+        assert_eq!(second_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let cached = render_cached_with(&thumbs, &abs, SizeClass::Grid, T0, None, || {
+            panic!("共享帧已经落缓存，不应再次渲染")
+        })
+        .unwrap();
+        assert_eq!(cached, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn an_orphan_cancelled_render_does_not_write_the_thumbnail_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let abs = dir.path().join("orphan.jpg");
+        std::fs::write(&abs, b"source identity").unwrap();
+        let thumbs = thumbs_db(dir.path());
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let cancel = || cancelled.load(std::sync::atomic::Ordering::SeqCst);
+        let result = render_cached_with_cancellable(
+            &thumbs,
+            &abs,
+            SizeClass::Grid,
+            T0,
+            None,
+            Some(&cancel),
+            || {
+                cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(Some(render::Thumb {
+                    data: vec![1, 2, 3],
+                    width: 1,
+                    height: 1,
+                    placeholder: false,
+                }))
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(thumbs.read(cache::stats).unwrap().entries, 0, "无人等待的取消帧不得落库");
     }
 
     #[test]

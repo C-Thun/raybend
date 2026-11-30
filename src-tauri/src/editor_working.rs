@@ -68,6 +68,9 @@ pub(super) fn run(
 ) -> Option<DevelopOutcome> {
     let path = wanted.as_deref()?;
     let input = job.color.as_ref()?;
+    if job.meta.cancelled() {
+        return None;
+    }
     let storage = job
         .transition
         .as_ref()
@@ -169,6 +172,10 @@ pub(super) fn run(
             decode_ms = Some(begin.elapsed().as_secs_f64() * 1000.0);
         }
         let source = cached.as_mut().expect("decoded");
+        // 解码结果已入缓存：取消只放弃这一次显影，不丢弃刚解好的源。
+        if job.meta.cancelled() {
+            return Err("显影已取消".into());
+        }
         shot = source.shot;
         // 解码真值一到就覆盖基线（共享实现：`params_with_decoded_baseline`）
         params = params_with_decoded_baseline(&job.params, shot);
@@ -194,6 +201,9 @@ pub(super) fn run(
             }
         }
         let plans = DevelopPlans::from_params(source.original.0, source.original.1, &params);
+        if job.meta.cancelled() {
+            return Err("显影已取消".into());
+        }
         let mut correction = job.lens.clone().unwrap_or_else(|| {
             LensCorrection::manual_only(source.original.0, source.original.1, plans.lens.manual)
         });
@@ -233,7 +243,7 @@ pub(super) fn run(
                             .as_mut()
                             .unwrap()
                             .1
-                            .render(
+                            .render_cancellable(
                                 0,
                                 &high_params,
                                 &job.curves,
@@ -242,6 +252,7 @@ pub(super) fn run(
                                 job.lut.as_ref(),
                                 job.geometry,
                                 job.areas.as_deref(),
+                                Some(&|| job.meta.cancelled()),
                             )
                             .map_err(|e| e.to_string())?,
                     )
@@ -263,7 +274,7 @@ pub(super) fn run(
             Some(frame) => frame,
             None => source
                 .preview
-                .render(
+                .render_cancellable(
                     edge,
                     &params,
                     &job.curves,
@@ -272,6 +283,7 @@ pub(super) fn run(
                     job.lut.as_ref(),
                     job.geometry,
                     job.areas.as_deref(),
+                    Some(&|| job.meta.cancelled()),
                 )
                 .map_err(|e| e.to_string())?,
         };
@@ -288,6 +300,9 @@ pub(super) fn run(
             original_height: source.original.1,
         })
     })();
+    if job.meta.cancelled() {
+        return None;
+    }
     let histogram = if result.is_ok() && !job.interactive {
         cached.as_ref().and_then(|source| {
             let mut params = params.clone();
@@ -335,6 +350,7 @@ pub(super) fn run(
         None
     };
     Some(DevelopOutcome {
+        meta: Arc::clone(&job.meta),
         working_reference,
         nr_pending,
         nr_error,

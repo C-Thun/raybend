@@ -35,7 +35,7 @@ use raybend::store::time;
 use raybend::thumbnail::render::PIPELINE_VERSION;
 use raybend::thumbnail::memory::SourceKey;
 use raybend::thumbnail::render::render_sig_source;
-use raybend::thumbnail::worker::{render_cached_with, render_source};
+use raybend::thumbnail::worker::{render_cached_with_cancellable, render_source};
 use raybend::thumbnail::{SizeClass, ThumbsDb, render_now};
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -129,11 +129,15 @@ pub async fn thumb_get<R: Runtime>(
                         let variant = crate::develop::latest_variant(&stack)?;
                         render_profile_thumb(
                             &handle, &db, asset, &source, &stack, size, Some(&variant),
+                            raybend::raw::DecodePriority::Normal,
                         )
                     }
                     (Some((stack, source)), None) => {
                         let variant = crate::develop::latest_variant(&stack)?;
-                        render_profile_uncached(&handle, asset, &source, &stack, size, &variant)
+                        render_profile_uncached(
+                            &handle, asset, &source, &stack, size, &variant,
+                            raybend::raw::DecodePriority::Normal,
+                        )
                     }
                     (None, Some(db)) => render_now(&db, Path::new(&path), size, now),
                     (None, None) => render_source(Path::new(&path), size).map(|thumb| thumb.data),
@@ -239,11 +243,30 @@ pub async fn thumb_get<R: Runtime>(
 pub(crate) fn render_profile_thumb<R: Runtime>(
     app: &AppHandle<R>, db: &ThumbsDb, asset: &ResolvedAsset, source: &Path,
     stack: &raybend::store::develop::DevelopStack, size: SizeClass,
-    preview_variant: Option<&str>,
+    preview_variant: Option<&str>, decode_priority: raybend::raw::DecodePriority,
 ) -> raybend::Result<Vec<u8>> {
-    render_cached_with(db, source, size, time::now_millis(), Some(stack), || {
-        render_profile_pixels(app, asset, source, stack, size, preview_variant)
-    })
+    render_profile_thumb_cancellable(
+        app, db, asset, source, stack, size, preview_variant, decode_priority, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_profile_thumb_cancellable<R: Runtime>(
+    app: &AppHandle<R>, db: &ThumbsDb, asset: &ResolvedAsset, source: &Path,
+    stack: &raybend::store::develop::DevelopStack, size: SizeClass,
+    preview_variant: Option<&str>, decode_priority: raybend::raw::DecodePriority,
+    token: Option<&crate::work::CancelToken>,
+) -> raybend::Result<Vec<u8>> {
+    let cancelled = || token.is_some_and(crate::work::CancelToken::cancelled);
+    raybend::thumbnail::worker::render_cached_with_cancellable(
+        db,
+        source,
+        size,
+        time::now_millis(),
+        Some(stack),
+        token.map(|_| &cancelled as &(dyn Fn() -> bool + Sync)),
+        || render_profile_pixels(app, asset, source, stack, size, preview_variant, decode_priority),
+    )
 }
 
 /// [`render_profile_thumb`] 的**像素那一半**：已有 preview 缩小 → 否则按尺寸重建。
@@ -253,7 +276,7 @@ pub(crate) fn render_profile_thumb<R: Runtime>(
 pub(crate) fn render_profile_pixels<R: Runtime>(
     app: &AppHandle<R>, asset: &ResolvedAsset, source: &Path,
     stack: &raybend::store::develop::DevelopStack, size: SizeClass,
-    preview_variant: Option<&str>,
+    preview_variant: Option<&str>, decode_priority: raybend::raw::DecodePriority,
 ) -> raybend::Result<Option<raybend::thumbnail::render::Thumb>> {
     let signature = raybend::media::source::source_signature(source)?;
     let preview = preview_variant.and_then(|variant| FullCache::open(&asset.root).ok()
@@ -264,7 +287,11 @@ pub(crate) fn render_profile_pixels<R: Runtime>(
             stack.lens_profile.as_deref(), stack.lens_enabled);
         let lut = crate::lut::resolve_stack_chain(app, stack).chain;
         raybend::thumbnail::render::render_file_with_profiles(
-            source, size, Some(stack), lens.as_ref(), lut.as_deref(), raybend::thumbnail::render::EncodeFormat::Avif,
+            source, size, Some(stack), lens.as_ref(), lut.as_deref(),
+            raybend::thumbnail::render::RenderOptions::new(
+                raybend::thumbnail::render::EncodeFormat::Avif,
+                decode_priority,
+            ),
             |id, role| crate::color_profiles::resolve(app, id, role))
     })
 }
@@ -273,8 +300,9 @@ pub(crate) fn render_profile_pixels<R: Runtime>(
 fn render_profile_uncached<R: Runtime>(
     app: &AppHandle<R>, asset: &ResolvedAsset, source: &Path,
     stack: &raybend::store::develop::DevelopStack, size: SizeClass, variant: &str,
+    decode_priority: raybend::raw::DecodePriority,
 ) -> raybend::Result<Vec<u8>> {
-    let thumb = render_profile_pixels(app, asset, source, stack, size, Some(variant))?;
+    let thumb = render_profile_pixels(app, asset, source, stack, size, Some(variant), decode_priority)?;
     let thumb = match thumb {
         Some(thumb) => thumb,
         None => {
@@ -377,16 +405,32 @@ pub(crate) fn render_latest_cached<R: Runtime>(
     app: &AppHandle<R>,
     asset: &ResolvedAsset,
     stack: &raybend::store::develop::DevelopStack,
+    decode_priority: raybend::raw::DecodePriority,
+    token: Option<&crate::work::CancelToken>,
 ) -> Result<Vec<u8>, String> {
     let variant = crate::develop::latest_variant(stack)?;
-    render_profile_cached(app, asset, stack, &variant)
+    render_profile_cached_cancellable(app, asset, stack, &variant, decode_priority, token)
 }
 
 /// 明确指定稿的显示缓存；导出画廊不改浏览/编辑的 latest 选择。
 pub(crate) fn render_profile_cached<R: Runtime>(
     app: &AppHandle<R>, asset: &ResolvedAsset,
     stack: &raybend::store::develop::DevelopStack, variant: &str,
+    decode_priority: raybend::raw::DecodePriority,
 ) -> Result<Vec<u8>, String> {
+    render_profile_cached_cancellable(app, asset, stack, variant, decode_priority, None)
+}
+
+fn render_profile_cached_cancellable<R: Runtime>(
+    app: &AppHandle<R>, asset: &ResolvedAsset,
+    stack: &raybend::store::develop::DevelopStack, variant: &str,
+    decode_priority: raybend::raw::DecodePriority,
+    token: Option<&crate::work::CancelToken>,
+) -> Result<Vec<u8>, String> {
+    let cancelled = || token.is_some_and(crate::work::CancelToken::cancelled);
+    if cancelled() {
+        return Err("任务已取消".to_string());
+    }
     let _permit=app.state::<crate::browse::BrowseState>().sessions.begin_task(&asset.repository_id).map_err(|e|e.to_string())?;
     let catalog=app.state::<crate::browse::BrowseState>().lease(app,&asset.repository_id)?;
     if catalog.root()!=asset.root { return Err(raybend::Error::SessionExpired.to_string()); }
@@ -400,9 +444,18 @@ pub(crate) fn render_profile_cached<R: Runtime>(
     let signature = raybend::media::source::source_signature(&full).map_err(|e| e.to_string())?;
     let name = FullCache::source_name(variant, &signature);
     let flight_key = full_flight_key(asset, &full, &name, base, SizeClass::Screen);
-    match full_flights().begin(flight_key) {
+    loop {
+        match full_flights().begin(flight_key.clone()) {
         raybend::thumbnail::flight::FlightClaim::Wait(wait) => {
-            wait.wait().map(raybend::thumbnail::flight::into_owned)
+            match wait.wait() {
+                Ok(_) if cancelled() => return Err("任务已取消".to_string()),
+                Ok(bytes) => return Ok(raybend::thumbnail::flight::into_owned(bytes)),
+                Err(error) if error == "任务已取消" && !cancelled() => {
+                    // 旧编辑 leader 已取消；仍需要结果的调用者重新认领，不能继承取消。
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
         }
         raybend::thumbnail::flight::FlightClaim::Leader(leader) => {
             let result = (|| {
@@ -427,12 +480,26 @@ pub(crate) fn render_profile_cached<R: Runtime>(
         Some(stack),
         lens.as_ref(),
         lut.as_deref(),
-        raybend::thumbnail::render::EncodeFormat::Avif,
+        raybend::thumbnail::render::RenderOptions::new(
+            raybend::thumbnail::render::EncodeFormat::Avif,
+            decode_priority,
+        ),
         |id, role| crate::color_profiles::resolve(app, id, role),
     )
     .map_err(|e| e.to_string())?
     .ok_or_else(|| format!("解不开这张照片：{}", full.display()))?;
+    // 浏览等调用方可能绕过 WorkQueue、直接在 singleflight 等待；有人接管就完成共享。
+    if cancelled() && !leader.has_waiters() {
+        return Err("任务已取消".to_string());
+    }
     catalog.ensure_current().map_err(|e|e.to_string())?;
+    if raybend::media::source::source_signature(&full).map_err(|e| e.to_string())? != signature {
+        return Err("源文件在生成预览时发生变化".to_string());
+    }
+    // 源签名与 catalog 代际检查之后、写文件之前再看一次取消。
+    if cancelled() && !leader.has_waiters() {
+        return Err("任务已取消".to_string());
+    }
     if let Err(error) = cache.write(asset.asset_id, &name, base, PIPELINE_VERSION, &thumb.data) {
         log::warn!("[develop] 大图缓存写失败（不影响显示）：{error}");
     } else {
@@ -450,14 +517,15 @@ pub(crate) fn render_profile_cached<R: Runtime>(
     );
     Ok(thumb.data)
             })();
-            match result {
+            break match result {
                 // 共享后的字节由最后一个持者直接拿走（无等待者时零拷贝）。
                 Ok(bytes) => Ok(raybend::thumbnail::flight::into_owned(leader.publish(bytes))),
                 Err(error) => {
                     leader.publish_error(&error);
                     Err(error)
                 }
-            }
+            };
+        }
         }
     }
 }
@@ -478,6 +546,7 @@ pub(crate) fn render_full_cached<R: Runtime>(
     asset: &ResolvedAsset,
     stack: &raybend::store::develop::DevelopStack,
     variant: &str,
+    decode_priority: raybend::raw::DecodePriority,
 ) -> Result<Vec<u8>, String> {
     let _permit = app
         .state::<crate::browse::BrowseState>()
@@ -531,12 +600,18 @@ pub(crate) fn render_full_cached<R: Runtime>(
         Some(stack),
         lens.as_ref(),
         lut.as_deref(),
-        raybend::thumbnail::render::EncodeFormat::Avif,
+        raybend::thumbnail::render::RenderOptions::new(
+            raybend::thumbnail::render::EncodeFormat::Jpeg,
+            decode_priority,
+        ),
         |id, role| crate::color_profiles::resolve(app, id, role),
     )
     .map_err(|e| e.to_string())?
     .ok_or_else(|| format!("解不开这张照片：{}", full.display()))?;
     catalog.ensure_current().map_err(|e| e.to_string())?;
+    if raybend::media::source::source_signature(&full).map_err(|e| e.to_string())? != signature {
+        return Err("源文件在生成真身时发生变化".to_string());
+    }
     if let Err(error) = cache.write_class(
         asset.asset_id,
         &name,
@@ -682,9 +757,21 @@ pub async fn view_image<R: Runtime>(
                 let owned = asset.clone();
                 let bytes = crate::source::blocking(move || {
                     if want_full {
-                        render_full_cached(&handle, &owned, &stack, &variant)
+                        render_full_cached(
+                            &handle,
+                            &owned,
+                            &stack,
+                            &variant,
+                            raybend::raw::DecodePriority::Normal,
+                        )
                     } else {
-                        render_profile_cached(&handle, &owned, &stack, &variant)
+                        render_profile_cached(
+                            &handle,
+                            &owned,
+                            &stack,
+                            &variant,
+                            raybend::raw::DecodePriority::Normal,
+                        )
                     }
                 })
                 .await?;
@@ -865,8 +952,12 @@ pub(crate) fn raw_original_thumb<R: Runtime>(
 /// SOOC 不重复存 initial-latest：未编辑 latest 的显示复用同一份源快照。
 pub(crate) fn prepare_source_images<R: Runtime>(
     app: &AppHandle<R>, asset: &ResolvedAsset, base: raybend::store::develop::EditBase,
+    token: &crate::work::CancelToken,
 ) -> Result<(), String> {
     use raybend::store::develop::EditBase;
+    if token.cancelled() {
+        return Err("任务已取消".into());
+    }
     let browse = app.state::<crate::browse::BrowseState>();
     let _permit = browse.sessions.begin_task(&asset.repository_id).map_err(|e| e.to_string())?;
     let catalog = browse.lease(app, &asset.repository_id)?;
@@ -886,6 +977,9 @@ pub(crate) fn prepare_source_images<R: Runtime>(
         // 当前照片后台只需要两档真小图，不另编码一份没人用的 1920 RAW 预览。
         let rgb = raybend::export::render_captured(&source, &snapshot, None, None,
             SizeClass::Grid.long_edge()).map_err(|e| e.to_string())?;
+        if token.cancelled() {
+            return Err("任务已取消".into());
+        }
         catalog.ensure_current().map_err(|e| e.to_string())?;
         if raybend::media::source::source_signature(&source).map_err(|e| e.to_string())? != signature {
             return Err("源文件在生成缩略图时发生变化".into());
@@ -893,6 +987,9 @@ pub(crate) fn prepare_source_images<R: Runtime>(
         for size in missing {
             let thumb = raybend::thumbnail::render::encode(image::DynamicImage::ImageRgb16(rgb.clone()),
                 size, None, false, None, None).map_err(|e| e.to_string())?;
+            if token.cancelled() {
+                return Err("任务已取消".into());
+            }
             let key = raw_thumb_key(asset); let sig = raw_thumb_sig(&signature);
             db.write(move |conn| raybend::thumbnail::cache::put(conn, &key, size, &sig,
                 &thumb.data, thumb.width, thumb.height, time::now_millis())).map_err(|e| e.to_string())?;
@@ -906,17 +1003,31 @@ pub(crate) fn prepare_source_images<R: Runtime>(
             _ => {
                 let image = raybend::thumbnail::render::render_file(&source, SizeClass::Screen)
                     .map_err(|e| e.to_string())?.ok_or("无法生成 SOOC 预览")?;
+                if token.cancelled() {
+                    return Err("任务已取消".into());
+                }
                 catalog.ensure_current().map_err(|e| e.to_string())?;
                 if raybend::media::source::source_signature(&source).map_err(|e| e.to_string())? != signature {
                     return Err("源文件在生成预览时发生变化".into());
+                }
+                if token.cancelled() {
+                    return Err("任务已取消".into());
                 }
                 full.write(asset.asset_id, &name, base, PIPELINE_VERSION, &image.data).map_err(|e| e.to_string())?;
                 image.data
             }
         };
-        render_cached_with(&db, &source, SizeClass::Grid, time::now_millis(), None, ||
-            raybend::thumbnail::render::render_bytes(&preview, SizeClass::Grid, None))
-            .map_err(|e| e.to_string())?;
+        let cancelled = || token.cancelled();
+        render_cached_with_cancellable(
+            &db,
+            &source,
+            SizeClass::Grid,
+            time::now_millis(),
+            None,
+            Some(&cancelled),
+            || raybend::thumbnail::render::render_bytes(&preview, SizeClass::Grid, None),
+        )
+        .map_err(|e| e.to_string())?;
     }
     catalog.ensure_current().map_err(|e| e.to_string())
 }
@@ -928,6 +1039,10 @@ pub(crate) fn prepare_source_images<R: Runtime>(
 #[tauri::command]
 pub async fn issue_sources_prepare<R: Runtime>(app: AppHandle<R>, path: String) -> Result<(), String> {
     crate::source::blocking(move || {
+        let scope = app.state::<crate::editor::EditorState>().current_session_id().map_or(
+            crate::work::WorkScope::Global,
+            crate::work::WorkScope::Editor,
+        );
         let Some(asset) = develop::resolve_asset(&app, Path::new(&path)) else { return Ok(()) };
         for base in [raybend::store::develop::EditBase::Sooc, raybend::store::develop::EditBase::Raw] {
             if develop::source_path_of(&app, &asset, base).is_none() {
@@ -941,13 +1056,18 @@ pub async fn issue_sources_prepare<R: Runtime>(app: AppHandle<R>, path: String) 
             );
             let task_app = app.clone();
             let task_asset = asset.clone();
-            let _ = app.state::<crate::work::WorkQueue>().spawn(
+            let _ = app.state::<crate::work::WorkQueue>().spawn_scoped(
                 crate::work::Priority::Batch,
+                scope,
                 key,
                 move |_token| {
-                    if let Err(error) = prepare_source_images(&task_app, &task_asset, base) {
-                        // i18n-exempt: 后台诊断（终端日志，不进界面）
-                        log::warn!("[thumbs] 原始源快照预热失败（{}）：{error}", base.as_str());
+                    if let Err(error) = prepare_source_images(&task_app, &task_asset, base, _token) {
+                        if _token.cancelled() {
+                            log::debug!("[thumbs] 原始源快照预热已取消（{}）", base.as_str());
+                        } else {
+                            // i18n-exempt: 后台诊断（终端日志，不进界面）
+                            log::warn!("[thumbs] 原始源快照预热失败（{}）：{error}", base.as_str());
+                        }
                     }
                 },
             );

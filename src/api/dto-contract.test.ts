@@ -481,6 +481,7 @@ const EDITOR_RENDER_STATE_KEYS = [
   "photoPath",
   "ready",
   "restarts",
+  "sessionId",
   "rotation",
   "surface",
   "zoom",

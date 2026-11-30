@@ -85,24 +85,18 @@
   像素计算一律走 **WGSL / wgpu shader**，不走 CUDA（绑死 NVIDIA 不是桌面产品的路）。
   **账本与下一步顺序见 `.agents/memory/EDIT-GPU.md`**：
   已经在 GPU = 全局影调/曲线/饱和度、显示 ICC/软打样、降噪 Fast（wavelet）、视口/覆盖层、**创意 LUT 链（2026-10-31 完成，含多层图集）**；
-  还在 CPU = **area 层链（2026-11-02 升为第一优先）**、锐化、动态反差、几何（裁切/旋转）、High 降噪、镜头校正、导出。
+  还在 CPU = 锐化、动态反差、几何（裁切/旋转）、High 降噪、镜头校正、导出。
   建议顺序：**area 层链**（控制点/色盘的手感前提）→ 锐化（显示域局部卷积，结构阻力最小）→ 动态反差 → 几何（更像视口/UV 的事，不必走 compute，先设计）→ 镜头校正（只影响一次性的 neutral 源）。
   判据：任何一项不是默认值就会让整帧退回 CPU 全画幅重渲（`render/working_preview.rs` 的 `fast` 判据），
   这也是「LUT 已上 GPU 但仍感觉要几秒」的真实原因 —— 那几秒在 RAW 解码与首帧准备，不在 LUT。
   导出/缩略图留在 CPU 是崔总明确接受的口径。
 
 * **调色与编辑性能后续（2026-11-02 登记；四路色盘本身按崔总口径放在发版前）**：
-  * **area 层链 GPU 化 = 发版后第一优先**：现在 `render/working_preview.rs` 的 `fast` 判据只要
-    `areas` 非退化就整帧回 CPU（`areas.is_none_or(LayerStack::is_degenerate)`）。24MP 默认参数记录约 75ms，
-    多层链尚无真机基准；「控制点 + 四路色盘」如果走这条路，拖动色盘会在 10fps 量级。
-    做法：area 链的逐像素部分进 WGSL（层参数 uniform + 控制点 mask + 每层 1D 曲线表；LUT 仍只在默认层），
-    保留现有「只有默认层」的 GPU 快速路；用离屏对照（CPU vs GPU，1/3/32 层，控制点/曲线/色盘）守住 ≤1/255。
-    落点：`crates/raybend/src/render/`（新增 area pass）、`develop/pipeline.rs`、`display/output.rs`、`.agents/memory/EDIT-GPU.md`。
-  * **空层快速路悬崖（小修，优先顺手做）**：`LayerStack::is_degenerate()` 只看 `areas.is_empty()`；
-    用户新建一个还没调过的空 `全图` 层，GPU 快速路就关了，而 `render_layered16` 里其实有「空层不跑」的短路。
-    把 fast gate 改成「没有有效层」（或让 `is_degenerate` 检查所有层都空/关），避免「加个空层，全局滑杆立刻变卡」。
+  * **area 层链 GPU 化（2026-11-28 已落地）**：已接入现有 GPU 快速路，V2 CPU 对照改为 f32 工作域；
+    空/停用/恒等层不再误关快速路，曲线/LUT/控制点与设备恢复有离屏对照。事实账本见 `.agents/memory/EDIT-GPU.md`，
+    调度与生命周期同批收口见 `specs/editor-stall-and-area-performance.md`。
   * **局部色盘（area 层）**：第一版四路色盘先落在默认层（全局调色，可留在 GPU 快速路）；
-    每层的色盘要等 area GPU 化，否则「控制点 + 色盘」继承 CPU 慢路。开工前先落该单元规格（约定名 `editor-color-grade`，尚未建立）。
+    每层的色盘可复用 2026-11-28 落地的 area GPU 链。开工前先落该单元规格（约定名 `editor-color-grade`，尚未建立）。
   * **`crs:ColorGrade*` 映射（二期）**：默认层的全局色盘可以映射到 Lightroom Color Grading
     （`ColorGradeShadow/Midtone/Highlight/GlobalHue/Sat/Lum`，其中 Shadow/Highlight 的 Hue/Sat 仍走
     `SplitToning*` 旧键，`Blending/Balance` 语义未公开）。**没有 Lightroom 样本逐项对照前不写 `crs:`**；

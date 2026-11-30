@@ -221,14 +221,17 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
    * 把它 await 在落库链里，连续调几根拉杆就排一串重复渲染，定稿时还要等完。
    * 现在：单飞 + 最新者优先的后台队列；调用方用 `.then()` 接需要等预览的事。
    */
+  let leavingEditor = false;
   const previews = createPreviewQueue({
-    run: (path) => refreshDevelopPreview(path),
+    run: (path) => leavingEditor
+      ? Promise.resolve(false)
+      : refreshDevelopPreview(path, props.store.renderState()?.sessionId),
     onDuplicate: ({ identity, where }) => {
       // i18n-exempt: 控制台诊断（路径不进 console，后端日志另有脱敏）
       console.debug("[editor] 重复预览刷新已合并", { identity, where });
     },
     onError: (error) => {
-      console.error("[editor] 预览图刷新失败", error); // i18n-exempt: 控制台诊断
+      if (!leavingEditor) console.error("[editor] 预览图刷新失败", error); // i18n-exempt: 控制台诊断
     },
   });
   onCleanup(() => previews.dispose());
@@ -717,20 +720,34 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
     }, 250);
     onCleanup(() => {
       window.clearInterval(timer);
-      /*
-       * 停渲染线程要等一个在跑的显影任务落地（Rust 侧 `join`），真机上是**退出编辑的那一卡**。
-       * 记一行耗时：卡多久、是不是它卡的，一眼就能对上（2026-10-27 排障加）。
-       */
-      const stopped = performance.now();
-      void unbindEditorRenderer()
-        .then(() => {
+      leavingEditor = true;
+      const finalPath = currentPath();
+      const finalAssetId = currentAssetId();
+      const finalRepositoryId = store.repositoryId();
+      const finalDirty = props.store.developDirty();
+      void (async () => {
+        let canRefresh = finalPath !== null;
+        if (finalDirty && finalAssetId !== null && finalAssetId !== undefined && finalRepositoryId !== null) {
+          const stack = currentDevelopStack();
+          try {
+            await persist(() => commitDevelopStack(finalRepositoryId, Number(finalAssetId), stack));
+          } catch (error) {
+            canRefresh = false;
+            console.error("[editor] 退出前落库失败", error); // i18n-exempt: 控制台诊断
+          }
+        }
+        const stopped = performance.now();
+        try {
+          await unbindEditorRenderer();
           const elapsed = Math.round(performance.now() - stopped);
-          // i18n-exempt: 控制台诊断
-          if (elapsed >= 100) console.debug(`[editor] 停渲染线程 ${elapsed}ms`);
-        })
-        .catch(() => {
-          // 停不掉也只是线程多活一会儿；窗口关了进程就没了
-        });
+          if (elapsed >= 100) console.debug(`[editor] 停渲染线程 ${elapsed}ms`); // i18n-exempt: 控制台诊断
+        } catch (error) {
+          console.error("[editor] 停渲染线程失败", error); // i18n-exempt: 控制台诊断
+        }
+        if (canRefresh && finalPath !== null) await refreshDevelopPreview(finalPath);
+      })().catch((error: unknown) => {
+        console.error("[editor] 退出前最终预览刷新失败", error); // i18n-exempt: 控制台诊断
+      });
       applyRenderState(null);
       setRendererBound(false);
     });
@@ -746,7 +763,7 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
     // 调节响应率（设置页两档）：拖动期间两次发送至少隔这么久；
     // 松手那一次由 `confirmEdit()` 调 `flush()` 发出，不受限流影响。
     intervalMs: () => props.response.intervalMs(),
-    isCurrent:({assetId,repositoryId})=>currentAssetId()===assetId && store.repositoryId()===repositoryId && developReadyAssetId()===assetId,
+    isCurrent:({assetId,repositoryId})=>!leavingEditor && currentAssetId()===assetId && store.repositoryId()===repositoryId && developReadyAssetId()===assetId,
     send: ({payload,assetId,repositoryId}) => {
       // 镜头配置要后端读这张照片的拍摄参数 —— 载荷走的是**高频**那条路，
       // 所以这里只传两个标量（`null` = 还没有当前照片，后端就不解析镜头）
@@ -1055,6 +1072,7 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
    * 载入/换照片时后端回填的实际基线（`setEditBase(target.actualBase)` —— 自动纠正不是用户操作）。
    */
   const confirmEdit = (): void => {
+    if (leavingEditor) return;
     /*
      * **松手必然触发一次计算**（崔总 2026-10-09）：限流只压拖动期间，
      * 最后那一下不能被压住 —— 先把挂起的参数发出去，再走落库与预览刷新。
@@ -1384,7 +1402,7 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
    * 预览没备好最多让下次看图慢一点，不该影响编辑。
    */
   const refreshPreview = (path: string | null, identity?: string): void => {
-    if (path === null || path === "") return;
+    if (leavingEditor || path === null || path === "") return;
     void previews.push(path, undefined, identity);
   };
 
@@ -1404,6 +1422,7 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
         : { repositoryId, assetId: Number(assetId), path };
     onCleanup(() => {
       active = false;
+      if (leavingEditor) return;
       // 换照片 / 卸载：① 还没落库的改动存到**上一张**上；② 把 preview 更新到最后状态
       if (previous === null) return;
       // 离开时的 rev 就是上一张照片的内容身份；同 rev 的退出补刷与 confirm 合并。

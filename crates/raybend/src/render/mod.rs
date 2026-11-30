@@ -24,6 +24,7 @@
 //! 主窗口里的编辑视口是 `src-tauri/src/editor.rs`（M3-W2），**复用**同一个 [`gpu::GpuContext`]。
 
 pub mod color;
+mod area;
 mod color_transform;
 mod creative_lut;
 mod tone;

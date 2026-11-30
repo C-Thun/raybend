@@ -28,6 +28,13 @@ struct TierCache {
         crate::develop::denoise::DenoisePlan,
         Arc<RenderImage>,
     )>,
+    tone: Option<(
+        DevelopParams,
+        CurveSet,
+        Option<crate::develop::LayerStack>,
+        bool,
+        Arc<crate::develop::working::GpuToneDescription>,
+    )>,
 }
 pub struct WorkingPreview {
     full: TierCache,
@@ -48,6 +55,7 @@ impl WorkingPreview {
             full: TierCache {
                 source,
                 neutral: None,
+                tone: None,
             },
             preview: None,
             reference: None,
@@ -68,6 +76,7 @@ impl WorkingPreview {
                 TierCache {
                     source: Arc::new(self.full.source.downscaled_to(edge)),
                     neutral: None,
+                    tone: None,
                 },
             ));
         }
@@ -87,6 +96,27 @@ impl WorkingPreview {
         geometry: Option<EditGeometry>,
         areas: Option<&crate::develop::LayerStack>,
     ) -> crate::Result<PreparedWorkingFrame> {
+        self.render_cancellable(
+            edge, params, curves, nr_method, lens, lut, geometry, areas, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_cancellable(
+        &mut self,
+        edge: u32,
+        params: &DevelopParams,
+        curves: &CurveSet,
+        nr_method: NrMethod,
+        lens: Option<&LensCorrection>,
+        lut: Option<&Arc<LutChain>>,
+        geometry: Option<EditGeometry>,
+        areas: Option<&crate::develop::LayerStack>,
+        cancel: Option<&(dyn Fn() -> bool + Sync)>,
+    ) -> crate::Result<PreparedWorkingFrame> {
+        if cancel.is_some_and(|cancel| cancel()) {
+            return Err(crate::Error::Unsupported("显影已取消".into()));
+        }
         if let Some(geometry) = geometry {
             geometry
                 .validate(self.dimensions())
@@ -103,12 +133,10 @@ impl WorkingPreview {
             LensCorrection::manual_only(tier.source.width, tier.source.height, plans.lens.manual)
         });
         correction.manual = plans.lens.manual;
-        // 编辑区层**不进 GPU 快速路**：着色器的全局影调只认识默认层那一条链
-        // （`specs/editor-area.md` §4.1 的逐像素合成在 CPU 上，一次算完）。
+        // area 与全局影调共用同一条 GPU 快速路；CPU 只保留慢路与正确性参照。
         let fast = nr_method != NrMethod::High
             && plans.sharpen.is_identity()
             && plans.local_tone == 0.0
-            && areas.is_none_or(crate::develop::LayerStack::is_degenerate)
             && geometry.is_none_or(|value| value.is_identity());
         // 创意 LUT 不再退出快速路（2026-10-31）：它在着色器里与全局影调同一趟完成，
         // 每帧代价是「一次 3D 纹理采样」而不是「一遍 CPU 全画幅重渲」。
@@ -127,21 +155,68 @@ impl WorkingPreview {
                     let neutral = crate::develop::working::render_working_reference(
                         &tier.source,
                         &WorkingTonePlan::new(&DevelopParams::default(), &CurveSet::identity()),
-                        &DevelopStages { lens:Some(&map),denoise:Some(&plans.denoise),..Default::default() },
+                        &DevelopStages { lens:Some(&map),denoise:Some(&plans.denoise),cancel,..Default::default() },
                     ).map_err(|e| crate::Error::Unsupported(e.to_string()))?;
                     RenderImage::from_working(&neutral)
                 }.ok_or_else(|| crate::Error::Unsupported("工作图超出 GPU 浮点纹理范围".into()))?;
                 tier.neutral = Some((correction, plans.denoise, Arc::new(image)));
             }
+            let has_lut = lut.is_some_and(|chain| !chain.is_empty());
+            if cancel.is_some_and(|cancel| cancel()) {
+                return Err(crate::Error::Unsupported("显影已取消".into()));
+            }
+            let description = match &tier.tone {
+                Some((cached_params, cached_curves, cached_areas, cached_lut, cached))
+                    if cached_params == params
+                        && cached_curves == curves
+                        && cached_areas.as_ref() == areas
+                        && *cached_lut == has_lut =>
+                {
+                    Arc::clone(cached)
+                }
+                _ => {
+                    let previous = tier.tone.as_ref().and_then(
+                        |(old_params, old_curves, old_areas, old_has_lut, old)| {
+                            Some((
+                                old.areas.as_deref()?,
+                                old_params,
+                                old_curves,
+                                old_areas.as_ref()?,
+                                *old_has_lut,
+                            ))
+                        },
+                    );
+                    let mut description = WorkingTonePlan::new(params, curves).gpu_description();
+                    description.areas = areas
+                        .filter(|stack| !stack.is_degenerate())
+                        .map(|stack| {
+                            Arc::new(crate::develop::pipeline::gpu_area_layers(
+                                params,
+                                curves,
+                                stack,
+                                crate::develop::PointWeightConfig::default(),
+                                lut.map(Arc::as_ref),
+                                previous,
+                            ))
+                        });
+                    let description = Arc::new(description);
+                    tier.tone = Some((
+                        params.clone(),
+                        curves.clone(),
+                        areas.cloned(),
+                        has_lut,
+                        Arc::clone(&description),
+                    ));
+                    description
+                }
+            };
             Ok(PreparedWorkingFrame {
                 image: Arc::clone(&tier.neutral.as_ref().expect("prepared").2),
-                tone: Some(Arc::new(
-                    WorkingTonePlan::new(params, curves).gpu_description(),
-                )),
+                tone: Some(description),
                 gpu_lut: lut.cloned(),
             })
         } else {
-            let image = crate::display::output::render_working_params(
+            let image = crate::display::output::render_working_params_cancellable(
                 &tier.source,
                 params,
                 curves,
@@ -151,6 +226,7 @@ impl WorkingPreview {
                 geometry,
                 0,
                 areas,
+                cancel,
             )?;
             Ok(PreparedWorkingFrame {
                 image: Arc::new(RenderImage::from_working(&image).ok_or_else(|| {
@@ -254,6 +330,17 @@ mod tests {
         // Direct source packing must match shared reference math, including signed range.
         let expected=crate::develop::working::render_working_reference(&preview.full.source,&WorkingTonePlan::new(&DevelopParams::default(),&curves),&DevelopStages::default()).unwrap();
         assert_eq!(packed.bytes,RenderImage::from_working(&expected).unwrap().pixels);
+    }
+
+    #[test]
+    fn identical_parameter_jobs_reuse_the_tone_description() {
+        let image = crate::color::working::WorkingImage::new(2, 2, vec![[0.2, 0.4, 0.8]; 4]).unwrap();
+        let mut preview = WorkingPreview::new(WorkingReferenceImage::from_working(image).unwrap());
+        let params = DevelopParams::default();
+        let curves = CurveSet::identity();
+        let first = preview.render(0, &params, &curves, NrMethod::Fast, None, None, None, None).unwrap();
+        let second = preview.render(0, &params, &curves, NrMethod::Fast, None, None, None, None).unwrap();
+        assert!(Arc::ptr_eq(&first.tone.unwrap(), &second.tone.unwrap()));
     }
 
     #[test]

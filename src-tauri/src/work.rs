@@ -20,9 +20,9 @@
 //! 这是**进程级**资源（挂 Tauri state），`Default` = 2 条工作线程：一条足够跑重活，
 //! 第二条让「等 RAW 管道」与「纯 CPU 编码」不互相堵死。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -40,6 +40,12 @@ pub enum Priority {
 }
 
 const LEVELS: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkScope {
+    Global,
+    Editor(u64),
+}
 
 thread_local! {
     /// 当前线程是不是这条队列的工作线程（嵌套等待要用它避险）。
@@ -76,6 +82,15 @@ impl CancelToken {
     #[must_use]
     pub fn cancelled(&self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+
+    /// 是不是同一份令牌（同一个任务的身份）。
+    ///
+    /// 用来回答「映射里这一条还属不属于我刚跑完的那个任务」：被取消的旧任务
+    /// 收尾时不能把同 key 的新任务从 `inflight` 里误删。
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -135,14 +150,45 @@ impl Slot {
         }
         guard.clone()
     }
+
+    fn wait_cancellable(&self, token: &CancelToken) -> Result<(), String> {
+        let mut guard = self.result.lock().unwrap_or_else(|error| error.into_inner());
+        loop {
+            if let Some(result) = guard.clone() {
+                return result;
+            }
+            if token.cancelled() {
+                return Err("任务已取消".to_string());
+            }
+            let (next, _) = self
+                .ready
+                .wait_timeout(guard, Duration::from_millis(100))
+                .unwrap_or_else(|error| error.into_inner());
+            guard = next;
+        }
+    }
 }
 
 type Task = Box<dyn FnOnce(&CancelToken) -> Result<(), String> + Send + 'static>;
 
 struct Job {
     key: String,
+    priority: Priority,
+    scope: WorkScope,
     token: CancelToken,
+    slot: Arc<Slot>,
     task: Option<Task>,
+    queued_at: Instant,
+}
+
+struct Inflight {
+    slot: Arc<Slot>,
+    token: CancelToken,
+    priority: Priority,
+    scope: WorkScope,
+    interests: HashSet<WorkScope>,
+    started_at: Option<Instant>,
+    last_watch: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -150,7 +196,7 @@ struct Inner {
     /// 每一级一条队列（`Priority as usize`）。
     queues: [VecDeque<Job>; LEVELS],
     /// key → 完成状态（排队中 / 执行中都在这里，跑完移除）。
-    inflight: HashMap<String, Arc<Slot>>,
+    inflight: HashMap<String, Inflight>,
     shutdown: bool,
 }
 
@@ -160,10 +206,22 @@ impl Inner {
         for queue in &mut self.queues {
             while let Some(job) = queue.pop_front() {
                 if job.token.cancelled() {
-                    if let Some(slot) = self.inflight.remove(&job.key) {
-                        slot.finish(Err("任务已取消".to_string()));
+                    // 只结算**自己的**那一条：被取消的旧任务可能与同 key 的新任务共存。
+                    if self
+                        .inflight
+                        .get(&job.key)
+                        .is_some_and(|inflight| inflight.token.same(&job.token))
+                        && let Some(inflight) = self.inflight.remove(&job.key)
+                    {
+                        log::debug!("[work] 排队任务已取消 key={} outcome=cancelled", job.key);
+                        inflight.slot.finish(Err("任务已取消".to_string()));
                     }
                     continue;
+                }
+                if let Some(inflight) = self.inflight.get_mut(&job.key)
+                    && inflight.token.same(&job.token)
+                {
+                    inflight.started_at = Some(Instant::now());
                 }
                 return Some(job);
             }
@@ -171,15 +229,61 @@ impl Inner {
         None
     }
 
-    fn enqueue(&mut self, priority: Priority, key: String, token: CancelToken, task: Task) -> Arc<Slot> {
+    fn enqueue(
+        &mut self,
+        priority: Priority,
+        scope: WorkScope,
+        key: String,
+        token: CancelToken,
+        task: Task,
+    ) -> Arc<Slot> {
         let slot = Arc::new(Slot::default());
-        self.inflight.insert(key.clone(), Arc::clone(&slot));
+        let queued_at = Instant::now();
+        self.inflight.insert(
+            key.clone(),
+            Inflight {
+                slot: Arc::clone(&slot),
+                token: token.clone(),
+                priority,
+                scope,
+                interests: HashSet::from([scope]),
+                started_at: None,
+                last_watch: None,
+            },
+        );
         self.queues[priority as usize].push_back(Job {
-            key,
+            key: key.clone(),
+            priority,
+            scope,
             token,
+            slot: Arc::clone(&slot),
             task: Some(task),
+            queued_at,
         });
+        log::debug!("[work] 入队 key={key} priority={priority:?} scope={scope:?} queued={} inflight={}",
+            self.queues.iter().map(VecDeque::len).sum::<usize>(), self.inflight.len());
         slot
+    }
+
+    fn slot(&self, key: &str) -> Option<Arc<Slot>> {
+        self.inflight.get(key).map(|inflight| Arc::clone(&inflight.slot))
+    }
+
+    /// 同 key 的旧任务已被取消但还在收尾：释放它的等待者并腾出位置，
+    /// 让新请求重新执行。旧 worker 收尾时按 token 身份判断，不会误删新条目。
+    ///
+    /// 不腾位的话，取消后的同 key 请求会搭在「注定返回 cancelled」的旧任务上，
+    /// 退出编辑后的最终预览就会静默失败。
+    fn drop_cancelled(&mut self, key: &str) -> bool {
+        let cancelled = self
+            .inflight
+            .get(key)
+            .is_some_and(|inflight| inflight.token.cancelled());
+        if cancelled && let Some(old) = self.inflight.remove(key) {
+            log::debug!("[work] 旧任务已取消，腾位给新请求 key={key}");
+            old.slot.finish(Err("任务已取消".to_string()));
+        }
+        cancelled
     }
 }
 
@@ -187,6 +291,7 @@ impl Inner {
 pub struct WorkQueue {
     inner: Arc<(Mutex<Inner>, Condvar)>,
     workers: Mutex<Vec<JoinHandle<()>>>,
+    scope_tokens: Mutex<HashMap<u64, CancelToken>>,
 }
 
 impl Default for WorkQueue {
@@ -224,10 +329,28 @@ impl WorkQueue {
                 }
             }
         }
+        let watchdog = std::thread::Builder::new()
+            .name("raybend-work-watchdog".to_string())
+            .spawn({
+                let shared = Arc::downgrade(&inner);
+                move || watchdog_loop(shared)
+            });
+        if let Err(error) = watchdog {
+            eprintln!("[work] 慢任务看门狗起不来：{error}");
+        }
         Self {
             inner,
             workers: Mutex::new(workers),
+            scope_tokens: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn scope_token(&self, scope: WorkScope) -> Option<CancelToken> {
+        let WorkScope::Editor(id) = scope else {
+            return None;
+        };
+        let mut tokens = self.scope_tokens.lock().unwrap_or_else(|error| error.into_inner());
+        Some(tokens.entry(id).or_default().clone())
     }
 
     /// **入队**（不等结果）。同一个 key 已有任务（排队或执行中）→ 不入队，返回 `None`。
@@ -237,17 +360,44 @@ impl WorkQueue {
     where
         F: FnOnce(&CancelToken) + Send + 'static,
     {
+        self.spawn_scoped(priority, WorkScope::Global, key, task)
+    }
+
+    pub fn spawn_scoped<F>(
+        &self,
+        priority: Priority,
+        scope: WorkScope,
+        key: impl Into<String>,
+        task: F,
+    ) -> Option<CancelToken>
+    where
+        F: FnOnce(&CancelToken) + Send + 'static,
+    {
+        let scope_token = self.scope_token(scope);
+        if scope_token.as_ref().is_some_and(|token| token.cancelled()) {
+            return None;
+        }
         let key = key.into();
         let token = CancelToken::new();
         let mut inner = self.inner.0.lock().unwrap_or_else(|error| error.into_inner());
-        if inner.shutdown || inner.inflight.contains_key(&key) {
-            if let Some(slot) = inner.inflight.get(&key) {
-                slot.note_duplicate(&key);
-            }
+        if inner.shutdown {
+            return None;
+        }
+        // 与 cancel_scope 的「取消 token → 扫描 interests」线性化：
+        // 预检查之后 scope 仍可能被取消，所以持 inner 锁时必须再查一次。
+        // 否则取消扫描结束后才登记的兴趣会漏掉，旧会话任务照常执行。
+        if scope_token.as_ref().is_some_and(|token| token.cancelled()) {
+            return None;
+        }
+        inner.drop_cancelled(&key);
+        if let Some(inflight) = inner.inflight.get_mut(&key) {
+            inflight.interests.insert(scope);
+            inflight.slot.note_duplicate(&key);
             return None;
         }
         inner.enqueue(
             priority,
+            scope,
             key,
             token.clone(),
             Box::new(move |token| {
@@ -268,24 +418,54 @@ impl WorkQueue {
     where
         F: FnOnce(&CancelToken) -> Result<(), String> + Send + 'static,
     {
+        self.run_scoped(priority, WorkScope::Global, key, task)
+    }
+
+    pub fn run_scoped<F>(
+        &self,
+        priority: Priority,
+        scope: WorkScope,
+        key: impl Into<String>,
+        task: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(&CancelToken) -> Result<(), String> + Send + 'static,
+    {
+        let scope_token = self.scope_token(scope);
+        if scope_token.as_ref().is_some_and(|token| token.cancelled()) {
+            return Err("任务已取消".to_string());
+        }
         let key = key.into();
         let slot = {
             let mut inner = self.inner.0.lock().unwrap_or_else(|error| error.into_inner());
             if inner.shutdown {
                 return Err("后台队列已停止".to_string());
             }
-            if let Some(slot) = inner.inflight.get(&key) {
+            // 同 spawn_scoped：预检查与登记兴趣之间可能被 cancel_scope 插队，
+            // 必须在同一把 inner 锁下复查，保证取消不会漏掉这条任务。
+            if scope_token.as_ref().is_some_and(|token| token.cancelled()) {
+                return Err("任务已取消".to_string());
+            }
+            inner.drop_cancelled(&key);
+            if let Some(slot) = inner.slot(&key) {
                 slot.note_duplicate(&key);
-                Arc::clone(slot)
+                if let Some(inflight) = inner.inflight.get_mut(&key) {
+                    inflight.interests.insert(scope);
+                }
+                slot
             } else {
                 let token = CancelToken::new();
-                let slot = inner.enqueue(priority, key, token, Box::new(task));
+                let slot = inner.enqueue(priority, scope, key, token, Box::new(task));
                 drop(inner);
                 self.inner.1.notify_one();
                 slot
             }
         };
-        slot.wait(None).unwrap_or(Err("后台任务没有结算".to_string()))
+        if let Some(token) = scope_token {
+            slot.wait_cancellable(&token)
+        } else {
+            slot.wait(None).unwrap_or(Err("后台任务没有结算".to_string()))
+        }
     }
 
     /// 只**等**某个 key 的任务（不入队）。没有这个 key 的任务 → `None`（立即返回）。
@@ -294,7 +474,7 @@ impl WorkQueue {
     pub fn wait(&self, key: &str, timeout: Duration) -> Option<Result<(), String>> {
         let slot = {
             let inner = self.inner.0.lock().unwrap_or_else(|error| error.into_inner());
-            inner.inflight.get(key).map(Arc::clone)
+            inner.slot(key)
         }?;
         slot.wait(Some(timeout))
     }
@@ -303,17 +483,52 @@ impl WorkQueue {
     ///
     /// 返回是否找到这个 key（找到 ≠ 一定停下）。
     pub fn cancel(&self, key: &str) -> bool {
+        let inner = self.inner.0.lock().unwrap_or_else(|error| error.into_inner());
+        let found = if let Some(inflight) = inner.inflight.get(key) {
+            inflight.token.cancel();
+            log::debug!(
+                "[work] 请求取消 key={} priority={:?} running={}",
+                key,
+                inflight.priority,
+                inflight.started_at.is_some()
+            );
+            true
+        } else {
+            false
+        };
+        drop(inner);
+        self.inner.1.notify_all();
+        found
+    }
+
+    pub fn cancel_scope(&self, scope: WorkScope) {
+        let Some(scope_token) = self.scope_token(scope) else {
+            return;
+        };
+        scope_token.cancel();
         let mut inner = self.inner.0.lock().unwrap_or_else(|error| error.into_inner());
-        let mut found = false;
-        for queue in &mut inner.queues {
-            for job in queue.iter() {
-                if job.key == key {
-                    job.token.cancel();
-                    found = true;
-                }
+        let mut cancelled = 0usize;
+        let mut preserved = 0usize;
+        for (key, inflight) in inner.inflight.iter_mut() {
+            // 无关任务不是「被保留的共享任务」；只有真的登记过这个 scope 才计数与记日志。
+            if !inflight.interests.remove(&scope) {
+                continue;
+            }
+            if inflight.interests.is_empty() {
+                inflight.token.cancel();
+                cancelled += 1;
+                log::debug!("[work] scope 取消任务 key={key} scope={scope:?}");
+            } else {
+                preserved += 1;
+                log::debug!(
+                    "[work] scope 解除等待但保留共享任务 key={key} scope={scope:?} interests={:?}",
+                    inflight.interests
+                );
             }
         }
-        found
+        drop(inner);
+        self.inner.1.notify_all();
+        log::debug!("[work] scope 已取消 scope={scope:?} cancelled={cancelled} preserved={preserved}");
     }
 
     /// 队列快照（诊断 / 测试）：`(排队数, 在飞数)`。
@@ -341,6 +556,67 @@ impl Drop for WorkQueue {
     }
 }
 
+fn watchdog_loop(shared: Weak<(Mutex<Inner>, Condvar)>) {
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let now = Instant::now();
+        let events = {
+            let mut inner = shared.0.lock().unwrap_or_else(|error| error.into_inner());
+            if inner.shutdown {
+                return;
+            }
+            let queued = inner.queues.iter().map(VecDeque::len).sum::<usize>();
+            let inflight_count = inner.inflight.len();
+            inner
+                .inflight
+                .iter_mut()
+                .filter_map(|(key, inflight)| {
+                    let started = inflight.started_at?;
+                    let elapsed = started.elapsed();
+                    let error = if elapsed >= Duration::from_secs(15) {
+                        inflight.last_watch.is_none_or(|last| {
+                            last.elapsed() >= Duration::from_secs(15)
+                        })
+                    } else {
+                        false
+                    };
+                    let warn = !error
+                        && elapsed >= Duration::from_secs(5)
+                        && inflight.last_watch.is_none();
+                    if !error && !warn {
+                        return None;
+                    }
+                    inflight.last_watch = Some(now);
+                    Some((
+                        key.clone(),
+                        inflight.priority,
+                        inflight.scope,
+                        elapsed.as_millis(),
+                        error,
+                        queued,
+                        inflight_count,
+                    ))
+                })
+                .collect::<Vec<_>>()
+        };
+        drop(shared);
+        for (key, priority, scope, elapsed_ms, error, queued, inflight) in events {
+            if error {
+                log::error!(
+                    "[work] 慢任务仍未结算 key={key} priority={priority:?} scope={scope:?} running={elapsed_ms}ms queued={queued} inflight={inflight}"
+                );
+            } else {
+                log::warn!(
+                    "[work] 任务执行超过 5s key={key} priority={priority:?} scope={scope:?} running={elapsed_ms}ms queued={queued} inflight={inflight}"
+                );
+            }
+        }
+    }
+}
+
 fn worker_loop(shared: &Arc<(Mutex<Inner>, Condvar)>) {
     ON_WORKER.with(|flag| flag.set(true));
     loop {
@@ -359,7 +635,23 @@ fn worker_loop(shared: &Arc<(Mutex<Inner>, Condvar)>) {
                     .unwrap_or_else(|error| error.into_inner());
             }
         };
-        let (key, token, task) = (job.key, job.token, job.task);
+        let (key, priority, scope, queued_at, token, slot, task) = (
+            job.key,
+            job.priority,
+            job.scope,
+            job.queued_at,
+            job.token,
+            job.slot,
+            job.task,
+        );
+        let started = Instant::now();
+        log::debug!(
+            "[work] 开始 key={} priority={:?} scope={:?} queue_wait={}ms",
+            key,
+            priority,
+            scope,
+            queued_at.elapsed().as_millis()
+        );
         let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             match task {
                 Some(task) => task(&token),
@@ -370,13 +662,30 @@ fn worker_loop(shared: &Arc<(Mutex<Inner>, Condvar)>) {
             // panic 已经有人捕获过（任务内部常见）；这里兜底并把失败传给等待者
             Err(payload) => Err(format!("后台任务 panic：{}", panic_text(&payload))),
         };
-        let slot = {
+        // 只结算**自己的**那一条：同 key 可能已经被新请求重置（旧的已取消任务
+        // 收尾时不能把新条目从 inflight 里删掉，否则新请求的等待者永远不醒）。
+        let owned = {
             let mut inner = shared.0.lock().unwrap_or_else(|error| error.into_inner());
-            inner.inflight.remove(&key)
+            if inner
+                .inflight
+                .get(&key)
+                .is_some_and(|inflight| inflight.token.same(&token))
+            {
+                inner.inflight.remove(&key).map(|inflight| inflight.slot)
+            } else {
+                None
+            }
         };
-        if let Some(slot) = slot {
-            slot.finish(result);
-        }
+        log::debug!(
+            "[work] 完成 key={} priority={:?} scope={:?} run={}ms outcome={}",
+            key,
+            priority,
+            scope,
+            started.elapsed().as_millis(),
+            if result.is_ok() { "ok" } else { "failed" }
+        );
+        let slot = owned.unwrap_or(slot);
+        slot.finish(result);
     }
 }
 
@@ -548,6 +857,163 @@ mod tests {
             "被取消的任务要让等待者拿到结论"
         );
         let _ = release.send(());
+    }
+
+    #[test]
+    fn cancelling_a_running_task_releases_its_waiters_after_the_checkpoint() {
+        let queue = WorkQueue::new(1);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        queue.spawn(Priority::Batch, "running", move |token| {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            assert!(token.cancelled());
+            done_tx.send(()).unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(3)).expect("任务开始");
+        assert!(queue.cancel("running"));
+        release_tx.send(()).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(3)).expect("取消检查点");
+        wait_until(|| {
+            let (queued, inflight) = queue.stats();
+            queued == 0 && inflight == 0
+        });
+    }
+
+    #[test]
+    fn cancelling_editor_scope_preserves_shared_foreground_work() {
+        let queue = WorkQueue::new(1);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        queue.spawn_scoped(Priority::Warm, WorkScope::Editor(7), "shared", move |token| {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            assert!(!token.cancelled(), "前台仍需要这份执行");
+        });
+        entered_rx.recv_timeout(Duration::from_secs(3)).expect("后台开始");
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| {
+                queue.run_scoped(Priority::Foreground, WorkScope::Global, "shared", |_| Ok(()))
+            });
+            wait_until(|| {
+                queue.inner.0.lock().unwrap()
+                    .inflight.get("shared")
+                    .is_some_and(|inflight| inflight.interests.contains(&WorkScope::Global))
+            });
+            queue.cancel_scope(WorkScope::Editor(7));
+            release_tx.send(()).unwrap();
+            assert_eq!(waiter.join().expect("等待线程"), Ok(()));
+        });
+    }
+
+    #[test]
+    fn cancelling_scope_releases_waiter_and_marks_orphaned_task() {
+        let queue = WorkQueue::new(1);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        queue.spawn_scoped(Priority::Warm, WorkScope::Editor(9), "orphan", move |token| {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            assert!(token.cancelled());
+            done_tx.send(()).unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(3)).expect("后台开始");
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| {
+                queue.run_scoped(Priority::Warm, WorkScope::Editor(9), "orphan", |_| Ok(()))
+            });
+            wait_until(|| {
+                queue.inner.0.lock().unwrap()
+                    .inflight.get("orphan")
+                    .is_some_and(|inflight| inflight.interests.contains(&WorkScope::Editor(9)))
+            });
+            queue.cancel_scope(WorkScope::Editor(9));
+            assert!(waiter.join().expect("等待线程").is_err());
+            release_tx.send(()).unwrap();
+            done_rx.recv_timeout(Duration::from_secs(3)).expect("取消检查点");
+        });
+    }
+
+    #[test]
+    fn concurrent_scope_cancel_cannot_miss_an_enqueue() {
+        let queue = WorkQueue::new(1);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        queue.spawn(Priority::Batch, "block-scope-race", move |_| {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(3)).expect("阻塞任务开始");
+        for id in 0..128_u64 {
+            let scope = WorkScope::Editor(10_000 + id);
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let queue = &queue;
+            std::thread::scope(|threads| {
+                let enqueue_barrier = std::sync::Arc::clone(&barrier);
+                let enqueue = threads.spawn(move || {
+                    enqueue_barrier.wait();
+                    queue.spawn_scoped(Priority::Warm, scope, format!("race-{id}"), |_| {})
+                });
+                let cancel_barrier = std::sync::Arc::clone(&barrier);
+                let cancel = threads.spawn(move || {
+                    cancel_barrier.wait();
+                    queue.cancel_scope(scope);
+                });
+                let token = enqueue.join().expect("入队线程");
+                cancel.join().expect("取消线程");
+                if let Some(token) = token {
+                    assert!(
+                        token.cancelled(),
+                        "入队发生在取消前就必须被扫描到；取消后入队则不应返回 token"
+                    );
+                }
+            });
+        }
+        release_tx.send(()).unwrap();
+        wait_until(|| {
+            let (queued, inflight) = queue.stats();
+            queued == 0 && inflight == 0
+        });
+    }
+
+    /// 被取消的旧任务还占着 key 时，同 key 的新请求必须**重新执行**，
+    /// 不能搭上那份注定返回 cancelled 的旧任务（退出编辑后立刻补最终预览就是这个时序）。
+    #[test]
+    fn a_new_request_replaces_a_cancelled_inflight_job() {
+        let queue = WorkQueue::new(1);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        queue.spawn_scoped(Priority::Warm, WorkScope::Editor(11), "latest", move |token| {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            assert!(token.cancelled(), "旧任务应当被取消");
+            done_tx.send(()).unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(3)).expect("后台开始");
+        queue.cancel_scope(WorkScope::Editor(11));
+        // 旧任务还卡在收尾里（单 worker），新请求已经到来。
+        let (ran_tx, ran_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let rerun = scope.spawn(|| {
+                queue.run(Priority::Batch, "latest", move |_| {
+                    ran_tx.send(()).unwrap();
+                    Ok(())
+                })
+            });
+            release_tx.send(()).unwrap();
+            assert_eq!(rerun.join().expect("新请求"), Ok(()), "新请求不应搭上被取消的旧任务");
+        });
+        ran_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("同 key 的新请求必须真的重新执行");
+        done_rx.recv_timeout(Duration::from_secs(3)).expect("旧任务收尾");
+        wait_until(|| {
+            let (queued, inflight) = queue.stats();
+            queued == 0 && inflight == 0
+        });
     }
 
     #[test]

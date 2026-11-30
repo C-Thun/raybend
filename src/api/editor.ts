@@ -94,9 +94,18 @@ export async function sendEditorViewportIntent(
  *
  * 只给 `dev/MaskDebugDialog` 的「恢复默认」用 —— 前端不抄一份数字，避免漂。
  */
-export async function getMaskDefaults(): Promise<import("../lib/mask-debug.ts").MaskWeightConfig> {
-  const fallback: import("../lib/mask-debug.ts").MaskWeightConfig = {
-    lumaCore: [0, 0], lumaEnd: [0, 0], chromaCore: [0, 0], chromaEnd: [0, 0],
+export async function getMaskDefaults(): Promise<import("../lib/mask-debug.ts").MaskRuntimeConfig> {
+  const fallback: import("../lib/mask-debug.ts").MaskRuntimeConfig = {
+    lumaCore: [0, 0],
+    lumaEnd: [0, 0],
+    chromaCore: [0, 0],
+    chromaEnd: [0, 0],
+    coreMin: 100,
+    coreMax: 600,
+    coreInitial: 300,
+    deltaMin: 50,
+    deltaMax: 500,
+    deltaInitial: 100,
   };
   if (!isTauriRuntime()) return fallback;
   /*
@@ -105,7 +114,7 @@ export async function getMaskDefaults(): Promise<import("../lib/mask-debug.ts").
    * `defaults.lumaCore` 上抛未捕获异常（2026-11-05 `check:export` 的 exceptions 断言就是它）。
    * 形状不对就退回零配置：调试对话框能开、能写值，只是默认值全 0。
    */
-  const raw = await call<Partial<import("../lib/mask-debug.ts").MaskWeightConfig> | null>("editor_mask_defaults");
+  const raw = await call<Partial<import("../lib/mask-debug.ts").MaskRuntimeConfig> | null>("editor_mask_defaults");
   const pair = (value: unknown): [number, number] | null => {
     if (!Array.isArray(value) || value.length !== 2) return null;
     const [a, b] = value;
@@ -117,7 +126,20 @@ export async function getMaskDefaults(): Promise<import("../lib/mask-debug.ts").
   const chromaCore = pair(raw?.chromaCore);
   const chromaEnd = pair(raw?.chromaEnd);
   if (lumaCore === null || lumaEnd === null || chromaCore === null || chromaEnd === null) return fallback;
-  return { lumaCore, lumaEnd, chromaCore, chromaEnd };
+  const scalar = (value: unknown, defaultValue: number): number =>
+    typeof value === "number" && Number.isFinite(value) ? value : defaultValue;
+  return {
+    lumaCore,
+    lumaEnd,
+    chromaCore,
+    chromaEnd,
+    coreMin: scalar(raw?.coreMin, fallback.coreMin),
+    coreMax: scalar(raw?.coreMax, fallback.coreMax),
+    coreInitial: scalar(raw?.coreInitial, fallback.coreInitial),
+    deltaMin: scalar(raw?.deltaMin, fallback.deltaMin),
+    deltaMax: scalar(raw?.deltaMax, fallback.deltaMax),
+    deltaInitial: scalar(raw?.deltaInitial, fallback.deltaInitial),
+  };
 }
 
 /** 覆盖层的实时变换（只取矩阵 / 比例 / 旋转 / 照片身份，手势期间每帧一次）。 */
@@ -235,7 +257,11 @@ export type Area = AreaCommon &
       y: number;
       /** 创建时冻结的特征向量 `[luma, c1, c2]`（0..1） */
       seed: [number, number, number];
-      /** 归一化向量距离的尺度（0..1）——**不是空间半径** */
+      /** 100% 范围（近手柄，100..1000 数值域） */
+      core: number;
+      /** 过渡差值（远手柄 − 近手柄）；过渡终点 = `core + delta` */
+      delta: number;
+      /** 旧字段：`core + delta`（写回时同步，只为旧读者保留） */
       tolerance: number;
     }
   );
@@ -413,9 +439,9 @@ export async function sampleAreaSeed(
  *
  * 它是**后台那一路**：调用方不必等它（返回值只用于诊断，`false` = 没生成，不是错误）。
  */
-export async function refreshDevelopPreview(path: string): Promise<boolean> {
+export async function refreshDevelopPreview(path: string, editorSession?: number): Promise<boolean> {
   if (!isTauriRuntime()) return false;
-  return call<boolean>("develop_preview_refresh", { path });
+  return call<boolean>("develop_preview_refresh", { path, editorSession: editorSession ?? null });
 }
 
 /**

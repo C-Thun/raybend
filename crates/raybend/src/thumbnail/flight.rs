@@ -60,7 +60,8 @@ struct Flight<T> {
 
 struct FlightState<T> {
     result: Option<Result<Arc<T>, String>>,
-    /// 当前已经合并进来的等待者数（含已经结束等待的），只用于诊断。
+    /// 累计合并进来的等待者数（含已经结束等待的）。
+    /// 除诊断外，leader 的取消检查也用它判断这份执行是否已被其它调用方接管。
     waiters: usize,
 }
 
@@ -159,6 +160,22 @@ where
             settled: false,
         })
     }
+
+    /// 并发交接测试用的同步点：等待者确实挂上以后再释放 leader，避免靠 sleep 猜时序。
+    #[cfg(test)]
+    pub(crate) fn waiter_count(&self, key: &K) -> usize {
+        let flights = self
+            .flights
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        flights.get(key).map_or(0, |flight| {
+            flight
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .waiters
+        })
+    }
 }
 
 /// 首个调用者的执行权。成功用 [`FlightLeader::publish`]，失败用
@@ -177,6 +194,19 @@ impl<K, T> FlightLeader<K, T>
 where
     K: Eq + Hash + Clone + Debug,
 {
+    /// 已有其它调用者接管这份执行了吗。
+    ///
+    /// WorkQueue 之外的浏览 / 看图直接在 singleflight 里等待，不会登记 WorkScope；
+    /// leader 在取消检查点用这个事实保留仍有人需要的工作，而不是取消后让前台重渲。
+    pub fn has_waiters(&self) -> bool {
+        self.flight
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .waiters
+            > 0
+    }
+
     /// 发布**成功**结果并拿回共享句柄（leader 自己也用它，不再多复制一份）。
     pub fn publish(mut self, value: T) -> Arc<T> {
         let shared = Arc::new(value);

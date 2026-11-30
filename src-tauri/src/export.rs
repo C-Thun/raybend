@@ -142,6 +142,7 @@ pub async fn export_variant_image<R: Runtime>(
                         &asset,
                         &snap.stack,
                         &format!("issue-{issue_id}-{}", snap.profile_hash),
+                        raybend::raw::DecodePriority::Normal,
                     )?
                 } else {
                     crate::issues::thumb_bytes(&handle, &repository_id, reference.asset_id, issue_id, class)?
@@ -172,9 +173,21 @@ pub async fn export_variant_image<R: Runtime>(
             } else if reference.variant == "sooc" { "sooc".to_string() }
             else { format!("export-{}-{}", reference.variant, snap.profile_hash) };
             let bytes = if class == raybend::thumbnail::SizeClass::Screen {
-                crate::thumbs::render_profile_cached(&handle, &asset, &snap.stack, &preview_variant)?
+                crate::thumbs::render_profile_cached(
+                    &handle,
+                    &asset,
+                    &snap.stack,
+                    &preview_variant,
+                    raybend::raw::DecodePriority::Normal,
+                )?
             } else if class == raybend::thumbnail::SizeClass::Full {
-                crate::thumbs::render_full_cached(&handle, &asset, &snap.stack, &preview_variant)?
+                crate::thumbs::render_full_cached(
+                    &handle,
+                    &asset,
+                    &snap.stack,
+                    &preview_variant,
+                    raybend::raw::DecodePriority::Normal,
+                )?
             } else {
                 let db = handle
                     .state::<crate::browse::BrowseState>()
@@ -182,7 +195,7 @@ pub async fn export_variant_image<R: Runtime>(
                 let source = crate::develop::source_path_of(&handle, &asset, snap.stack.source_base)
                     .ok_or("定稿源文件不可用")?;
                 crate::thumbs::render_profile_thumb(&handle, &db, &asset, &source, &snap.stack,
-                    class, Some(&preview_variant)).map_err(|e| e.to_string())?
+                    class, Some(&preview_variant), raybend::raw::DecodePriority::Normal).map_err(|e| e.to_string())?
             };
             catalog.ensure_current().map_err(|e| e.to_string())?;
             Ok(bytes)

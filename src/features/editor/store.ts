@@ -129,13 +129,20 @@ import {
   type PresetSelection,
   type PresetSnapshot,
 } from "../../lib/presets.ts";
-import { maskWeightPayload } from "../../lib/mask-debug.ts";
+import { maskPointRange, maskWeightPayload } from "../../lib/mask-debug.ts";
+import {
+  clampCoreValue,
+  clampDeltaValue,
+  clampPointRange as clampRangeWithLimits,
+} from "./point-handle.ts";
 import {
   AREA_OPACITY,
   CROP_RATIOS,
   defaultParams,
   invertRatio,
-  POINT_TOLERANCE,
+  POINT_CORE,
+  POINT_DELTA,
+  POINT_RANGE,
   paramSpec,
   paramsInGroup,
   PARAM_DEFAULTS,
@@ -318,7 +325,7 @@ export interface EditorStore {
   setAreaEnabled: (id: number, enabled: boolean) => void;
   setAreaColor: (id: number, color: number) => void;
   /** 控制点的采样位 / 容差（拖动松手那一下写；种子不动）。 */
-  setAreaPoint: (id: number, point: { x?: number; y?: number; tolerance?: number }) => void;
+  setAreaPoint: (id: number, point: { x?: number; y?: number; core?: number; delta?: number }) => void;
   /** 旧种子（`seedVersion < SEED_VERSION`）重新取样后的写回：只换 seed 与版本。 */
   adoptAreaSeed: (id: number, seed: [number, number, number]) => void;
   /** 满 32 层了吗（两个新建按钮据此变灰）。 */
@@ -796,13 +803,17 @@ export function createEditorStore(deps: EditorStoreDeps = {}): EditorStore {
     if (editBase() !== "raw") return 0;
     if (areas().length >= MAX_AREAS) return 0;
     const id = nextAreaId();
+    const debugRange = maskPointRange();
+    const initial = clampPointRange(debugRange.coreInitial, debugRange.deltaInitial);
     const area: Area = {
       id,
       type: "point",
       x: clamp01(point.x),
       y: clamp01(point.y),
       seed: [point.seed[0], point.seed[1], point.seed[2]],
-      tolerance: POINT_TOLERANCE.default,
+      core: initial.core,
+      delta: initial.delta,
+      tolerance: initial.core + initial.delta,
       name: "",
       enabled: true,
       opacity: AREA_OPACITY.default,
@@ -1008,13 +1019,24 @@ export function createEditorStore(deps: EditorStoreDeps = {}): EditorStore {
             ]),
           ),
         };
-        if (
-          normalized.type === "point"
-          && Number.isFinite(normalized.tolerance)
-          && normalized.tolerance <= 1
-        ) {
-          normalized.tolerance = POINT_TOLERANCE.min
-            + Math.max(0, normalized.tolerance) * (POINT_TOLERANCE.max - POINT_TOLERANCE.min);
+        if (normalized.type === "point") {
+          // 旧形状（只有 `tolerance`）在 Rust 出站时已经补齐；这里再兜一层：
+          // 前端本地缓存 / 半旧载荷也可能没有两个手柄值。
+          const legacyEnd = Number.isFinite(normalized.tolerance)
+            ? normalized.tolerance <= 1
+              ? POINT_RANGE.min
+                + Math.max(0, normalized.tolerance) * (POINT_RANGE.max - POINT_RANGE.min)
+              : normalized.tolerance
+            : POINT_CORE.initial + POINT_DELTA.initial;
+          const core = Number.isFinite(normalized.core)
+            ? normalized.core
+            : Math.max(POINT_CORE.min, legacyEnd - POINT_DELTA.initial);
+          const delta = Number.isFinite(normalized.delta)
+            ? normalized.delta
+            : Math.max(POINT_DELTA.min, legacyEnd - core);
+          normalized.core = core;
+          normalized.delta = delta;
+          normalized.tolerance = core + delta;
         }
         return normalized;
       });
@@ -1539,12 +1561,17 @@ export function createEditorStore(deps: EditorStoreDeps = {}): EditorStore {
     setAreaPoint: (id, point) =>
       replaceArea(id, (area) => {
         if (area.type !== "point") return area;
+        // 只改采样位时**不重夹范围**：迁移后的宽 core 不能被一次拖动改没。
+        // 单独拖一个手柄时，另一个值也必须原样保留（边界处停住当前手柄）。
+        const { core, delta } = updatedPointRange(area, point);
         return {
           ...area,
           x: clamp01(point.x ?? area.x),
           y: clamp01(point.y ?? area.y),
-          // 容差是 100..1000 的**数值域**（不是 0..1）：夹在契约给的上下限里
-          tolerance: clampTolerance(point.tolerance ?? area.tolerance),
+          core,
+          delta,
+          // 旧字段同步成过渡终点（旧读者与侧车都按它理解）
+          tolerance: core + delta,
         };
       }),
     areasFull: () => areas().length >= MAX_AREAS,
@@ -1562,10 +1589,30 @@ export function createEditorStore(deps: EditorStoreDeps = {}): EditorStore {
   };
 }
 
-/** 容差（100..1000）；NaN / 越界一律回到合法值，避免把坏数据送进落库校验。 */
-function clampTolerance(value: number): number {
-  if (!Number.isFinite(value)) return POINT_TOLERANCE.default;
-  return Math.min(POINT_TOLERANCE.max, Math.max(POINT_TOLERANCE.min, value));
+/**
+ * 两个手柄的夹取（**唯一规则**，store 与标记都用它）。
+ *
+ * * `core ∈ [CORE_MIN, min(CORE_MAX, 1000 − delta)]`
+ * * `delta ∈ [DELTA_MIN, min(DELTA_MAX, 1000 − core)]`
+ *
+ * 保证 `end = core + delta ≤ 1000`、`end > core`，并且不会把坏数据送进落库校验。
+ */
+export function clampPointRange(core: number, delta: number): { core: number; delta: number } {
+  return clampRangeWithLimits(core, delta, maskPointRange());
+}
+
+/** `setAreaPoint` 的单手柄语义：另一个值不动，边界处停住当前手柄。 */
+function updatedPointRange(
+  area: Extract<Area, { type: "point" }>,
+  point: { core?: number; delta?: number },
+): { core: number; delta: number } {
+  const limits = maskPointRange();
+  if (point.core !== undefined && point.delta !== undefined) {
+    return clampRangeWithLimits(point.core, point.delta, limits);
+  }
+  if (point.core !== undefined) return clampCoreValue(point.core, area.delta, limits);
+  if (point.delta !== undefined) return clampDeltaValue(area.core, point.delta, limits);
+  return { core: area.core, delta: area.delta };
 }
 
 /** 归一化坐标（0..1）；NaN / 越界一律夹回来 —— 画布点击偶尔会给出洞口的边缘值。 */

@@ -912,7 +912,7 @@ export interface DevelopParamsPayload {
    * **开发期**：控制点容差 → 权重的临时覆盖（`dev/MaskDebugDialog`）。
    * 生产构建不会发它（那条分支被摇掉）；`null` / 缺省 = 用 Rust 侧的固化常量。
    */
-  maskDebug?: import("../lib/mask-debug.ts").MaskWeightConfig | null;
+  maskDebug?: import("../lib/mask-debug.ts").MaskRuntimeConfig | null;
 }
 
 /** 降噪方式（编辑栈的一级；`"high"` = BM3D 高质量档，后台任务）。 */
@@ -994,6 +994,8 @@ export interface EditorRenderState {
   compareLineCss: number | null;
   /** 会话在（渲染线程活着） */
   bound: boolean;
+  /** 编辑任务与派生后台任务的 scope id；旧后端/测试桩可省略。 */
+  sessionId?: number;
   /** 渲染器建起来了（surface + 设备齐了） */
   ready: boolean;
   /** 适配器与后端（诊断：真机上一眼看出跑的是 DX12 还是 Vulkan） */

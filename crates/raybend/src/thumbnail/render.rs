@@ -94,6 +94,19 @@ pub enum EncodeFormat {
 /// 也是实测「3–5 ms/张」那一档（`AGENTS.md` §2.24）。
 pub const JPEG_THUMB_QUALITY: u8 = 82;
 
+#[derive(Debug, Clone, Copy)]
+pub struct RenderOptions {
+    pub format: EncodeFormat,
+    pub decode_priority: crate::raw::DecodePriority,
+}
+
+impl RenderOptions {
+    #[must_use]
+    pub const fn new(format: EncodeFormat, decode_priority: crate::raw::DecodePriority) -> Self {
+        Self { format, decode_priority }
+    }
+}
+
 /// **AVIF 编码**（库内缓存图的唯一出口；库外走 [`EncodeFormat::Jpeg`]）。
 ///
 /// # Errors
@@ -171,7 +184,9 @@ pub fn encode_avif_with_metadata(rgb: &[u8], width:u32,height:u32,quality:u8,exi
 // v18: 编辑区（area）层循环 + LUT 挪到默认层那一段的末尾（锐化之前）。
 // v19: 控制点权重改两段式（100% 核心区 + 平滑渐变区）。
 // v20: 控制点权重改「亮度 × 色相」两个独立区间（感知域 Y′CbCr），容差数值域 100..1000。
-pub const PIPELINE_VERSION: u32 = 20;
+// v21: V2 area 层链改为 f32 工作域求值，不再经过 16bit / 0..1 中转。
+// v22: 控制点拆成两个手柄（core = 100% 范围，delta = 过渡差值），权重口径随之改变。
+pub const PIPELINE_VERSION: u32 = 22;
 
 /// 缩略图尺度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
@@ -258,11 +273,11 @@ impl SizeClass {
 #[must_use]
 pub const fn render_sig(size: SizeClass) -> &'static str {
     match size {
-        SizeClass::Grid => "avif-q80-grid-v20-embedded-v1",
-        SizeClass::Screen => "avif-q90-screen-v20",
+        SizeClass::Grid => "avif-q80-grid-v22-embedded-v1",
+        SizeClass::Screen => "avif-q90-screen-v22",
         // 真身档不走 `thumbs.db`（9MB/张的 JPEG 靠库内 `cache/full/<资产>/` 管），
         // 这个签名只是让本函数保持全函数；真身档自己的键在 `FullCache` 里（含管线版本）。
-        SizeClass::Full => "jpeg-q92-full-v20",
+        SizeClass::Full => "jpeg-q92-full-v22",
     }
 }
 
@@ -274,9 +289,9 @@ pub const fn render_sig(size: SizeClass) -> &'static str {
 #[must_use]
 pub const fn render_sig_source(size: SizeClass) -> &'static str {
     match size {
-        SizeClass::Grid => "jpeg-q82-grid-v20-embedded-v1",
-        SizeClass::Screen => "jpeg-q82-screen-v20",
-        SizeClass::Full => "jpeg-q92-full-v20",
+        SizeClass::Grid => "jpeg-q82-grid-v22-embedded-v1",
+        SizeClass::Screen => "jpeg-q82-screen-v22",
+        SizeClass::Full => "jpeg-q92-full-v22",
     }
 }
 
@@ -400,11 +415,19 @@ pub enum PixelOrigin {
 /// 文件读不了、RAW worker 进程级故障（崩溃/超时/协议）——那些是**真错误**；
 /// 「这张图解不开」不是。
 pub fn decode_file(path: &Path, spec: DecodeSpec) -> Result<Option<DecodedSource>> {
+    decode_file_with_priority(path, spec, crate::raw::DecodePriority::Normal)
+}
+
+pub fn decode_file_with_priority(
+    path: &Path,
+    spec: DecodeSpec,
+    priority: crate::raw::DecodePriority,
+) -> Result<Option<DecodedSource>> {
     let kind = path
         .file_name()
         .map_or(MediaKind::Other, |n| kind_of_file(&n.to_string_lossy()));
     if kind == MediaKind::Raw {
-        return decode_raw_file(path, spec);
+        return decode_raw_file(path, spec, priority);
     }
 
     let bytes = std::fs::read(path)?;
@@ -465,21 +488,29 @@ pub fn render_file_with_edit_and_lut(
     lut: Option<&crate::develop::lut::LutChain>,
     format: EncodeFormat,
 ) -> Result<Option<Thumb>> {
-    render_file_with_profiles(path, size, edit, lens, lut, format, |id, _| {
-        Err(Error::Unsupported(format!("缩略图缺少输入 ICC：{}", id.as_str())))
-    })
+    render_file_with_profiles(
+        path,
+        size,
+        edit,
+        lens,
+        lut,
+        RenderOptions::new(format, crate::raw::DecodePriority::Normal),
+        |id, _| {
+            Err(Error::Unsupported(format!("缩略图缺少输入 ICC：{}", id.as_str())))
+        },
+    )
 }
 
 /// The same preview/cache entry point resolves frozen V2 color before resizing.
 pub fn render_file_with_profiles(
     path: &Path, size: SizeClass, edit: Option<&DevelopStack>,
     lens: Option<&crate::develop::lens::LensCorrection>, lut: Option<&crate::develop::lut::LutChain>,
-    format: EncodeFormat,
+    options: RenderOptions,
     profile: impl FnMut(&crate::color::ProfileId, crate::color::icc::IccRole) -> Result<crate::color::icc::RgbIcc>,
 ) -> Result<Option<Thumb>> {
     if let Some(stack) = edit && let Some(color) = &stack.color {
         let mut clock = RenderClock::new();
-        let (source, shot) = crate::display::output::decode_working_source(path, color, profile, crate::raw::DecodePriority::Normal)?;
+        let (source, shot) = crate::display::output::decode_working_source(path, color, profile, options.decode_priority)?;
         let decode_ms = clock.lap();
         let edge = source_input_edge(size, source.dimensions(), stack.geometry);
         let source = crate::develop::working::WorkingReferenceImage::from_working(source.into_downscaled(edge))
@@ -491,7 +522,7 @@ pub fn render_file_with_profiles(
         let (w, h) = working.dimensions();
         let rgb = image::ImageBuffer::from_raw(w, h, working.to_rgb16_flat(&target).map_err(|e| Error::Unsupported(e.to_string()))?)
             .ok_or_else(|| Error::Unsupported("色彩缩略图尺寸与像素不符".into()))?;
-        let thumb = encode_with_lut(DynamicImage::ImageRgb16(rgb), size, None, false, None, None, None, format)?;
+        let thumb = encode_with_lut(DynamicImage::ImageRgb16(rgb), size, None, false, None, None, None, options.format)?;
         let encode_ms = clock.lap();
         log_render_stages(
             size, path, &clock, decode_ms, scale_ms, develop_ms, 0, encode_ms,
@@ -503,7 +534,7 @@ pub fn render_file_with_profiles(
         .file_name()
         .map_or(MediaKind::Other, |n| kind_of_file(&n.to_string_lossy()));
     if kind == MediaKind::Raw {
-        return render_raw_file(path, size, edit, lens, lut, format);
+        return render_raw_file(path, size, edit, lens, lut, options);
     }
 
     /*
@@ -527,7 +558,7 @@ pub fn render_file_with_profiles(
     if let Some(pixels) = &embedded
         && pixels.width().max(pixels.height()) >= size.long_edge()
     {
-        return thumb_from_pixels(pixels, size, format).map(Some);
+        return thumb_from_pixels(pixels, size, options.format).map(Some);
     }
 
     let bytes = std::fs::read(path)?;
@@ -541,11 +572,11 @@ pub fn render_file_with_profiles(
     let orientation = crate::media::exif::read_bytes(&bytes)
         .and_then(|data| data.orientation)
         .map(|raw| crate::media::meta::normalize_orientation(Some(raw)));
-    let full = render_bytes_with_edit_and_lut(&bytes, size, orientation, edit, lens, lut, format)?;
+    let full = render_bytes_with_edit_and_lut(&bytes, size, orientation, edit, lens, lut, options.format)?;
     // 完整解码没出图（例如只有内嵌图可用的合成 / 损坏文件）→ 退回内嵌结果（这时才编码）
     if full.is_none()
         && let Some(pixels) = &embedded {
-            return thumb_from_pixels(pixels, size, format).map(Some);
+            return thumb_from_pixels(pixels, size, options.format).map(Some);
         }
     Ok(full)
 }
@@ -650,6 +681,28 @@ fn source_input_edge(
     ((base as f32 * scale).ceil() as u32).clamp(base, 8192)
 }
 
+fn decode_with_permit<G, T>(permit: G, decode: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _permit = permit;
+    decode()
+}
+
+fn decode_raw_linear(
+    request: &crate::raw::DecodeRequest,
+    priority: crate::raw::DecodePriority,
+    purpose: &'static str,
+) -> Result<crate::raw::backend::RawImage16> {
+    decode_with_permit(
+        crate::raw::worker::acquire_for(priority, purpose),
+        || {
+            crate::raw::worker::shared()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .decode_linear(request)
+                .map_err(|e| Error::Unsupported(format!("RAW 线性解码失败：{e}")))
+        },
+    )
+}
+
 /// RAW 的渲染（= [`decode_raw_file`] + 编码）。
 fn render_raw_file(
     path: &Path,
@@ -657,46 +710,32 @@ fn render_raw_file(
     edit: Option<&DevelopStack>,
     lens: Option<&crate::develop::lens::LensCorrection>,
     lut: Option<&crate::develop::lut::LutChain>,
-    format: EncodeFormat,
+    options: RenderOptions,
 ) -> Result<Option<Thumb>> {
     let source_size = crate::media::meta::read_photo_meta(path)
         .ok()
         .map(|meta| (meta.width, meta.height))
         .unwrap_or((1, 1));
     if size.clamps_display_aspect() && edit.is_none_or(DevelopStack::is_empty) {
-        // 内嵌预览快路径：取源尺寸要把 3:1 展示夹取算进去，否则极端长宽比只剩几十像素
-        //（崔总 2026-10-10）；仍然只读内嵌预览，不为一张网格图真解码。
         let want = source_input_edge(size, source_size, None).max(1);
-        if let Some(decoded) = decode_raw_file(path, DecodeSpec::embedded_preview(want))? {
-            return encode_with_format(decoded.image, size, decoded.orientation, false, None, None, format).map(Some);
+        if let Some(decoded) = decode_raw_file(path, DecodeSpec::embedded_preview(want), options.decode_priority)? {
+            return encode_with_format(decoded.image, size, decoded.orientation, false, None, None, options.format).map(Some);
         }
-        // 没有内嵌预览 → 落到下面的常规请求（必要时真解码），与老行为一致
     }
-    /*
-     * **真身档：完整解码，禁止内嵌预览**（2026-10-11 崔总口径）。
-     *
-     * 内嵌预览是**机内 JPEG**：在它上面套参数会让「看图里的这张」与编辑视口
-     * 成为两张不同的照片（与下面 `latest` 那条同一个道理），而且分辨率也不够
-     *（它就是 1920 那一档）。所以真身档走 `DecodeRequest::full`（不限长边、不要预览）。
-     */
     if size.is_full() {
         if let Some(stack) = edit.filter(|stack| !stack.is_empty()) {
             let mut clock = RenderClock::new();
             let request = crate::raw::DecodeRequest::full(path);
-            let _permit = crate::raw::worker::acquire(crate::raw::DecodePriority::Normal);
-            let mut decoded = crate::raw::worker::shared()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .decode_linear(&request)
-                .map_err(|e| Error::Unsupported(format!("RAW 线性解码失败：{e}")))?;
+            let decoded = decode_raw_linear(&request, options.decode_priority, "render-full")?;
             let decode_ms = clock.lap();
             let shot_k = decoded.as_shot_temperature;
+            let mut decoded = decoded;
             decoded.orientation = crate::media::exif::raw_orientation(path, decoded.orientation);
             let linear = LinearImage::from_raw16(decoded)
                 .ok_or_else(|| Error::Unsupported("RAW 线性像素尺寸不合法".to_string()))?;
             let rgb = apply_develop_linear(&linear, stack, lens, shot_k, lut)?;
             let develop_ms = clock.lap();
-            let thumb = encode_with_format(DynamicImage::ImageRgb8(rgb), size, None, false, None, None, format)?;
+            let thumb = encode_with_format(DynamicImage::ImageRgb8(rgb), size, None, false, None, None, options.format)?;
             let encode_ms = clock.lap();
             log_render_stages(
                 size, path, &clock, decode_ms, 0, develop_ms, 0, encode_ms,
@@ -704,26 +743,19 @@ fn render_raw_file(
             );
             return Ok(Some(thumb));
         }
-        let Some(decoded) = decode_raw_file(path, DecodeSpec::full())? else {
+        let Some(decoded) = decode_raw_file(path, DecodeSpec::full(), options.decode_priority)? else {
             return Ok(None);
         };
-        return encode_with_format(decoded.image, size, decoded.orientation, false, None, lens, format).map(Some);
+        return encode_with_format(decoded.image, size, decoded.orientation, false, None, lens, options.format).map(Some);
     }
     let want = source_input_edge(size, source_size, edit.and_then(|stack| stack.geometry)).max(1);
-    // latest 基于 RAW 时必须从传感器线性像素显影。内嵌 JPEG 是机内 SOOC，
-    // 在它上面套参数会让总览/胶片带与编辑视口成为两张不同的照片。
     if let Some(stack) = edit.filter(|stack| !stack.is_empty()) {
         let mut clock = RenderClock::new();
         let request = crate::raw::DecodeRequest::thumb(path, want).with_preview(false);
-        // 缩略图/胶片带是 Normal 档（§4.4）
-        let _permit = crate::raw::worker::acquire(crate::raw::DecodePriority::Normal);
-        let mut decoded = crate::raw::worker::shared()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .decode_linear(&request)
-            .map_err(|e| Error::Unsupported(format!("RAW 线性解码失败：{e}")))?;
+        let decoded = decode_raw_linear(&request, options.decode_priority, "render-preview")?;
         let decode_ms = clock.lap();
         let shot_k = decoded.as_shot_temperature;
+        let mut decoded = decoded;
         decoded.orientation = crate::media::exif::raw_orientation(path, decoded.orientation);
         let linear = LinearImage::from_raw16(decoded)
             .ok_or_else(|| Error::Unsupported("RAW 线性像素尺寸不合法".to_string()))?
@@ -731,7 +763,7 @@ fn render_raw_file(
         let scale_ms = clock.lap();
         let rgb = apply_develop_linear(&linear, stack, lens, shot_k, lut)?;
         let develop_ms = clock.lap();
-        let thumb = encode_with_format(DynamicImage::ImageRgb8(rgb), size, None, false, None, None, format)?;
+        let thumb = encode_with_format(DynamicImage::ImageRgb8(rgb), size, None, false, None, None, options.format)?;
         let encode_ms = clock.lap();
         log_render_stages(
             size, path, &clock, decode_ms, scale_ms, develop_ms, 0, encode_ms,
@@ -739,17 +771,21 @@ fn render_raw_file(
         );
         return Ok(Some(thumb));
     }
-    let Some(decoded) = decode_raw_file(path, DecodeSpec::thumb(want))? else {
+    let Some(decoded) = decode_raw_file(path, DecodeSpec::thumb(want), options.decode_priority)? else {
         return Ok(None);
     };
-    encode_with_format(decoded.image, size, decoded.orientation, false, None, lens, format).map(Some)
+    encode_with_format(decoded.image, size, decoded.orientation, false, None, lens, options.format).map(Some)
 }
 
 /// RAW 的解码：走 worker 进程（`AGENTS.md` §6.3：解码必须在独立进程里）。
 ///
 /// 解不开（相机不支持 / 文件损坏 / worker 崩了）**不是错误** ——
 /// 一张解不开的 RAW 不该让整个导入挂掉，所以这里 `Ok(None)`、由调用方用占位图兜底。
-fn decode_raw_file(path: &Path, spec: DecodeSpec) -> Result<Option<DecodedSource>> {
+fn decode_raw_file(
+    path: &Path,
+    spec: DecodeSpec,
+    priority: crate::raw::DecodePriority,
+) -> Result<Option<DecodedSource>> {
     let request = match spec.max_edge {
         // 强制内嵌（极端长宽比的小图要在截取前多取像素，但不值得为它真解码）
         Some(max_edge) if spec.embedded_only =>
@@ -763,7 +799,7 @@ fn decode_raw_file(path: &Path, spec: DecodeSpec) -> Result<Option<DecodedSource
 
     // 共享一条解码管道（理由见 `raw::worker::shared`）；缩略图/预览都是 Normal 档
     let decoded = {
-        let _permit = crate::raw::worker::acquire(crate::raw::DecodePriority::Normal);
+        let _permit = crate::raw::worker::acquire_for(priority, "decode-file");
         let mut worker = crate::raw::worker::shared()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1301,6 +1337,42 @@ pub fn rgb8_layout() -> ExtendedColorType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_permit_is_released_before_develop_and_encode() {
+        struct Permit<'a>(&'a std::cell::RefCell<Vec<&'static str>>);
+        impl Drop for Permit<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().push("release");
+            }
+        }
+        let events = std::cell::RefCell::new(Vec::new());
+        decode_with_permit(Permit(&events), || {
+            events.borrow_mut().push("decode");
+            Ok(())
+        })
+        .expect("解码成功");
+        events.borrow_mut().push("develop");
+        events.borrow_mut().push("encode");
+        assert_eq!(
+            events.into_inner(),
+            vec!["decode", "release", "develop", "encode"]
+        );
+    }
+
+    #[test]
+    fn full_size_encoding_is_jpeg_even_when_the_caller_asks_for_avif() {
+        let rgb = RgbImage::from_pixel(8, 8, Rgb([20, 40, 60]));
+        let bytes = encode_pixels(
+            rgb.as_raw(),
+            8,
+            8,
+            SizeClass::Full,
+            EncodeFormat::Avif,
+        )
+        .expect("真身编码");
+        assert!(is_valid_jpeg(&bytes));
+    }
 
     /// 手动基准：显式 nclx 的 RGB 内部模型有可见耗时和体积回归，
     /// 保留数据供后续设计低成本容器标记方案时比较，不作为默认编码。

@@ -271,7 +271,10 @@ mod tests {
                     x: 0.4,
                     y: 0.6,
                     seed: [0.3, 0.0, 0.0],
-                    tolerance: crate::develop::areas::TOLERANCE_DEFAULT,
+                    tolerance: crate::develop::areas::CORE_DEFAULT
+                        + crate::develop::areas::DELTA_DEFAULT,
+                    core: Some(crate::develop::areas::CORE_DEFAULT),
+                    delta: Some(crate::develop::areas::DELTA_DEFAULT),
                 },
                 name: String::new(),
                 enabled: true,

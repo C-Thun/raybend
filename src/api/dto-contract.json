@@ -396,6 +396,7 @@
     "photoPath",
     "ready",
     "restarts",
+    "sessionId",
     "rotation",
     "surface",
     "zoom"

@@ -207,6 +207,8 @@ sidecar_path(asset) = <照片目录>/<主体名>.xmp
   旧版（不认 `areas`）读回本项目写出的 sidecar 时：`rb:profileJson` 里多出来的 `areas` / `default_index`
   会被旧版反序列化忽略（`DevelopStackWire` 的 `#[serde(default)]`），画面回到「只有默认层」——
   与旧版对其它新参数的兼容策略一致（`xmp/mapping.rs` 的 `area_layers_never_leak_into_crs` 钉着这一条）。
+  * **2026-11-28**：控制点的两个范围值（`core` / `delta`）只在 `rb:profileJson` 里，`crs:` 侧不新增也不删除映射
+    （旧的单值 `tolerance` 从来没有映射过去）；`packet.rs` 不需要改。
 - **维护闸门（2026-10-24）**：新增/删除无损编辑参数时按 `AGENTS.md` §13.1 的固定清单走；
   `crates/raybend/src/xmp/mapping.rs` 的 `every_develop_param_is_classified_for_crs` 会遍历
   `develop::params::PARAMS`，每个参数必须归入 `SCALARS`（映射）或 `NOT_MAPPED`（写理由），

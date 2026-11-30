@@ -25,8 +25,14 @@
 import { Index, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 
 import { t } from "../../i18n/index.ts";
-import { maskLineRange } from "../../lib/mask-debug.ts";
-import { POINT_TOLERANCE } from "./params.ts";
+import { maskLineRange, maskPointRange } from "../../lib/mask-debug.ts";
+import { POINT_RANGE } from "./params.ts";
+import {
+  dragRange,
+  handleValueToPx,
+  nearHandlePx,
+  nearestHandleKind,
+} from "./point-handle.ts";
 import { clearFlowHint, showFlowHint } from "../../lib/flow-hint.ts";
 import { imageDeltaFromCss } from "../../lib/overlay-math.ts";
 import { overlayLive } from "../../lib/overlay-live.ts";
@@ -50,8 +56,16 @@ const CORE = DISC - 2 * (RING_BLACK + RING_WHITE);
  * 端点来自 `lib/mask-debug.ts`（开发期可调，默认 32 / 320）；容差 100..1000 线性映射。
  * 长度是**屏幕像素**，与缩放无关。
  */
-/** handle 直径（屏幕像素）。 */
-const HANDLE = 9;
+/** 手柄直径（屏幕像素）：两个手柄同尺寸（崔总 2026-11-28「加大一圈」）。 */
+const HANDLE = 13;
+/** 手柄的**抓取区**直径：比看得见的大一圈，专治「点不中」。 */
+const HANDLE_HIT = 20;
+/** 第一段线（圆片→近手柄）= 100% 范围：加粗 2px（白线 1.2→3.2、勾边 2.6→4.6）。 */
+const THICK_LINE = 3.2;
+const THICK_HALO = 4.6;
+/** 第二段线（近手柄→远手柄）= 过渡带：保持原样。 */
+const THIN_LINE = 1.2;
+const THIN_HALO = 2.6;
 /** 名字基线（相对引线）—— 画稿里名字在线上方 18px。 */
 const LABEL_BASELINE = -7;
 
@@ -86,7 +100,10 @@ export interface AreaMarkersProps {
 }
 
 export function AreaMarkers(props: AreaMarkersProps): JSX.Element {
-  const [toleranceDraft, setToleranceDraft] = createSignal<{ id: number; value: number } | null>(null);
+  /** 拖动中的草稿：两个范围值 + 正在拖哪个手柄（读数据此选文案）。 */
+  const [rangeDraft, setRangeDraft] = createSignal<
+    { id: number; core: number; delta: number; handle: "core" | "delta" } | null
+  >(null);
   /*
    * `Ctrl` 是否按着 —— 只为把圆片的光标换成「取样位移动」那一枚。
    * 监听挂在 window：指针在画布上移动时焦点可能在视口 / 按钮上，不给单个元素挂 keydown。
@@ -147,10 +164,13 @@ export function AreaMarkers(props: AreaMarkersProps): JSX.Element {
     return `rotate(${-rotation()}deg) scale(${inverse})`;
   };
 
-  const toleranceOf = (area: PointArea): number => {
-    const draft = toleranceDraft();
-    if (draft !== null && draft.id === area.id) return draft.value;
-    return area.tolerance;
+  /** 两个手柄的当前值（拖动中读草稿，松手前不落库）。 */
+  const rangeOf = (area: PointArea): { core: number; delta: number } => {
+    const draft = rangeDraft();
+    if (draft !== null && draft.id === area.id) {
+      return { core: draft.core, delta: draft.delta };
+    }
+    return { core: area.core, delta: area.delta };
   };
 
   /**
@@ -215,48 +235,69 @@ export function AreaMarkers(props: AreaMarkersProps): JSX.Element {
   };
 
   /**
-   * 拖引线末端的 handle = 改**容差**（横向，往外变大）。
+   * 拖手柄：**近手柄只改 100% 范围，远手柄只改过渡差值**（崔总 2026-11-28）。
    *
-   * 容差同时缩放「100% 应用区」与「渐变区」（`develop/areas.rs::POINT_WEIGHT_CONFIG`），
-   * 所以拖它时画面上的变化是「命中范围整体变大 / 变小」。
+   * * 近手柄（`core`）：`delta` 不变 ⇒ 远手柄跟随移动（两端像素距离恒定）；
+   * * 远手柄（`delta`）：`core` 不动 ⇒ 只有渐变带变宽 / 变窄。
+   *
+   * 两个手柄的抓取区都是 20px；重叠时按「离指针更近」判定，不按绘制顺序。
    */
-  const dragTolerance = (event: PointerEvent, area: PointArea): void => {
+  const dragHandle = (
+    event: PointerEvent,
+    area: PointArea,
+    which: "core" | "delta",
+    handles: { core: HTMLDivElement | null; delta: HTMLDivElement | null },
+  ): void => {
     if (event.button !== 0 || !props.enabled) return;
     event.stopPropagation();
     event.preventDefault();
+    /*
+     * **离指针更近的赢**：两个 20px 抓取区可能压在一起（视觉间距最小 10px），
+     * 用两个元素的中心到指针的距离判定，不依赖 z 序。
+     */
+    const centers: { kind: "core" | "delta"; x: number }[] = [];
+    for (const [kind, element] of [
+      ["core", handles.core],
+      ["delta", handles.delta],
+    ] as const) {
+      if (element === null) continue;
+      const rect = element.getBoundingClientRect();
+      centers.push({ kind, x: rect.left + rect.width / 2 });
+    }
+    if (centers.length === 2) {
+      const [a, b] = centers;
+      which = nearestHandleKind(a.x, b.x, event.clientX);
+    }
     const originX = event.clientX;
-    const start = area.tolerance;
+    const start = rangeOf(area);
     const side = area.x >= 0.5 ? -1 : 1;
     /*
-     * **手柄 1:1 跟手**：白线长度与容差用的是同一组端点 ——
-     * 拖 `lineMax − lineMin` 像素正好走完 100..1000，所以线头永远在指针下面。
+     * **手柄 1:1 跟手**：像素↔数值用同一组端点 —— 拖 `lineMax − lineMin` 像素
+     * 正好走完 100..1000，所以手柄永远在指针下面。
      */
     const line = maskLineRange();
-    const perPixel = (POINT_TOLERANCE.max - POINT_TOLERANCE.min)
+    const perPixel = (POINT_RANGE.max - POINT_RANGE.min)
       / Math.max(1, line.max - line.min);
     trackPointerDrag(event, {
       capture: true,
       threshold: 2,
       cancelOutsideWindow: true,
-      start: () => setToleranceDraft({ id: area.id, value: start }),
+      start: () => setRangeDraft({ id: area.id, ...start, handle: which }),
       move: (point) => {
-        const delta = (point.x - originX) * side * perPixel;
-        setToleranceDraft({
-          id: area.id,
-          value: Math.min(
-            POINT_TOLERANCE.max,
-            Math.max(POINT_TOLERANCE.min, Math.round(start + delta)),
-          ),
-        });
+        const step = (point.x - originX) * side * perPixel;
+        const next = dragRange(which, start, step, maskPointRange());
+        setRangeDraft({ id: area.id, ...next, handle: which });
       },
       end: (_point, cancelled) => {
-        const draft = toleranceDraft();
-        setToleranceDraft(null);
+        const draft = rangeDraft();
+        setRangeDraft(null);
         if (cancelled || draft === null) return;
-        if (draft.value !== start) {
-          props.store.setAreaPoint(area.id, { tolerance: draft.value });
-          props.onCommit();
-        }
+        if (draft.core === start.core && draft.delta === start.delta) return;
+        props.store.setAreaPoint(
+          area.id,
+          which === "core" ? { core: draft.core } : { delta: draft.delta },
+        );
+        props.onCommit();
       },
     });
   };
@@ -273,24 +314,24 @@ export function AreaMarkers(props: AreaMarkersProps): JSX.Element {
           // 点在左半 ⇒ 引线向右；右半 ⇒ 向左（规格 §5.3：按图像中线翻边，不量文字宽度）
           const side = () => point().x >= 0.5 ? -1 : 1;
           /**
-           * 引线长度 = 容差的体现：`100..1000` 线性映射到 `lineMin..lineMax`（屏幕像素）。
+           * 数值 → 引线像素（`100..1000` 线性映射到 `lineMin..lineMax`，屏幕像素）。
            * 线**超出图像边界也没关系**（洞口本身可缩放平移），不做夹取。
            */
-          const lineLength = (): number => {
-            const range = maskLineRange();
-            const position = Math.min(
-              1,
-              Math.max(
-                0,
-                (toleranceOf(point()) - POINT_TOLERANCE.min)
-                  / (POINT_TOLERANCE.max - POINT_TOLERANCE.min),
-              ),
-            );
-            return range.min + (range.max - range.min) * position;
-          };
           /** 引线：从圆片边缘出发。 */
           const startX = () => side() * (DISC / 2);
-          const endX = () => side() * (DISC / 2 + lineLength());
+          /** 远手柄（过渡终点）：`core + delta`。 */
+          const farPx = () => handleValueToPx(
+            rangeOf(point()).core + rangeOf(point()).delta,
+            maskLineRange(),
+          );
+          /** 近手柄（100% 范围）：视觉上至少离远手柄 `MIN_GAP`，永远点得到。 */
+          const nearPx = () => nearHandlePx(
+            rangeOf(point()).core,
+            rangeOf(point()).core + rangeOf(point()).delta,
+            maskLineRange(),
+          );
+          const nearX = () => side() * (DISC / 2 + nearPx());
+          const farX = () => side() * (DISC / 2 + farPx());
           /**
            * 名字：**永远贴在圆片这一端**（采样点端），文字始终从左往右写 ——
            * 所以拖 handle 改容差时名字不动，线只在另一头伸缩。
@@ -310,6 +351,12 @@ export function AreaMarkers(props: AreaMarkersProps): JSX.Element {
           const color = () => POINT_COLORS[point().color % POINT_COLORS.length];
           const active = () => props.store.activeAreaId() === point().id;
           const name = () => point().name !== "" ? point().name : t("editor.area.point");
+          // ❗必须按控制点各存一份：组件级 ref 会被最后一个控制点覆盖，
+          // 多控制点时会把「离指针更近」判到别人的手柄上。
+          const handles: { core: HTMLDivElement | null; delta: HTMLDivElement | null } = {
+            core: null,
+            delta: null,
+          };
           return (
             <div
               data-area-marker={point().id}
@@ -334,23 +381,44 @@ export function AreaMarkers(props: AreaMarkersProps): JSX.Element {
                 height="1"
                 aria-hidden="true"
               >
-                {/* 细黑勾边：白线放在亮背景上也不会消失（崔总 2026-11-01） */}
+                {/*
+                  两段线：圆片→近手柄 = 100% 范围（加粗），近手柄→远手柄 = 过渡带（细）。
+                  每段都是「细黑勾边 + 白线」两层，亮背景上也读得清（崔总 2026-11-01）。
+                */}
                 <line
                   x1={startX()}
                   y1="0"
-                  x2={endX()}
+                  x2={nearX()}
                   y2="0"
                   stroke="var(--overlay-halo)"
-                  stroke-width="2.6"
+                  stroke-width={THICK_HALO}
                   stroke-linecap="round"
                 />
                 <line
                   x1={startX()}
                   y1="0"
-                  x2={endX()}
+                  x2={nearX()}
                   y2="0"
                   stroke="var(--overlay-line)"
-                  stroke-width="1.2"
+                  stroke-width={THICK_LINE}
+                  stroke-linecap="round"
+                />
+                <line
+                  x1={nearX()}
+                  y1="0"
+                  x2={farX()}
+                  y2="0"
+                  stroke="var(--overlay-halo)"
+                  stroke-width={THIN_HALO}
+                  stroke-linecap="round"
+                />
+                <line
+                  x1={nearX()}
+                  y1="0"
+                  x2={farX()}
+                  y2="0"
+                  stroke="var(--overlay-line)"
+                  stroke-width={THIN_LINE}
                   stroke-linecap="round"
                 />
                 <text
@@ -366,8 +434,8 @@ export function AreaMarkers(props: AreaMarkersProps): JSX.Element {
                   {name()}
                 </text>
               </svg>
-              {/* 拖 handle 时的读数（带数字的小条，规格 §5.4） */}
-              <Show when={toleranceDraft()?.id === point().id}>
+              {/* 拖手柄时的读数（带数字的小条，规格 §5.4） */}
+              <Show when={rangeDraft()?.id === point().id}>
                 <div
                   class="absolute whitespace-nowrap rounded-ui bg-surface-layer/85 px-1.5 py-0.5 text-fs-0 tabular-nums text-fg-1"
                   style={{
@@ -376,28 +444,74 @@ export function AreaMarkers(props: AreaMarkersProps): JSX.Element {
                     transform: labelAnchor() === "end" ? "translateX(-100%)" : "none",
                   }}
                 >
-                  {t("editor.area.tolerance", {
-                    value: Math.round(toleranceOf(point())),
-                  })}
+                  {rangeDraft()?.handle === "core"
+                    ? t("editor.area.core", { value: Math.round(rangeOf(point()).core) })
+                    : t("editor.area.transitionTo", {
+                      value: Math.round(rangeOf(point()).delta),
+                      end: Math.round(rangeOf(point()).core + rangeOf(point()).delta),
+                    })}
                 </div>
               </Show>
-              {/* handle：拖它改**容差**（往外 = 变大；不是空间半径） */}
+              {/*
+                两个手柄：视觉 13px、抓取区 20px。
+                近手柄 = 100% 范围（只改 core），远手柄 = 过渡终点（只改 delta）。
+              */}
               <div
+                ref={(element) => { handles.core = element; }}
                 data-area-handle={point().id}
-                class="absolute rounded-full"
+                data-area-handle-kind="core"
+                class="absolute"
                 style={{
-                  left: `${endX() - HANDLE / 2}px`,
-                  top: `${-HANDLE / 2}px`,
-                  width: `${HANDLE}px`,
-                  height: `${HANDLE}px`,
-                  "background-color": "var(--overlay-line)",
-                  "box-shadow": "0 0 0 1px var(--overlay-halo)",
+                  left: `${nearX() - HANDLE_HIT / 2}px`,
+                  top: `${-HANDLE_HIT / 2}px`,
+                  width: `${HANDLE_HIT}px`,
+                  height: `${HANDLE_HIT}px`,
                   "pointer-events": props.enabled ? "auto" : "none",
                   cursor: "ew-resize",
                 }}
-                on:pointerdown={(event) => dragTolerance(event, point())}
+                on:pointerdown={(event) => dragHandle(event, point(), "core", handles)}
                 aria-hidden="true"
-              />
+              >
+                <span
+                  class="absolute rounded-full"
+                  style={{
+                    left: `${(HANDLE_HIT - HANDLE) / 2}px`,
+                    top: `${(HANDLE_HIT - HANDLE) / 2}px`,
+                    width: `${HANDLE}px`,
+                    height: `${HANDLE}px`,
+                    "background-color": "var(--overlay-line)",
+                    "box-shadow": "0 0 0 1px var(--overlay-halo)",
+                  }}
+                />
+              </div>
+              <div
+                ref={(element) => { handles.delta = element; }}
+                data-area-handle={point().id}
+                data-area-handle-kind="delta"
+                class="absolute"
+                style={{
+                  left: `${farX() - HANDLE_HIT / 2}px`,
+                  top: `${-HANDLE_HIT / 2}px`,
+                  width: `${HANDLE_HIT}px`,
+                  height: `${HANDLE_HIT}px`,
+                  "pointer-events": props.enabled ? "auto" : "none",
+                  cursor: "ew-resize",
+                }}
+                on:pointerdown={(event) => dragHandle(event, point(), "delta", handles)}
+                aria-hidden="true"
+              >
+                <span
+                  class="absolute rounded-full"
+                  style={{
+                    left: `${(HANDLE_HIT - HANDLE) / 2}px`,
+                    top: `${(HANDLE_HIT - HANDLE) / 2}px`,
+                    width: `${HANDLE}px`,
+                    height: `${HANDLE}px`,
+                    "background-color": "var(--overlay-line)",
+                    "box-shadow": "0 0 0 1px var(--overlay-halo)",
+                  }}
+                />
+              </div>
               {/* 圆片：单击选中；`Ctrl` 拖 = 移动采样位并重新取样 */}
               <div
                 data-area-disc={point().id}

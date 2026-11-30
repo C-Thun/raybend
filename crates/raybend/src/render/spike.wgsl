@@ -55,6 +55,17 @@ struct ToneConfig {
 @group(2) @binding(0) var<uniform> tone: ToneConfig;
 @group(2) @binding(1) var tone_table: texture_2d<f32>;
 
+struct AreaConfig {
+    params: vec4<f32>,
+    layers: array<vec4<f32>, 231>,
+};
+@group(2) @binding(2) var<uniform> area: AreaConfig;
+@group(2) @binding(3) var area_linear: texture_2d_array<f32>;
+@group(2) @binding(4) var area_display: texture_2d_array<f32>;
+@group(2) @binding(5) var area_baseline: texture_2d_array<f32>;
+@group(2) @binding(6) var area_extended_linear: texture_2d_array<f32>;
+@group(2) @binding(7) var area_extended_display: texture_2d_array<f32>;
+
 struct ProofConfig {
     forward0: vec4<f32>, forward1: vec4<f32>, forward2: vec4<f32>,
     backward0: vec4<f32>, backward1: vec4<f32>, backward2: vec4<f32>, params: vec4<f32>,
@@ -120,8 +131,14 @@ fn adjust_global(working: vec3<f32>, tone_on: bool) -> vec3<f32> {
     // （参照帧的图像配置把它关掉）。两个都关且没有 LUT 时**原样返回**：
     // 不坐一次 from/to Rec2020 的往返（那会改动末位）。
     let tone_active = tone_on && tone.params.x > 0.5;
-    if !tone_active && lut.params.x < 0.5 { return working; }
+    let area_active = tone_on && area.params.x > 0.5;
+    if !tone_active && !area_active && lut.params.x < 0.5 { return working; }
     var rgb = from_rec2020(working);
+    if area_active {
+        // area 链在默认层的位置内嵌 LUT；不能再在外层重复应用。
+        rgb = adjust_area(rgb);
+        return to_rec2020(rgb);
+    }
     if tone_active { rgb = adjust_srgb(rgb); }
     rgb = apply_creative_lut(rgb);
     return to_rec2020(rgb);
@@ -210,6 +227,180 @@ fn apply_creative_lut(rgb: vec3<f32>) -> vec3<f32> {
         );
     }
     return vec3<f32>(signed_decode(encoded.r), signed_decode(encoded.g), signed_decode(encoded.b));
+}
+
+fn area_uv(value: f32, extended: bool) -> vec2<f32> {
+    let size = vec2<f32>(textureDimensions(area_linear));
+    if extended {
+        let position = (clamp(value, -4.0, 4.0) + 4.0) / 8.0;
+        return vec2<f32>((position * (size.x - 1.0) + 0.5) / size.x, 0.5);
+    }
+    let position = clamp(value, 0.0, 1.0);
+    return vec2<f32>((position * (size.x - 1.0) + 0.5) / size.x, 0.5);
+}
+fn area_sample(
+    tex: texture_2d_array<f32>,
+    layer: i32,
+    uv: vec2<f32>,
+    channel: u32,
+) -> f32 {
+    let size = vec2<f32>(textureDimensions(tex));
+    let x = uv.x * size.x - 0.5;
+    let lo = clamp(i32(floor(x)), 0, i32(size.x) - 1);
+    let hi = min(lo + 1, i32(size.x) - 1);
+    let fraction = fract(x);
+    let a = textureLoad(tex, vec2<i32>(lo, 0), layer, 0)[channel];
+    let b = textureLoad(tex, vec2<i32>(hi, 0), layer, 0)[channel];
+    return mix(a, b, fraction);
+}
+fn area_linear_value(layer: i32, value: f32, channel: u32) -> f32 {
+    if value >= 0.0 && value <= 1.0 {
+        return area_sample(area_linear, layer, area_uv(value, false), channel);
+    }
+    // 域外仍要过 chain_linear：增益可能把值拉回 0..1，那时反差/高光/黑区会生效，
+    // 不能近似成 value * gain。±4 外的残差按域外斜率（增益）外推。
+    let gain = area.layers[layer * 7 + 6][channel];
+    let bounded = clamp(value, -4.0, 4.0);
+    return area_sample(area_extended_linear, layer, area_uv(bounded, true), channel)
+        + (value - bounded) * gain;
+}
+fn area_display_value(layer: i32, value: f32, extended: bool, channel: u32) -> f32 {
+    if !extended || (value >= 0.0 && value <= 1.0) {
+        return area_sample(area_display, layer, area_uv(value, false), channel);
+    }
+    let encoded = signed_encode(value);
+    return area_sample(area_extended_display, layer, area_uv(encoded, true), channel)
+        + encoded - clamp(encoded, -4.0, 4.0);
+}
+fn area_baseline_value(layer: i32, value: f32, extended: bool, channel: u32) -> f32 {
+    if !extended || (value >= 0.0 && value <= 1.0) {
+        return area_sample(area_baseline, layer, area_uv(value, false), channel);
+    }
+    let encoded = signed_encode(value);
+    return area_sample(area_extended_display, layer, area_uv(encoded, true), channel)
+        + encoded - clamp(encoded, -4.0, 4.0);
+}
+fn area_luma(rgb: vec3<f32>) -> f32 {
+    return dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+fn area_chroma(rgb: vec3<f32>, saturation: f32, vibrance: f32) -> vec3<f32> {
+    var out = rgb;
+    if abs(saturation) > 0.000001 {
+        let luma = area_luma(out);
+        out = vec3<f32>(luma) + (out - vec3<f32>(luma)) * max(0.0, 1.0 + saturation);
+    }
+    if abs(vibrance) > 0.000001 {
+        let luma = area_luma(out);
+        let high = max(max(out.r, out.g), out.b);
+        let low = min(min(out.r, out.g), out.b);
+        var current = 0.0;
+        if high > 0.000001 { current = clamp((high - low) / high, 0.0, 1.0); }
+        out = vec3<f32>(luma) + (out - vec3<f32>(luma)) * max(0.0, 1.0 + vibrance * (1.0 - current));
+    }
+    return out;
+}
+fn area_neutralize(adjusted: vec3<f32>, baseline: vec3<f32>) -> vec3<f32> {
+    if any(baseline >= vec3<f32>(1.0 - 0.00001)) { return baseline; }
+    let delta = max(0.0, area_luma(adjusted) - area_luma(baseline));
+    return clamp(baseline + vec3<f32>(delta), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn area_band(value: f32, core: f32, end: f32) -> f32 {
+    if value <= core { return 1.0; }
+    if value >= end { return 0.0; }
+    let span = end - core;
+    if span <= 0.000001 { return 0.0; }
+    let t = clamp((value - core) / span, 0.0, 1.0);
+    return 1.0 - t * t * (3.0 - 2.0 * t);
+}
+fn area_weight(layer: i32, prev: vec3<f32>) -> f32 {
+    let layer_meta = area.layers[layer * 7];
+    if layer_meta.x < 0.5 { return 1.0; }
+    let seed = area.layers[layer * 7 + 3].xyz;
+    // z / w 是两个手柄的插值位置（CPU 算好）—— 着色器不再自己推容差位置。
+    let positions = area.layers[layer * 7 + 2].zw;
+    let luma_config = area.layers[layer * 7 + 4];
+    let chroma_config = area.layers[layer * 7 + 5];
+    let luma_core = mix(luma_config.x, luma_config.y, positions.x);
+    let luma_end = mix(luma_config.z, luma_config.w, positions.y);
+    let chroma_core = mix(chroma_config.x, chroma_config.y, positions.x);
+    let chroma_end = mix(chroma_config.z, chroma_config.w, positions.y);
+    let bounded = clamp(prev, vec3<f32>(0.0), vec3<f32>(1.0));
+    let encoded = vec3<f32>(signed_encode(bounded.r), signed_encode(bounded.g), signed_encode(bounded.b));
+    let luma = area_luma(encoded);
+    let cb = clamp((encoded.b - luma) / 1.8556, -0.5, 0.5);
+    let cr = clamp((encoded.r - luma) / 1.5748, -0.5, 0.5);
+    let luma_weight = area_band(abs(clamp(luma, 0.0, 1.0) - seed.x), luma_core, luma_end);
+    if luma_weight <= 0.0 { return 0.0; }
+    let chroma_weight = area_band(length(vec2<f32>(cb - seed.y, cr - seed.z)), chroma_core, chroma_end);
+    return luma_weight * chroma_weight;
+}
+struct AreaMapped {
+    value: vec3<f32>,
+    has: f32,
+}
+fn apply_display_area(layer: i32, linear: vec3<f32>) -> AreaMapped {
+    let flags = area.layers[layer * 7 + 1];
+    if flags.y < 0.5 {
+        return AreaMapped(linear, 0.0);
+    }
+    let extended = area.layers[layer * 7].w > 0.5;
+    var out = vec3<f32>(
+        area_display_value(layer, linear.r, extended, 0u),
+        area_display_value(layer, linear.g, extended, 1u),
+        area_display_value(layer, linear.b, extended, 2u),
+    );
+    if flags.z > 0.5 {
+        let baseline = vec3<f32>(
+            area_baseline_value(layer, linear.r, extended, 0u),
+            area_baseline_value(layer, linear.g, extended, 1u),
+            area_baseline_value(layer, linear.b, extended, 2u),
+        );
+        out = area_neutralize(out, baseline);
+    }
+    if flags.w > 0.5 {
+        let chroma = area.layers[layer * 7 + 2].xy;
+        out = area_chroma(out, chroma.x, chroma.y);
+    }
+    if area.layers[layer * 7].z > 0.5 && lut.params.x > 0.5 {
+        let source = vec3<f32>(signed_decode(out.r), signed_decode(out.g), signed_decode(out.b));
+        let linear = apply_creative_lut(source);
+        out = vec3<f32>(signed_encode(linear.r), signed_encode(linear.g), signed_encode(linear.b));
+    }
+    return AreaMapped(out, 1.0);
+}
+fn adjust_area(rgb_in: vec3<f32>) -> vec3<f32> {
+    var current = rgb_in;
+    var display = vec3<f32>(0.0);
+    var has_display = false;
+    let count = i32(area.params.x);
+    for (var i: i32 = 0; i < count; i = i + 1) {
+        let prev = current;
+        let alpha = area_weight(i, prev) * area.layers[i * 7].y;
+        if alpha <= 0.000001 { continue; }
+        var linear = prev;
+        if area.layers[i * 7 + 1].x > 0.5 {
+            linear = vec3<f32>(
+                area_linear_value(i, prev.r, 0u),
+                area_linear_value(i, prev.g, 1u),
+                area_linear_value(i, prev.b, 2u),
+            );
+        }
+        let mapped = apply_display_area(i, linear);
+        if mapped.has > 0.5 {
+            let previous_display = select(
+                vec3<f32>(signed_encode(prev.r), signed_encode(prev.g), signed_encode(prev.b)),
+                display,
+                has_display,
+            );
+            display = previous_display + (mapped.value - previous_display) * alpha;
+            current = vec3<f32>(signed_decode(display.r), signed_decode(display.g), signed_decode(display.b));
+            has_display = true;
+        } else {
+            current = prev + (linear - prev) * alpha;
+            has_display = false;
+        }
+    }
+    return current;
 }
 
 fn from_rec2020(rgb: vec3<f32>) -> vec3<f32> {

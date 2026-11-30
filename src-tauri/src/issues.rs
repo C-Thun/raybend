@@ -253,6 +253,7 @@ fn ensure_snapshots<R: Runtime>(
     repo: &str,
     issue: &Issue,
     wait_for_latest: bool,
+    priority: raybend::raw::DecodePriority,
 ) -> Result<(), String> {
     let browse = app.state::<BrowseState>();
     let _permit = browse.sessions.begin_task(repo).map_err(|e| e.to_string())?;
@@ -318,7 +319,10 @@ fn ensure_snapshots<R: Runtime>(
             Some(&issue.stack),
             lens.as_ref(),
             lut.as_deref(),
-            raybend::thumbnail::render::EncodeFormat::Avif,
+            raybend::thumbnail::render::RenderOptions::new(
+                raybend::thumbnail::render::EncodeFormat::Avif,
+                priority,
+            ),
             |id, role| crate::color_profiles::resolve(app, id, role),
         )
         .map_err(|error| error.to_string())?
@@ -417,7 +421,13 @@ pub async fn issue_create<R: Runtime>(
         let _ = handle
             .state::<crate::work::WorkQueue>()
             .spawn(crate::work::Priority::Batch, key, move |_token| {
-                if let Err(error) = ensure_snapshots(&snapshot_app, &snapshot_repo, &issue, true) {
+                if let Err(error) = ensure_snapshots(
+                    &snapshot_app,
+                    &snapshot_repo,
+                    &issue,
+                    true,
+                    raybend::raw::DecodePriority::Low,
+                ) {
                     // i18n-exempt: 后台诊断（终端日志，不进界面）
                     eprintln!("[issues] 定稿 #{} 的快照生成失败：{error}", issue.id);
                 }
@@ -516,7 +526,7 @@ pub(crate) fn preview_bytes<R: Runtime>(
 ) -> Result<Vec<u8>, String> {
     let _permit=app.state::<BrowseState>().sessions.begin_task(repo).map_err(|e|e.to_string())?;
     let issue = issue_of(app, repo, asset_id, issue_id)?;
-    ensure_snapshots(app, repo, &issue, false)?;
+    ensure_snapshots(app, repo, &issue, false, raybend::raw::DecodePriority::Normal)?;
     let root = crate::browse::resolve_root(app, repo)?;
     FullCache::open(&root)
         .map_err(|error| error.to_string())?
@@ -569,7 +579,8 @@ pub(crate) fn thumb_bytes<R: Runtime>(app: &AppHandle<R>, repo: &str,
         let asset = asset_for(app, repo, asset_id)?;
         let source = develop::source_path_of(app, &asset, issue.source_base).ok_or("定稿源文件不可用")?;
         let bytes = crate::thumbs::render_profile_thumb(app, &db, &asset, &source, &issue.stack,
-            size, Some(&format!("issue-{}-{}", issue.id, issue.profile_hash)))
+            size, Some(&format!("issue-{}-{}", issue.id, issue.profile_hash)),
+            raybend::raw::DecodePriority::Normal)
             .map_err(|error| error.to_string())?;
         let image = image::load_from_memory(&bytes).map_err(|error| error.to_string())?;
         let (width, height) = (image.width(), image.height());
@@ -702,7 +713,13 @@ fn fill_issue_snapshots<R: Runtime>(
     }
     for size in &missing {
         match size {
-            SizeClass::Screen => ensure_snapshots(app, repo, issue, false)?,
+            SizeClass::Screen => ensure_snapshots(
+                app,
+                repo,
+                issue,
+                false,
+                raybend::raw::DecodePriority::Normal,
+            )?,
             SizeClass::Grid => {
                 thumb_bytes(app, repo, issue.asset_id, issue.id, *size)?;
             }

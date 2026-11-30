@@ -60,6 +60,17 @@
   * `[work] 相同后台任务…`：`develop_preview_refresh` 这类既有后台 key 的提前合并。
   * `[view] → / ←` 与缓存命中/未命中：一条取图命令从进到出；`[render] …解码/缩放/显影/几何/编码/合计` 是真正渲染的分段耗时，同一 key 只应有一条。
   * `[raw] 等解码许可 …ms`：排在单例 RAW 管道前的时间，别误算成这张图自己的解码成本。
+  * `[raw] 解码许可释放 … wait=… held=…`：**2026-11-28 起**同时看排队（wait）与实际持有（held）。
+    legacy 已编辑 RAW 的许可只覆盖 worker 解码；如果 `held` 还包含显影/编码，说明作用域又被人扩大了。
+  * `[editor] 显影入队/显影开始/显影完成/呈现终态`：同一 `session/job/rev` 的完整时间线。
+    `queue_wait` 是等显影线程，`develop` 是管线，`total` 含呈现；`outcome=superseded|cancelled` 是正常旧任务清理，不是失败。
+    `editor-develop-watchdog` 在 5s/15s 报当前阶段，不能仅凭耗时把合法 RAW 解码或 BM3D 当成死锁。
+  * `[work] 入队/开始/完成/scope`：后台 WorkQueue 的优先级、scope 与排队/在飞数。
+    `scope 解除等待但保留共享任务` = 编辑退出只解除自己的兴趣，浏览等前台仍保留同 key 执行；
+    `scope 取消任务` = 已没有其它兴趣者，运行任务在检查点退出。5s WARN、15s ERROR 带队列快照。
+    浏览 `view_image` 也可能不经过 WorkQueue、直接在 `[image]` singleflight 里等：leader 看到等待者后会把这份执行视为已接管，
+    编辑侧取消仍完成并共享同一次渲染；只有无人等待的旧任务才取消且不写缓存。若取消与接管恰好交错，等待者会重新认领 leader，
+    所以不能仅凭一条取消终态断定最终预览失败，要继续看同一 key 的完成/缓存命中。
 * **崩溃后第二次启动会弹一次窗**（崔总 2026-10-12）：点「保存报告…」经系统另存为产出
   `RayBend-错误报告-RB-*.zip` + 《RayBend-错误报告提交指南.txt》，指南里有 GitHub issue 与邮件 `raybend+andares@outlook.com`。
   点「不报告」/ Esc / 点遮罩 → 该崩溃记录被标记，下次启动不再问同一条，只有新的崩溃才会再问；

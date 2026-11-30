@@ -188,11 +188,19 @@ pub enum AreaKind {
         y: f32,
         /// 创建时冻结的特征向量 `[Y′, Cb, Cr]`（感知域；`develop::areas::seed_version()`）。
         seed: [f32; 3],
-        /// **容差**：界面上那条白线的长度就是这个数（`100..=1000`，连续无台阶）。
+        /// **旧形状的单值**（= 过渡终点，`100..=1000`）。
         ///
-        /// 它经 `develop::areas::PointWeightConfig` 映射成「亮度轴 / 色相轴」各自的
-        /// （完全容差, 过渡终点）—— 存储层不解释它，只保证范围。
+        /// 新控制点把它写成 `core + delta`（旧读者理解为一个合理数）；
+        /// 旧数据只有它、没有 `core`/`delta` —— 保留它是为了让旧定稿的
+        /// `profile_hash`（序列化字节的哈希）逐字节不变。
+        #[serde(default = "default_tolerance")]
         tolerance: f32,
+        /// **100% 范围**（近手柄）。`None` = 旧形状，由 [`Area::point_range`] 现算。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        core: Option<f32>,
+        /// **过渡差值**（远手柄 − 近手柄）。`None` = 旧形状。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delta: Option<f32>,
     },
 }
 
@@ -225,26 +233,65 @@ impl Area {
     /// * 容差曾是 `0..1`，在这里统一折算到 `100..1000`（旧定稿 / 侧车不经过 DB `load`）；
     /// * 旧定义的 `seed_version` **不能按新定义解释**，先把层关掉，等重新取样，
     ///   不能悄悄把旧线性种子当感知域种子用。
+    /// 控制点的两段范围 `(core, end)`；全图层返回 `None`。
+    ///
+    /// 旧形状只有 `tolerance`（= 过渡终点），这里按
+    /// [`crate::develop::areas::legacy_point_range`] 现算 —— **全项目只有这一处**
+    /// 知道旧字段怎么变成两个手柄。
+    #[must_use]
+    pub fn point_range(&self) -> Option<(f32, f32)> {
+        match self.kind {
+            AreaKind::Full => None,
+            AreaKind::Point { tolerance, core, delta, .. } => Some(match (core, delta) {
+                (Some(core), Some(delta)) => (core, core + delta),
+                _ => {
+                    let (core, delta) = crate::develop::areas::legacy_point_range(tolerance);
+                    (core, core + delta)
+                }
+            }),
+        }
+    }
+
+    /// 是不是双柄的新形状（两个范围值都在）。
+    #[must_use]
+    pub fn has_point_range(&self) -> bool {
+        matches!(self.kind, AreaKind::Point { core: Some(_), delta: Some(_), .. })
+    }
+
+    /// 写两个范围值，并把旧字段 `tolerance` 同步成 `core + delta`（旧读者能看懂）。
+    pub fn set_point_range(&mut self, core: f32, delta: f32) {
+        if let AreaKind::Point {
+            tolerance,
+            core: stored_core,
+            delta: stored_delta,
+            ..
+        } = &mut self.kind
+        {
+            *stored_core = Some(core);
+            *stored_delta = Some(delta);
+            *tolerance = core + delta;
+        }
+    }
+
     #[must_use]
     pub fn to_spec(&self) -> crate::develop::AreaSpec {
         crate::develop::AreaSpec {
             kind: match self.kind {
                 AreaKind::Full => crate::develop::AreaKind::Full,
-                AreaKind::Point {
-                    x, y, seed, tolerance
-                } => crate::develop::AreaKind::Point {
-                    x,
-                    y,
-                    seed,
-                    tolerance: if tolerance.is_finite() && tolerance <= 1.0 {
-                        crate::develop::areas::TOLERANCE_MIN
-                            + tolerance.max(0.0)
-                                * (crate::develop::areas::TOLERANCE_MAX
-                                    - crate::develop::areas::TOLERANCE_MIN)
-                    } else {
-                        tolerance
-                    },
-                },
+                AreaKind::Point { x, y, seed, tolerance, core, delta } => {
+                    // 旧形状只有 `tolerance`：两个手柄的值在这里现算，不靠 `expect`。
+                    let (core, delta) = match (core, delta) {
+                        (Some(core), Some(delta)) => (core, delta),
+                        _ => crate::develop::areas::legacy_point_range(tolerance),
+                    };
+                    crate::develop::AreaKind::Point {
+                        x,
+                        y,
+                        seed,
+                        core,
+                        delta,
+                    }
+                }
             },
             enabled: self.enabled
                 && (!matches!(self.kind, AreaKind::Point { .. })
@@ -301,16 +348,34 @@ impl Area {
             Curve::from_points(points.clone())
                 .map_err(|e| Error::Unsupported(format!("曲线 {channel} 不合法：{e}")))?;
         }
-        if let AreaKind::Point { x, y, seed, tolerance } = self.kind {
+        if let AreaKind::Point { x, y, seed, tolerance, core, delta } = self.kind {
             let unit = |value: f32| value.is_finite() && (0.0..=1.0).contains(&value);
             let chroma = |value: f32| value.is_finite() && (-0.5..=0.5).contains(&value);
-            let in_range = tolerance.is_finite()
-                && ((crate::develop::areas::TOLERANCE_MIN
-                    ..=crate::develop::areas::TOLERANCE_MAX)
-                    .contains(&tolerance)
-                    // 旧版本存的是 0..1 的分数：读旧定稿 / 侧车时仍要放行，
-                    // 渲染入口 `to_spec` 会折算成新数值域。
-                    || (0.0..=1.0).contains(&tolerance));
+            /*
+             * 两条口径分开：
+             * * **结构约束**在这里（Rust 保证 `end > core` 且 `end ≤ 1000`，Band 才有意义）；
+             * * **产品范围**（`CORE_MAX` / `DELTA_MAX`）由界面夹取，调试面板可调 ——
+             *   不在这里硬卡，否则面板把范围调宽一点就存不进去了。
+             * 旧形状（没有 `core`/`delta`）只校验 `tolerance`，含旧的 `0..1` 分数。
+             */
+            let range_ok = match (core, delta) {
+                (Some(core), Some(delta)) => {
+                    let min = crate::develop::areas::TOLERANCE_MIN;
+                    let max = crate::develop::areas::TOLERANCE_MAX;
+                    core.is_finite()
+                        && delta.is_finite()
+                        && core >= min
+                        && delta >= crate::develop::areas::DELTA_MIN
+                        && core + delta <= max
+                }
+                _ => {
+                    tolerance.is_finite()
+                        && ((crate::develop::areas::TOLERANCE_MIN
+                            ..=crate::develop::areas::TOLERANCE_MAX)
+                            .contains(&tolerance)
+                            || (0.0..=1.0).contains(&tolerance))
+                }
+            };
             /*
              * **旧种子（`seed_version < SEED_VERSION`）只要求是有限数** —— 它不是
              * 新定义的 `[Y′, Cb, Cr]`，量纲与范围都不同（旧的是线性域），拿新范围去卡
@@ -330,14 +395,16 @@ impl Area {
             } else {
                 unit(seed[0]) && chroma(seed[1]) && chroma(seed[2])
             };
-            if !unit(x) || !unit(y) || !in_range || !seed_ok {
+            if !unit(x) || !unit(y) || !range_ok || !seed_ok {
                 let (min, max) = (
                     crate::develop::areas::TOLERANCE_MIN,
                     crate::develop::areas::TOLERANCE_MAX,
                 );
                 return Err(Error::Unsupported(format!(
-                    "控制点不合法：坐标 ({x}, {y})、容差 {tolerance}（允许 {min}..={max}）、\
+                    "控制点不合法：坐标 ({x}, {y})、容差 {tolerance} / \
+                     {core:?}+{delta:?}（允许 core ≥ {min}、delta ≥ {}、core+delta ≤ {max}）、\
                      种子 [{}, {}, {}]（版本 {}/{SEED_VERSION}）",
+                    crate::develop::areas::DELTA_MIN,
                     seed[0], seed[1], seed[2], self.seed_version
                 )));
             }
@@ -365,6 +432,10 @@ pub struct LutLayer {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_tolerance() -> f32 {
+    crate::develop::areas::CORE_DEFAULT
 }
 
 fn default_strength() -> f32 {
@@ -828,9 +899,13 @@ impl DevelopStack {
                     area.id,
                     match area.kind {
                         AreaKind::Full => "full".to_string(),
-                        AreaKind::Point { x, y, tolerance, .. } => {
-                            format!("pt{x:.4},{y:.4},{tolerance:.4}")
-                        }
+                        AreaKind::Point { x, y, seed: _, tolerance, core, delta } => match (core, delta) {
+                            (Some(core), Some(delta)) => {
+                                format!("pt{x:.4},{y:.4},{core:.4}+{delta:.4}")
+                            }
+                            // 旧形状：指纹逐字节不变（旧定稿的匹面与缓存都靠它）。
+                            _ => format!("pt{x:.4},{y:.4},{tolerance:.4}"),
+                        },
                     },
                     if area.enabled { "+" } else { "-" },
                     area.opacity
@@ -1566,49 +1641,50 @@ pub fn set_area_point(
     conn: &Connection,
     asset_id: i64,
     id: u32,
-    values: [f32; 6],
+    values: [f32; 7],
     now_ms: i64,
 ) -> Result<()> {
     mutate_stack(conn, asset_id, now_ms, |stack| {
         let index = area_index(stack, id)?;
-        let AreaKind::Point { x, y, seed, tolerance } = &mut stack.areas[index].kind else {
-            return Err(Error::Unsupported("只有控制点有采样位与容差".into()));
+        let AreaKind::Point { x, y, seed, tolerance, core, delta } =
+            &mut stack.areas[index].kind
+        else {
+            return Err(Error::Unsupported("只有控制点有采样位与两段范围".into()));
         };
         *x = values[0];
         *y = values[1];
         seed[0] = values[2];
         seed[1] = values[3];
         seed[2] = values[4];
-        *tolerance = values[5];
+        // 两个范围值写进来的同时把旧字段同步成 `core + delta`（旧读者能看懂）。
+        *core = Some(values[5]);
+        *delta = Some(values[6]);
+        *tolerance = values[5] + values[6];
         Ok(())
     })
 }
 
-/// 控制点的六个数 → `[u32; 6]` 位模式（撤销栈要 `Eq`，f32 没有）。
+/// 控制点的七个数 → `[u32; 7]` 位模式（撤销栈要 `Eq`，f32 没有）。
 #[must_use]
-pub fn point_bits(values: [f32; 6]) -> [u32; 6] {
+pub fn point_bits(values: [f32; 7]) -> [u32; 7] {
     values.map(f32::to_bits)
 }
 
-/// 位模式 → 六个 f32（[`point_bits`] 的逆）。
+/// 位模式 → 七个 f32（[`point_bits`] 的逆）。
 #[must_use]
-pub fn point_from_bits(bits: [u32; 6]) -> [f32; 6] {
+pub fn point_from_bits(bits: [u32; 7]) -> [f32; 7] {
     bits.map(f32::from_bits)
 }
 
-/// 控制点的六个数（层不是控制点 ⇒ `None`）。
+/// 控制点的七个数（层不是控制点 ⇒ `None`）：`x, y, seed0..2, core, delta`。
 #[must_use]
-pub fn area_point(area: &Area) -> Option<[f32; 6]> {
+pub fn area_point(area: &Area) -> Option<[f32; 7]> {
     match area.kind {
-        AreaKind::Point { x, y, seed, tolerance } => Some([
-            x,
-            y,
-            seed[0],
-            seed[1],
-            seed[2],
-            tolerance,
-        ]),
         AreaKind::Full => None,
+        AreaKind::Point { x, y, seed, .. } => {
+            let (core, end) = area.point_range()?;
+            Some([x, y, seed[0], seed[1], seed[2], core, end - core])
+        }
     }
 }
 
@@ -2177,7 +2253,10 @@ mod tests {
                 x: 0.5,
                 y: 0.5,
                 seed: [0.4, -0.1, 0.05],
-                tolerance: crate::develop::areas::TOLERANCE_DEFAULT,
+                tolerance: crate::develop::areas::CORE_DEFAULT
+                    + crate::develop::areas::DELTA_DEFAULT,
+                core: Some(crate::develop::areas::CORE_DEFAULT),
+                delta: Some(crate::develop::areas::DELTA_DEFAULT),
             },
             name: format!("控制点 {id}"),
             enabled: true,
@@ -2234,6 +2313,8 @@ mod tests {
             // 线性域的旧值：Cb/Cr 轻松越过 ±0.5
             seed: [1.6, 0.93, -2.1],
             tolerance: 0.4,
+            core: None,
+            delta: None,
         };
         area.valid().expect("旧种子只要求有限数，不能被新范围误杀");
         // 渲染侧仍然整层旁路（旧种子不能按新定义解释）
@@ -2245,9 +2326,78 @@ mod tests {
             y: 0.7,
             seed: [f32::NAN, 0.0, 0.0],
             tolerance: 0.4,
+            core: None,
+            delta: None,
         };
         area.seed_version = 0;
         assert!(area.valid().is_err(), "非有限的种子不能被放行");
+    }
+
+    /// **旧形状的 JSON 必须逐字节不变**：定稿的 `profile_hash` 是序列化字节的哈希，
+    /// 多出 `core` / `delta` 两个键就会让已存在的定稿全部「指纹不一致」。
+    #[test]
+    fn legacy_point_json_shape_is_stable() {
+        let mut area = point_area(1, 0, &[]);
+        area.kind = AreaKind::Point {
+            x: 0.25,
+            y: 0.4,
+            seed: [0.4, 0.5, 0.5],
+            tolerance: 0.15,
+            core: None,
+            delta: None,
+        };
+        let json = serde_json::to_string(&area).expect("序列化");
+        assert!(
+            !json.contains("\"core\"") && !json.contains("\"delta\""),
+            "旧形状不能多出两个手柄字段：{json}"
+        );
+        assert!(json.contains("\"tolerance\":0.15"), "{json}");
+        let back: Area = serde_json::from_str(&json).expect("反序列化");
+        assert_eq!(
+            serde_json::to_string(&back).expect("再序列化"),
+            json,
+            "往返必须稳定（否则指纹会漂）"
+        );
+
+        // 新形状：多两个键，且 `tolerance` 仍在（= core + delta）。
+        let mut fresh = point_area(2, 0, &[]);
+        fresh.set_point_range(300.0, 100.0);
+        let json = serde_json::to_string(&fresh).expect("序列化");
+        assert!(json.contains("\"core\":300.0") && json.contains("\"delta\":100.0"), "{json}");
+        assert!(json.contains("\"tolerance\":400.0"), "{json}");
+    }
+
+    /// 版本按内容选：旧控制点仍是 v3，双柄控制点才是 v4。
+    #[test]
+    fn profile_version_splits_legacy_and_two_handle_points() {
+        let mut subject = stack(&[], &[]);
+        subject.areas = vec![point_area(1, 0, &[])];
+        // `point_area` 现在是新形状；先退回旧形状
+        subject.areas[0].kind = AreaKind::Point {
+            x: 0.3,
+            y: 0.4,
+            seed: [0.4, 0.0, 0.0],
+            tolerance: 300.0,
+            core: None,
+            delta: None,
+        };
+        assert_eq!(
+            crate::store::issues::profile_schema_version(&subject),
+            3,
+            "旧形状必须继续算 v3"
+        );
+        let legacy_signature = subject.signature();
+        subject.areas[0].set_point_range(300.0, 100.0);
+        assert_eq!(
+            crate::store::issues::profile_schema_version(&subject),
+            4,
+            "双柄控制点算 v4"
+        );
+        assert_ne!(
+            legacy_signature,
+            subject.signature(),
+            "两种形状的指纹不能撞"
+        );
     }
 
     #[test]
@@ -2258,15 +2408,24 @@ mod tests {
             y: 0.6,
             seed: [0.3, 0.0, 0.0],
             tolerance: 0.2,
+            core: None,
+            delta: None,
         };
         area.valid().expect("旧 0..1 容差仍应能读回");
-        let spec = area.to_spec();
-        match spec.kind {
-            crate::develop::AreaKind::Point { tolerance, .. } => {
+        // 0.2 是旧 0..1 分数：先折到 100 + 0.2×900 = 280，再按「保住远点」拆成两段。
+        match area.point_range() {
+            Some((core, end)) => {
+                assert!((end - 280.0).abs() < 1e-3, "远点必须等于旧容差（实际 {end}）");
                 assert!(
-                    (tolerance - 280.0).abs() < 1e-3,
-                    "0.2 应映射为 100 + 0.2×900 = 280（实际 {tolerance}）"
+                    (core - (280.0 - crate::develop::areas::DELTA_DEFAULT)).abs() < 1e-3,
+                    "近点 = 远点 − 初始差值（实际 {core}）"
                 );
+            }
+            None => panic!("控制点必须有范围"),
+        }
+        match area.to_spec().kind {
+            crate::develop::AreaKind::Point { core, delta, .. } => {
+                assert!((core + delta - 280.0).abs() < 1e-3);
             }
             crate::develop::AreaKind::Full => panic!("层类型不能走样"),
         }
@@ -2302,8 +2461,8 @@ mod tests {
         assert!(loaded.areas[0].curves.is_empty());
         assert!(matches!(
             loaded.areas[0].kind,
-            AreaKind::Point { tolerance, .. }
-                if (tolerance - crate::develop::areas::TOLERANCE_DEFAULT).abs() < 1e-3
+            AreaKind::Point { core: Some(core), .. }
+                if (core - crate::develop::areas::CORE_DEFAULT).abs() < 1e-3
         ));
         assert!(matches!(loaded.areas[1].kind, AreaKind::Full), "层类型不许走样");
 

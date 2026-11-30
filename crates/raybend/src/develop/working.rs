@@ -75,12 +75,17 @@ pub struct GpuToneDescription {
     pub(crate) low_offsets: [f32; 3],
     pub(crate) high_offsets: [f32; 3],
     pub(crate) linear_output: bool,
+    pub(crate) areas: Option<std::sync::Arc<super::pipeline::GpuAreaDescription>>,
 }
 
 pub const GPU_TONE_SAMPLES: usize = 8192;
 pub const GPU_TONE_ROWS: usize = 3;
 
 impl GpuToneDescription {
+    pub fn has_areas(&self) -> bool {
+        self.areas.is_some()
+    }
+
     pub fn shaped_linear(position: f32) -> f32 {
         if position <= 0.5 {
             2.0 * position * position
@@ -220,6 +225,7 @@ impl WorkingTonePlan {
             linear_output,
             low_offsets: std::array::from_fn(|c| curve_at(&self.curves, c, -4.0) + 4.0),
             high_offsets: std::array::from_fn(|c| curve_at(&self.curves, c, 4.0) - 4.0),
+            areas: None,
         }
     }
 }
@@ -309,51 +315,22 @@ pub fn render_working_reference(
     tone: &WorkingTonePlan,
     stages: &DevelopStages<'_>,
 ) -> Result<WorkingImage, WorkingImageError> {
+    if stages.cancelled() {
+        return WorkingImage::from_flat(source.width, source.height, Vec::new());
+    }
     /*
      * **有额外编辑区层时走整条显影管线**（`specs/editor-area.md` §4.1）。
-     *
-     * 工作域（Rec.2020 f32）这条路的 GPU 快速路只认识「默认层那一条全局链」，
-     * 而层链是逐像素的 CPU 合成 —— 复用 `render_develop16` 一份实现，
-     * 不在这里再写第二套层循环（`AGENTS.md` §2.12）。
-     *
-     * **已知取舍**（写进实施记录）：中转一次 `0..1` 的 16bit 线性图，
-     * 工作域里 >1 的高光在这一段被夹掉；无额外层的老路一点没变。
+     * 层内求值仍由 `LayerChain` 唯一实现；外侧直接保留 f32 工作域，
+     * 不再经过 16bit / 0..1 中转，层间高光与负值都不会被量化或夹掉。
      */
     if let Some(stack) = stages.areas.filter(|stack| !stack.is_degenerate()) {
-        let mut rgb = Vec::with_capacity(source.rgb.len());
-        for value in &source.rgb {
-            let value = if value.is_finite() {
-                value.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            rgb.push((value * 65535.0 + 0.5) as u16);
-        }
-        let linear = super::pipeline::LinearImage {
-            width: source.width,
-            height: source.height,
-            rgb,
-        };
-        let legacy = DevelopStages {
-            lens: stages.lens,
-            nr_method: stages.nr_method,
-            denoise: stages.denoise,
-            local_tone: stages.local_tone,
-            sharpen: stages.sharpen,
-            lut: stages.lut,
-            areas: Some(stack),
-            weight: stages.weight,
-        };
-        let displayed =
-            super::pipeline::render_develop16(&linear, tone.params(), tone.curves(), &legacy);
-        let mut out = vec![0.0f32; displayed.len()];
-        for (slot, value) in out.iter_mut().zip(displayed) {
-            *slot = color::srgb_to_linear(f32::from(value) / 65535.0);
-        }
-        for pixel in out.as_chunks_mut::<3>().0 {
-            *pixel = color::mat3_vec3(LINEAR_SRGB_TO_REC2020, *pixel);
-        }
+        let out = super::pipeline::render_layered_working_f32(
+            source,
+            tone.params(),
+            tone.curves(),
+            stages,
+            stack,
+        );
         return WorkingImage::from_flat(source.width, source.height, out);
     }
     let warped = stages
@@ -367,6 +344,9 @@ pub fn render_working_reference(
             ..source.view()
         },
     );
+    if stages.cancelled() {
+        return WorkingImage::from_flat(source.width, source.height, Vec::new());
+    }
     let denoised = stages
         .denoise
         .filter(|plan| !plan.is_identity())
@@ -380,18 +360,25 @@ pub fn render_working_reference(
             .expect("not cancelled"),
         });
     let input = denoised.as_deref().unwrap_or(view.rgb);
+    if stages.cancelled() {
+        return WorkingImage::from_flat(source.width, source.height, Vec::new());
+    }
     let mut output = vec![0.0; input.len()];
     let gains = tone.resolved.gains();
     let finish_in_pass = stages.local_tone.is_none()
         && stages.sharpen.is_none_or(|plan| plan.is_identity())
         && stages.lut.is_none_or(super::lut::LutChain::is_empty);
     let map = |src: &[f32], dst: &mut [f32]| {
-        for (pixel, output) in src
+        for (index, (pixel, output)) in src
             .as_chunks::<3>()
             .0
             .iter()
             .zip(dst.as_chunks_mut::<3>().0)
+            .enumerate()
         {
+            if index % 16_384 == 0 && stages.cancelled() {
+                return;
+            }
             let rgb = std::array::from_fn(|c| tone.tone_at(pixel[c] * gains[c]));
             *output = if finish_in_pass {
                 color::mat3_vec3(LINEAR_SRGB_TO_REC2020, tone.display_reference(rgb))
@@ -415,6 +402,9 @@ pub fn render_working_reference(
         });
     }
     if finish_in_pass {
+        if stages.cancelled() {
+            return WorkingImage::from_flat(source.width, source.height, Vec::new());
+        }
         return WorkingImage::from_flat(source.width, source.height, output);
     }
     if let Some((state, strength)) = stages.local_tone {
@@ -443,6 +433,9 @@ pub fn render_working_reference(
     }
     for pixel in output.as_chunks_mut::<3>().0 {
         *pixel = color::mat3_vec3(LINEAR_SRGB_TO_REC2020, *pixel);
+    }
+    if stages.cancelled() {
+        return WorkingImage::from_flat(source.width, source.height, Vec::new());
     }
     WorkingImage::from_flat(source.width, source.height, output)
 }
@@ -536,6 +529,28 @@ mod tests {
         let output = render_working_reference(&input, &tone, &stages).unwrap();
         assert!(output.pixels()[0][0] < 0.0 && output.pixels()[0][2] > 1.0);
     }
+    #[test]
+    fn layered_working_does_not_clip_negative_or_over_one_between_layers() {
+        let input = WorkingReferenceImage::from_working(
+            WorkingImage::new(1, 1, vec![[-0.1, 0.5, 1.8]]).unwrap(),
+        )
+        .unwrap();
+        let spec = super::super::areas::AreaSpec {
+            kind: super::super::areas::AreaKind::Full,
+            enabled: true,
+            opacity: 1.0,
+            params: std::collections::BTreeMap::from([("exposure".into(), 1.0)]),
+            curves: std::collections::BTreeMap::new(),
+        };
+        let stack = super::super::areas::LayerStack::from_specs(&[spec], None, None).unwrap();
+        let tone = WorkingTonePlan::new(&DevelopParams::default(), &CurveSet::identity());
+        let mut stages = stages();
+        stages.areas = Some(&stack);
+        let output = render_working_reference(&input, &tone, &stages).unwrap();
+        assert!(output.pixels()[0][0] < 0.0);
+        assert!(output.pixels()[0][2] > 1.0);
+    }
+
     #[test]
     fn every_spatial_operator_retains_float_range_and_reuses_legacy_math() {
         use crate::develop::{

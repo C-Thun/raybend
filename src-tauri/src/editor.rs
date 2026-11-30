@@ -40,9 +40,9 @@ use raybend::develop::{
 };
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -453,6 +453,7 @@ const MAX_CONSECUTIVE_RENDER_ERRORS: u32 = 5;
 /// 每轮最多处理这么多条命令，然后把最新状态画出去。拖动窗口或拉杆时通道可以
 /// 持续有新消息；无限 try_recv 会让绘制一直等不到「队列变空」。
 const MAX_COMMANDS_PER_FRAME: usize = 32;
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 渲染线程的命令（**一个通道**：前端意图 + 窗口事件 + 解码结果）。
 ///
@@ -536,6 +537,19 @@ pub struct PointWeightDto {
     pub luma_end: [f32; 2],
     pub chroma_core: [f32; 2],
     pub chroma_end: [f32; 2],
+    /// 两个手柄的产品范围与初始值；旧前端不带这六项时回退固化默认。
+    #[serde(default)]
+    pub core_min: Option<f32>,
+    #[serde(default)]
+    pub core_max: Option<f32>,
+    #[serde(default)]
+    pub core_initial: Option<f32>,
+    #[serde(default)]
+    pub delta_min: Option<f32>,
+    #[serde(default)]
+    pub delta_max: Option<f32>,
+    #[serde(default)]
+    pub delta_initial: Option<f32>,
 }
 
 impl From<PointWeightDto> for raybend::develop::PointWeightConfig {
@@ -545,6 +559,12 @@ impl From<PointWeightDto> for raybend::develop::PointWeightConfig {
             luma_end: value.luma_end,
             chroma_core: value.chroma_core,
             chroma_end: value.chroma_end,
+            core_min: value.core_min.unwrap_or(raybend::develop::CORE_MIN),
+            core_max: value.core_max.unwrap_or(raybend::develop::CORE_MAX),
+            core_initial: value.core_initial.unwrap_or(raybend::develop::CORE_DEFAULT),
+            delta_min: value.delta_min.unwrap_or(raybend::develop::DELTA_MIN),
+            delta_max: value.delta_max.unwrap_or(raybend::develop::DELTA_MAX),
+            delta_initial: value.delta_initial.unwrap_or(raybend::develop::DELTA_DEFAULT),
         }
     }
 }
@@ -703,6 +723,59 @@ struct TransitionPlan {
     stack_is_empty: bool,
 }
 
+struct JobMeta {
+    session_id: u64,
+    created_at: Instant,
+    cancel: crate::work::CancelToken,
+    job_id: AtomicU64,
+    rev: AtomicU64,
+    queue_wait_ms: AtomicU64,
+    stage: Mutex<&'static str>,
+    last_watch: Mutex<Option<Instant>>,
+}
+
+impl JobMeta {
+    fn new(session_id: u64) -> Self {
+        Self {
+            session_id,
+            created_at: Instant::now(),
+            cancel: crate::work::CancelToken::new(),
+            job_id: AtomicU64::new(0),
+            rev: AtomicU64::new(0),
+            queue_wait_ms: AtomicU64::new(0),
+            stage: Mutex::new("queued"),
+            last_watch: Mutex::new(None),
+        }
+    }
+
+    fn begin(&self, job_id: u64, rev: u64, stage: &'static str) {
+        self.job_id.store(job_id, Ordering::Relaxed);
+        self.rev.store(rev, Ordering::Relaxed);
+        self.queue_wait_ms.store(
+            self.created_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+            Ordering::Relaxed,
+        );
+        *self.last_watch.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        self.set_stage(stage);
+    }
+
+    fn set_stage(&self, stage: &'static str) {
+        *self.stage.lock().unwrap_or_else(|error| error.into_inner()) = stage;
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.cancelled()
+    }
+}
+
+type ActiveJob = Arc<Mutex<Option<Arc<JobMeta>>>>;
+
+fn cancel_active_job(active: &ActiveJob) {
+    if let Some(job) = active.lock().unwrap_or_else(|error| error.into_inner()).as_ref() {
+        job.cancel.cancel();
+    }
+}
+
 /// 一次**显影任务**（渲染线程 → 显影线程）。
 ///
 /// 显影线程同时管两件事，因为它们是同一份数据的两个阶段：
@@ -710,6 +783,7 @@ struct TransitionPlan {
 /// 把源缓存在线程里，参数一变就只跑第二段 —— 这就是「拖拉杆要跟得上手」的全部秘密。
 #[derive(Clone)]
 struct DevelopJob {
+    meta: Arc<JobMeta>,
     color: Option<Arc<working_editor::Input>>,
     nr_method: NrMethod,
     /// 单调递增的任务号：**只有最新那个的结果有效**（换照片 / 换档位 / 又拖了一下）
@@ -771,6 +845,7 @@ struct CachedSource {
 
 /// 一次显影的结果（显影线程 → 渲染线程）。
 struct DevelopOutcome {
+    meta: Arc<JobMeta>,
     working_reference: Option<(u64, Arc<RenderImage>)>,
     reference: Option<Arc<ReferenceFrame>>,
     reference_base: Option<&'static str>,
@@ -850,6 +925,7 @@ pub struct RenderState {
     pub nr_error: Option<String>,
     /// 会话在（线程活着）
     pub bound: bool,
+    pub session_id: u64,
     /// 渲染器建起来了（surface + 设备齐了）
     pub ready: bool,
     /// 适配器与后端（诊断：真机上一眼看出跑的是 DX12 还是 Vulkan）
@@ -937,6 +1013,8 @@ impl RenderState {
 
 /// 渲染会话（挂在 `EditorState` 上）。
 struct Session {
+    id: u64,
+    active_job: ActiveJob,
     commands: Sender<RenderCommand>,
     shared: Arc<Mutex<RenderState>>,
     thread: std::thread::JoinHandle<()>,
@@ -1006,6 +1084,14 @@ impl RequestGate {
 }
 
 impl EditorState {
+    pub(crate) fn current_session_id(&self) -> Option<u64> {
+        self.session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map(|session| session.id)
+    }
+
     /// 取一份洞口快照（**唯一读法**）。
     ///
     /// # Errors
@@ -1071,8 +1157,10 @@ pub async fn editor_bind_renderer<R: Runtime>(
     let size = client_size(&window);
 
     let (commands, receiver) = channel::<RenderCommand>();
+    let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
     let shared = Arc::new(Mutex::new(RenderState {
         bound: true,
+        session_id,
         surface: SizeDto {
             width: size.0 as f64,
             height: size.1 as f64,
@@ -1103,6 +1191,8 @@ pub async fn editor_bind_renderer<R: Runtime>(
     };
     let thread_commands = commands.clone();
     let thread_shared = shared.clone();
+    let active_job: ActiveJob = Arc::new(Mutex::new(None));
+    let thread_active_job = Arc::clone(&active_job);
     let handle = std::thread::Builder::new()
         .name("editor-render".to_string())
         .spawn(move || {
@@ -1113,6 +1203,8 @@ pub async fn editor_bind_renderer<R: Runtime>(
                 thread_shared,
                 initial,
                 initial_dpr,
+                session_id,
+                thread_active_job,
             )
         })
         .map_err(|error| format!("起渲染线程失败：{error}"))?;
@@ -1131,6 +1223,8 @@ pub async fn editor_bind_renderer<R: Runtime>(
         .session
         .lock()
         .map_err(|_| "编辑器会话锁中毒".to_string())? = Some(Session {
+        id: session_id,
+        active_job,
         commands,
         shared: shared.clone(),
         thread: handle,
@@ -1141,7 +1235,10 @@ pub async fn editor_bind_renderer<R: Runtime>(
 
 /// 停渲染线程（幂等）。离开编辑器时调；线程退出前会把最后的状态写回去。
 #[tauri::command]
-pub async fn editor_unbind_renderer(state: State<'_, EditorState>) -> Result<(), String> {
+pub async fn editor_unbind_renderer<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, EditorState>,
+) -> Result<(), String> {
     if let Ok(mut slot) = state.sink.lock() {
         *slot = None;
     }
@@ -1152,6 +1249,9 @@ pub async fn editor_unbind_renderer(state: State<'_, EditorState>) -> Result<(),
         .take();
     if let Some(session) = session {
         let started = std::time::Instant::now();
+        cancel_active_job(&session.active_job);
+        app.state::<crate::work::WorkQueue>()
+            .cancel_scope(crate::work::WorkScope::Editor(session.id));
         let _ = session.commands.send(RenderCommand::Stop);
         // 线程退出很快（最多等一次 render 的时间）；join 失败不该让命令报错
         let _ = session.thread.join();
@@ -1161,7 +1261,8 @@ pub async fn editor_unbind_renderer(state: State<'_, EditorState>) -> Result<(),
          * 日志里有数才能说清「是它拖的」还是「别处堵的」（2026-10-27 排障加）。
          */
         log::debug!(
-            "[editor] 渲染线程已停（join {}ms）",
+            "[editor] 渲染线程已停 session={} join={}ms",
+            session.id,
             started.elapsed().as_millis()
         );
     }
@@ -1274,8 +1375,13 @@ pub async fn editor_set_photo<R: Runtime>(
 #[tauri::command]
 pub async fn editor_prefetch_neighbors<R: Runtime>(
     app: AppHandle<R>,
+    state: State<'_, EditorState>,
     paths: Vec<String>,
 ) -> Result<(), String> {
+    let scope = state.current_session_id().map_or(
+        crate::work::WorkScope::Global,
+        crate::work::WorkScope::Editor,
+    );
     let handle = app.clone();
     crate::source::blocking(move || {
         let queue = handle.state::<crate::work::WorkQueue>();
@@ -1309,15 +1415,23 @@ pub async fn editor_prefetch_neighbors<R: Runtime>(
             let task_app = handle.clone();
             let task_asset = asset.clone();
             let task_stack = stack.clone();
-            let token = queue.spawn(crate::work::Priority::Warm, key.clone(), move |token| {
+            let token = queue.spawn_scoped(crate::work::Priority::Warm, scope, key.clone(), move |token| {
                 if token.cancelled() {
                     return;
                 }
-                if let Err(error) =
-                    crate::thumbs::render_latest_cached(&task_app, &task_asset, &task_stack)
-                {
-                    // i18n-exempt: 后台诊断（终端日志，不进界面）
-                    log::warn!("[editor] 邻图预览预热失败：{error}");
+                if let Err(error) = crate::thumbs::render_latest_cached(
+                    &task_app,
+                    &task_asset,
+                    &task_stack,
+                    raybend::raw::DecodePriority::Low,
+                    Some(token),
+                ) {
+                    if token.cancelled() {
+                        log::debug!("[editor] 邻图预览预热已取消");
+                    } else {
+                        // i18n-exempt: 后台诊断（终端日志，不进界面）
+                        log::warn!("[editor] 邻图预览预热失败：{error}");
+                    }
                 }
             });
             let Some(_token) = token else {
@@ -1720,6 +1834,12 @@ pub fn editor_mask_defaults() -> PointWeightDto {
         luma_end: config.luma_end,
         chroma_core: config.chroma_core,
         chroma_end: config.chroma_end,
+        core_min: Some(config.core_min),
+        core_max: Some(config.core_max),
+        core_initial: Some(config.core_initial),
+        delta_min: Some(config.delta_min),
+        delta_max: Some(config.delta_max),
+        delta_initial: Some(config.delta_initial),
     }
 }
 
@@ -1853,12 +1973,23 @@ fn supervisor_loop<R: Runtime>(
     shared: Arc<Mutex<RenderState>>,
     initial: InitialFacts,
     dpr: f64,
+    session_id: u64,
+    active_job: ActiveJob,
 ) {
     let mut policy = RestartPolicy::default();
     loop {
         let started = Instant::now();
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            run_session(&window, &receiver, &commands, &shared, initial, dpr)
+            run_session(
+                &window,
+                &receiver,
+                &commands,
+                &shared,
+                initial,
+                dpr,
+                session_id,
+                &active_job,
+            )
         }));
 
         let failure = match outcome {
@@ -1917,6 +2048,8 @@ fn run_session<R: Runtime>(
     shared: &Arc<Mutex<RenderState>>,
     initial: InitialFacts,
     dpr: f64,
+    session_id: u64,
+    active_job: &ActiveJob,
 ) -> SessionExit {
     let handles = match raw_handles(window) {
         Ok(handles) => handles,
@@ -1961,16 +2094,24 @@ fn run_session<R: Runtime>(
         .name("editor-develop".to_string())
         .spawn(move || develop_loop(develop_receiver, develop_commands, max_texture));
 
-    let exit = session_loop(&mut context, receiver, shared, &develop_sender);
+    let exit = session_loop(
+        &mut context,
+        receiver,
+        shared,
+        &develop_sender,
+        session_id,
+        active_job,
+    );
     drop(develop_sender); // 让显影线程看到通道关闭
-    if let Ok(handle) = developer {
-        let _ = handle.join();
-    }
+    // 不 join 显影线程：RAW/CPU/驱动调用可能不可抢占，取消后让它在检查点自然收尾。
+    drop(developer);
     exit
 }
 
 /// 会话主线程手里那份「当前参数」（渲染线程算 job 时要用）。
 struct SessionParams {
+    session_id: u64,
+    active_job: ActiveJob,
     pending_presentation: Option<PreparedPresentation>,
     color: Option<Arc<working_editor::Input>>,
     nr_method: NrMethod,
@@ -1990,6 +2131,16 @@ struct SessionParams {
     prefer_sooc: bool,
     reference_issue: Option<(Arc<ReferenceFrame>, i64)>,
     reference_sequence: u64,
+}
+
+impl SessionParams {
+    fn fresh_meta(&mut self) -> Arc<JobMeta> {
+        cancel_active_job(&self.active_job);
+        let meta = Arc::new(JobMeta::new(self.session_id));
+        *self.active_job.lock().unwrap_or_else(|error| error.into_inner()) =
+            Some(Arc::clone(&meta));
+        meta
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2033,6 +2184,8 @@ struct ToolDraft {
 impl Default for SessionParams {
     fn default() -> Self {
         Self {
+            session_id: 0,
+            active_job: Arc::new(Mutex::new(None)),
             pending_presentation: None,
             color: None,
             nr_method: NrMethod::Fast,
@@ -2082,12 +2235,16 @@ fn session_loop(
     receiver: &Receiver<RenderCommand>,
     shared: &Arc<Mutex<RenderState>>,
     developer: &Sender<DevelopJob>,
+    session_id: u64,
+    active_job: &ActiveJob,
 ) -> SessionExit {
     let mut dirty = true;
     let mut retry_delay = Duration::ZERO;
     let mut latest_job: u64 = 0;
     let mut consecutive_errors: u32 = 0;
     let mut session = SessionParams::default();
+    session.session_id = session_id;
+    session.active_job = Arc::clone(active_job);
 
     loop {
         let mut pending_resize = None;
@@ -2101,7 +2258,10 @@ fn session_loop(
             receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
         match received {
-            Ok(RenderCommand::Stop) => return SessionExit::Stopped,
+            Ok(RenderCommand::Stop) => {
+                cancel_active_job(&session.active_job);
+                return SessionExit::Stopped;
+            }
             Ok(command) => {
                 if let Some(command) = defer_resize(command, &mut pending_resize)
                     && let Err(error) = apply_command(
@@ -2120,13 +2280,17 @@ fn session_loop(
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return SessionExit::Stopped,
+            Err(RecvTimeoutError::Disconnected) => {
+                cancel_active_job(&session.active_job);
+                return SessionExit::Stopped;
+            }
         }
 
         // 连续拖动时队列可能一直不空；定期画一帧，不以排空队列为前提。
         for _ in 0..MAX_COMMANDS_PER_FRAME {
             match receiver.try_recv() {
                 Ok(RenderCommand::Stop) | Err(TryRecvError::Disconnected) => {
+                    cancel_active_job(&session.active_job);
                     return SessionExit::Stopped;
                 }
                 Ok(command) => {
@@ -2354,6 +2518,7 @@ fn apply_command(
             Ok(())
         }
         RenderCommand::SetPhoto { path, transition, color, sources } => {
+            cancel_active_job(&session.active_job);
             session.pending_presentation=None;
             context.cancel_prepared_images();
             session.color = color;
@@ -2392,6 +2557,7 @@ fn apply_command(
                         .map(|logical| transition_soften(context.viewport_mut(), Some(logical)))
                         .unwrap_or(0.0);
                     let job = DevelopJob {
+                        meta: session.fresh_meta(),
                         color: session.color.clone(),
                         nr_method: session.nr_method,
                         id: *latest_job,
@@ -2416,9 +2582,7 @@ fn apply_command(
                         transition_soften: has_transition.then_some(soften),
                     };
                     drop(state);
-                    if developer.send(job).is_err() {
-                        return Err("显影线程不在了".to_string());
-                    }
+                    send_develop_job(developer, job)?;
                 }
                 None => {
                     context.clear_image();
@@ -2507,6 +2671,7 @@ fn apply_command(
                  */
                 *latest_job += 1;
                 let job = DevelopJob {
+                    meta: session.fresh_meta(),
                     color: session.color.clone(),
                     nr_method: session.nr_method,
                     id: *latest_job,
@@ -2531,9 +2696,7 @@ fn apply_command(
                         transition_soften: None,
                 };
                 drop(state);
-                if developer.send(job).is_err() {
-                    return Err("显影线程不在了".to_string());
-                }
+                send_develop_job(developer, job)?;
             }
             *dirty = true;
             Ok(())
@@ -2548,6 +2711,7 @@ fn apply_command(
             };
             *latest_job += 1;
             let job = DevelopJob {
+                meta: session.fresh_meta(),
                 color: session.color.clone(),
                 nr_method: session.nr_method,
                 id: *latest_job,
@@ -2571,9 +2735,7 @@ fn apply_command(
                         transition_soften: None,
             };
             drop(state);
-            developer
-                .send(job)
-                .map_err(|_| "显影线程不在了".to_string())
+            send_develop_job(developer, job)
         }
         RenderCommand::ConfirmTool(reply) => {
             let result = match session.tool {
@@ -2638,7 +2800,16 @@ fn apply_command(
                     session,
                 );
             }
-            if outcome.id != *latest_job {return Ok(());}
+            if outcome.id != *latest_job {
+                log::debug!(
+                    "[editor] 旧显影结果丢弃 session={} job={} rev={} total={}ms outcome=superseded",
+                    outcome.meta.session_id,
+                    outcome.id,
+                    outcome.rev,
+                    outcome.meta.created_at.elapsed().as_millis()
+                );
+                return Ok(());
+            }
             let (reference,reference_base)=if let Some((reference,id))=&session.reference_issue {
                 (context.reference_image(reference.id).or_else(||RenderImage::from_rgb8(reference.width,reference.height,&reference.rgb).map(Arc::new)).map(|image|(reference.id,image)),Some(format!("issue:{id}")))
             } else if let Some(reference)=outcome.working_reference.clone() {
@@ -2686,6 +2857,10 @@ fn apply_command(
             }
             session.pending_presentation=None;
             let outcome=frame.outcome;
+            let presentation_meta = Arc::clone(&outcome.meta);
+            let presentation_id = outcome.id;
+            let presentation_rev = outcome.rev;
+            let presentation_ok = outcome.result.is_ok();
             let mut state = lock_state(shared);
             if let Some((id,image))=frame.reference {
                 context.set_shared_reference_image(id,image);
@@ -2759,6 +2934,15 @@ fn apply_command(
                 }
             }
             *dirty = true;
+            log::debug!(
+                "[editor] 呈现终态 session={} job={} rev={} queue_wait={}ms total={}ms outcome={}",
+                presentation_meta.session_id,
+                presentation_id,
+                presentation_rev,
+                presentation_meta.queue_wait_ms.load(Ordering::Relaxed),
+                presentation_meta.created_at.elapsed().as_millis(),
+                if presentation_ok { "presented" } else { "failed" }
+            );
             Ok(())
         }
         RenderCommand::Intent(intent) => {
@@ -3074,7 +3258,7 @@ fn queue_geometry_job(
     shared: &Arc<Mutex<RenderState>>,
     developer: &Sender<DevelopJob>,
     latest_job: &mut u64,
-    session: &SessionParams,
+    session: &mut SessionParams,
 ) -> Result<(), String> {
     let state = lock_state(shared);
     let Some(path) = state.photo_path.clone() else {
@@ -3082,6 +3266,7 @@ fn queue_geometry_job(
     };
     *latest_job += 1;
     let job = DevelopJob {
+        meta: session.fresh_meta(),
         color: session.color.clone(),
         nr_method: session.nr_method,
         id: *latest_job,
@@ -3105,9 +3290,7 @@ fn queue_geometry_job(
                         transition_soften: None,
     };
     drop(state);
-    developer
-        .send(job)
-        .map_err(|_| "显影线程不在了".to_string())
+    send_develop_job(developer, job)
 }
 
 /// 把渲染器的状态如实地搬进快照。
@@ -3193,6 +3376,14 @@ impl RenderState {
 ///
 /// `photo: None` 的语义是「用缓存里的源重算」，不是「不要照片了」——
 /// 清空照片走的是另一条路（`RenderCommand::SetPhoto { path: None }`，它不发任务）。
+fn send_develop_job(developer: &Sender<DevelopJob>, job: DevelopJob) -> Result<(), String> {
+    log::debug!(
+        "[editor] 显影入队 session={} job={} rev={}",
+        job.meta.session_id, job.id, job.rev
+    );
+    developer.send(job).map_err(|_| "显影线程不在了".to_string())
+}
+
 fn merge_jobs(older: DevelopJob, newer: DevelopJob) -> DevelopJob {
     DevelopJob {
         photo: newer.photo.or(older.photo),
@@ -3203,6 +3394,90 @@ fn merge_jobs(older: DevelopJob, newer: DevelopJob) -> DevelopJob {
         sources: newer.sources.or(older.sources),
         transition_soften: newer.transition_soften.or(older.transition_soften),
         ..newer
+    }
+}
+
+struct DevelopWatch {
+    current: Arc<(Mutex<Option<Arc<JobMeta>>>, Condvar)>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl DevelopWatch {
+    fn new() -> Self {
+        let current: Arc<(Mutex<Option<Arc<JobMeta>>>, Condvar)> =
+            Arc::new((Mutex::new(None), Condvar::new()));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let thread_current = Arc::clone(&current);
+        let thread_stopped = Arc::clone(&stopped);
+        let _ = std::thread::Builder::new()
+            .name("editor-develop-watchdog".to_string())
+            .spawn(move || {
+                let (lock, wake) = &*thread_current;
+                let mut current = lock.lock().unwrap_or_else(|error| error.into_inner());
+                loop {
+                    if thread_stopped.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let Some(meta) = current.as_ref() {
+                        let elapsed = meta.created_at.elapsed();
+                        let error = elapsed >= Duration::from_secs(15)
+                            && meta
+                                .last_watch
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .is_none_or(|last| last.elapsed() >= Duration::from_secs(15));
+                        let warn = !error
+                            && elapsed >= Duration::from_secs(5)
+                            && meta
+                                .last_watch
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .is_none();
+                        if error || warn {
+                            *meta
+                                .last_watch
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner()) = Some(Instant::now());
+                            let stage = *meta.stage.lock().unwrap_or_else(|poison| poison.into_inner());
+                            let message = format_args!(
+                                "[editor] 显影任务慢 session={} job={} rev={} stage={} elapsed={}ms",
+                                meta.session_id,
+                                meta.job_id.load(Ordering::Relaxed),
+                                meta.rev.load(Ordering::Relaxed),
+                                stage,
+                                elapsed.as_millis()
+                            );
+                            if error {
+                                log::error!("{message}");
+                            } else {
+                                log::warn!("{message}");
+                            }
+                        }
+                    }
+                    let (next, _) = wake
+                        .wait_timeout(current, Duration::from_secs(1))
+                        .unwrap_or_else(|error| error.into_inner());
+                    current = next;
+                }
+            });
+        Self { current, stopped }
+    }
+
+    fn start(&self, meta: &Arc<JobMeta>) {
+        *self.current.0.lock().unwrap_or_else(|error| error.into_inner()) = Some(Arc::clone(meta));
+        self.current.1.notify_one();
+    }
+
+    fn finish(&self) {
+        *self.current.0.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        self.current.1.notify_one();
+    }
+}
+
+impl Drop for DevelopWatch {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        self.current.1.notify_all();
     }
 }
 
@@ -3226,6 +3501,7 @@ fn develop_loop(receiver: Receiver<DevelopJob>, commands: Sender<RenderCommand>,
     let mut wanted_photo: Option<String> = None;
     // 参照源（§5.1）：同样粘住 —— 参数 / 几何任务不带它，但缓存重建时需要它
     let mut wanted_sources: Option<Arc<crate::develop::ReferenceSources>> = None;
+    let watch = DevelopWatch::new();
 
     while let Ok(job) = receiver.recv() {
         // 队列里躺着的时候就可能已经过期了：先看通道里还有没有更新的（合成，不是替换）
@@ -3243,6 +3519,22 @@ fn develop_loop(receiver: Receiver<DevelopJob>, commands: Sender<RenderCommand>,
         if let Some(sources) = job.sources.clone() {
             wanted_sources = Some(sources);
         }
+        if job.meta.cancelled() {
+            log::debug!(
+                "[editor] 显影前已取消 session={} job={} rev={} outcome=cancelled",
+                job.meta.session_id, job.id, job.rev
+            );
+            continue;
+        }
+        job.meta.begin(job.id, job.rev, "develop");
+        watch.start(&job.meta);
+        log::debug!(
+            "[editor] 显影开始 session={} job={} rev={} queue_wait={}ms",
+            job.meta.session_id,
+            job.id,
+            job.rev,
+            job.meta.queue_wait_ms.load(Ordering::Relaxed)
+        );
 
         let outcome = match std::panic::catch_unwind(AssertUnwindSafe(|| {
             if job.color.is_some() {
@@ -3277,6 +3569,7 @@ fn develop_loop(receiver: Receiver<DevelopJob>, commands: Sender<RenderCommand>,
                     decode_ms: None,
                     develop_ms: 0.0,
                     histogram: None,
+                    meta: Arc::clone(&job.meta),
                     result: Err(format!(
                         "显影线程内部错误（已捕获，线程继续）：{}",
                         panic_message(&payload)
@@ -3284,10 +3577,30 @@ fn develop_loop(receiver: Receiver<DevelopJob>, commands: Sender<RenderCommand>,
                 })
             }
         };
-        if let Some(outcome) = outcome
-            && commands.send(RenderCommand::Developed(outcome)).is_err()
-        {
-            return; // 渲染线程走了
+        watch.finish();
+        if job.meta.cancelled() {
+            log::debug!(
+                "[editor] 显影结果取消 session={} job={} rev={} total={}ms outcome=cancelled",
+                job.meta.session_id,
+                job.id,
+                job.rev,
+                job.meta.created_at.elapsed().as_millis()
+            );
+            continue;
+        }
+        if let Some(outcome) = outcome {
+            log::debug!(
+                "[editor] 显影完成 session={} job={} rev={} develop={}ms total={}ms outcome={}",
+                outcome.meta.session_id,
+                outcome.id,
+                outcome.rev,
+                outcome.develop_ms,
+                outcome.meta.created_at.elapsed().as_millis(),
+                if outcome.result.is_ok() { "ready" } else { "failed" }
+            );
+            if commands.send(RenderCommand::Developed(outcome)).is_err() {
+                return; // 渲染线程走了
+            }
         }
     }
 }
@@ -3398,6 +3711,9 @@ fn run_develop_job(
     commands: &Sender<RenderCommand>,
     high: &mut HighDenoise,
 ) -> Option<DevelopOutcome> {
+    if job.meta.cancelled() {
+        return None;
+    }
     // ① 需要的话先解码线性源（换照片 / 上一张解失败过）
     let access = job.transition.as_ref().and_then(|plan| plan._permit.as_ref().map(|permit|permit.access()))
         .or_else(||cached.as_ref().and_then(|source|source.storage.clone()));
@@ -3450,6 +3766,8 @@ fn run_develop_job(
         let started = std::time::Instant::now();
         match decode_linear_source(Path::new(&path), max_texture) {
             Ok(source) => {
+                // 解码结果**先入缓存**：解码是最贵的一段，被新参数取消的只是这一次
+                // 显影；下一个任务应直接复用刚解好的源，而不是重新解一遍。
                 decode_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
                 let as_shot_temperature = source.as_shot_temperature;
                 origin = source.origin.clone();
@@ -3483,6 +3801,7 @@ fn run_develop_job(
                     decode_ms: Some(started.elapsed().as_secs_f64() * 1000.0),
                     develop_ms: 0.0,
                     histogram: None,
+                    meta: Arc::clone(&job.meta),
                     result: Err(error),
                 });
             }
@@ -3500,6 +3819,9 @@ fn run_develop_job(
     };
     let as_shot_temperature = entry.as_shot_temperature;
     origin = entry.origin.clone();
+    if job.meta.cancelled() {
+        return None;
+    }
     if let Some(geometry) = job.geometry
         && let Err(error) = geometry.validate((entry.full.width, entry.full.height))
     {
@@ -3518,6 +3840,7 @@ fn run_develop_job(
             decode_ms,
             develop_ms: 0.0,
             histogram: None,
+            meta: Arc::clone(&job.meta),
             result: Err(error),
         });
     }
@@ -3582,6 +3905,9 @@ fn run_develop_job(
         correction.manual = manual;
         correction
     };
+    if job.meta.cancelled() {
+        return None;
+    }
     let (reference, reference_base) = if job.interactive {
         (None, None)
     } else if let Some(frame) = job
@@ -3631,10 +3957,14 @@ fn run_develop_job(
         lut: job.lut.as_deref(),
         areas: job.areas.as_deref(),
         weight: job.weight,
+        cancel: Some(&|| job.meta.cancelled()),
     };
     let started = std::time::Instant::now();
     let input = high_image.as_deref().unwrap_or(source);
     let rgb = render_develop(input, &params, &job.curves, &stages);
+    if job.meta.cancelled() {
+        return None;
+    }
     let (width, height, rgb) = match job.geometry {
         Some(geometry) => raybend::develop::geometry::apply_rgb8((width, height), &rgb, geometry)
             .expect("已按源尺寸校验成片几何"),
@@ -3646,6 +3976,9 @@ fn run_develop_job(
             geometry.output_size((entry.full.width, entry.full.height))
         });
     let develop_ms = started.elapsed().as_secs_f64() * 1000.0;
+    if job.meta.cancelled() {
+        return None;
+    }
     log::warn!(
         "[editor] 真帧：job #{id} {w}×{h} 解码 {decode} 管线 {develop:.0}ms（整条 {total:.0}ms）",
         id = job.id,
@@ -3671,6 +4004,7 @@ fn run_develop_job(
         decode_ms,
         develop_ms,
         histogram: settled_histogram(&rgb, job.interactive),
+        meta: Arc::clone(&job.meta),
         result: Ok(DevelopedImage {
             width,
             height,
@@ -3720,7 +4054,11 @@ fn transition_outcome(
                 };
                 display::pixels_from_avif(&bytes)
             }
-            TransitionKind::PhotoFile => display::pixels(&source.path, PixelSize::Screen)
+            TransitionKind::PhotoFile => display::pixels_with_priority(
+                &source.path,
+                PixelSize::Screen,
+                raybend::raw::DecodePriority::High,
+            )
                 .ok()
                 .flatten(),
         };
@@ -3807,6 +4145,7 @@ fn transition_outcome(
             decode_ms: None,
             develop_ms: 0.0,
             histogram: None,
+            meta: Arc::clone(&job.meta),
             result: Ok(DevelopedImage {
                 width: pixels.width,
                 height: pixels.height,
@@ -3898,6 +4237,50 @@ mod tests {
     }
 
     use super::*;
+
+    /// 旧前端只送四个权重对时，六个范围值回退固化默认；新前端则完整贯通。
+    #[test]
+    fn mask_weight_dto_carries_ranges_and_defaults() {
+        let legacy: PointWeightDto = serde_json::from_value(serde_json::json!({
+            "lumaCore": [0.05, 0.95],
+            "lumaEnd": [0.12, 1.40],
+            "chromaCore": [0.015, 0.10],
+            "chromaEnd": [0.05, 0.28],
+        }))
+        .expect("旧 DTO");
+        let config = raybend::develop::PointWeightConfig::from(legacy);
+        assert_eq!(config.core_min, raybend::develop::CORE_MIN);
+        assert_eq!(config.core_max, raybend::develop::CORE_MAX);
+        assert_eq!(config.core_initial, raybend::develop::CORE_DEFAULT);
+        assert_eq!(config.delta_min, raybend::develop::DELTA_MIN);
+        assert_eq!(config.delta_max, raybend::develop::DELTA_MAX);
+        assert_eq!(config.delta_initial, raybend::develop::DELTA_DEFAULT);
+
+        let defaults = editor_mask_defaults();
+        assert_eq!(defaults.core_min, Some(raybend::develop::CORE_MIN));
+        assert_eq!(defaults.delta_max, Some(raybend::develop::DELTA_MAX));
+        let json = serde_json::to_value(defaults).expect("序列化");
+        for key in ["coreMin", "coreMax", "coreInitial", "deltaMin", "deltaMax", "deltaInitial"] {
+            assert!(json.get(key).is_some(), "默认响应缺 {key}");
+        }
+
+        let custom = PointWeightDto {
+            core_min: Some(120.0),
+            core_max: Some(900.0),
+            core_initial: Some(450.0),
+            delta_min: Some(60.0),
+            delta_max: Some(400.0),
+            delta_initial: Some(150.0),
+            ..editor_mask_defaults()
+        };
+        let config = raybend::develop::PointWeightConfig::from(custom);
+        assert_eq!(config.core_min, 120.0);
+        assert_eq!(config.core_max, 900.0);
+        assert_eq!(config.core_initial, 450.0);
+        assert_eq!(config.delta_min, 60.0);
+        assert_eq!(config.delta_max, 400.0);
+        assert_eq!(config.delta_initial, 150.0);
+    }
 
     /*
      * **控制点的局部性**：前端载荷（camelCase 的 `DevelopParamsDto` JSON）
@@ -4107,8 +4490,20 @@ mod tests {
         assert!(histogram.g[display::DEFAULT_BINS - 1] > 0.0);
     }
 
+    #[test]
+    fn a_new_parameter_job_cancels_the_previous_one() {
+        let mut session = SessionParams::default();
+        let first = session.fresh_meta();
+        let second = session.fresh_meta();
+        assert!(first.cancelled());
+        assert!(!second.cancelled());
+        cancel_active_job(&session.active_job);
+        assert!(second.cancelled());
+    }
+
     pub(super) fn job(id: u64, rev: u64, photo: Option<&str>) -> DevelopJob {
         DevelopJob {
+            meta: Arc::new(JobMeta::new(1)),
             color: None,
             nr_method: NrMethod::Fast,
             id,

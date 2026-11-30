@@ -129,26 +129,31 @@ test("控制点：落点写采样位与种子；容差是 100..1000 的数值域
   assert.equal(area.x, 0.25);
   assert.equal(area.y, 0.75);
   assert.deepEqual(area.seed, [0.4, -0.05, 0.02]);
-  assert.equal(area.tolerance, 300, "初值 300（不是最小容差）");
+  assert.equal(area.core, 300, "100% 范围初值 300");
+  assert.equal(area.delta, 100, "过渡差值初值 100");
+  assert.equal(area.tolerance, 400, "旧字段 = core + delta");
   assert.equal(area.seedVersion, 1);
 
-  // 拖 handle 改容差：只动 tolerance，种子与采样位不动，并夹在 100..1000
-  store.setAreaPoint(id, { tolerance: 640 });
+  // 拖近手柄：只动 core，种子与采样位不动，并夹在允许区间里
+  store.setAreaPoint(id, { core: 640 });
   const after = store.activeArea();
   assert.ok(after !== null && after.type === "point");
-  assert.equal(after.tolerance, 640);
+  assert.equal(after.delta, 100, "近手柄不动 delta");
+  assert.equal(after.tolerance, after.core + after.delta, "旧字段跟着同步");
   const point = (): Extract<import("../../api/editor.ts").Area, { type: "point" }> => {
     const current = store.activeArea();
     assert.ok(current !== null && current.type === "point");
     return current;
   };
-  store.setAreaPoint(id, { tolerance: 5 });
-  assert.equal(point().tolerance, 100, "低于下限夹到 100");
-  store.setAreaPoint(id, { tolerance: 4000 });
-  assert.equal(point().tolerance, 1000, "高于上限夹到 1000");
+  store.setAreaPoint(id, { core: 5 });
+  assert.equal(point().core, 100, "低于下限夹到 100");
+  store.setAreaPoint(id, { delta: 4000 });
+  assert.equal(point().core, 100, "远手柄不动 core");
+  assert.equal(point().delta, 500, "差值上限 500");
+  assert.ok(point().core + point().delta <= 1000, "过渡终点不能越界");
   assert.deepEqual(point().seed, [0.4, -0.05, 0.02]);
-  store.setAreaPoint(id, { tolerance: Number.NaN });
-  assert.equal(point().tolerance, 300, "NaN 不能进入载荷 / 落库校验");
+  store.setAreaPoint(id, { core: Number.NaN });
+  assert.equal(point().core, 300, "NaN 不能进入载荷 / 落库校验");
 });
 
 test("SOOC：不能武装/落点；已有控制点只在载荷里旁路，数据不改", () => {
@@ -202,11 +207,48 @@ test("载入层时 params / curves 缺字段也不能炸（Rust 空层就长这�
   assert.equal(store.developPayload().areas.length, 1);
   const loaded = store.developPayload().areas[0];
   assert.ok(loaded !== undefined && loaded.type === "point");
-  assert.ok(Math.abs(loaded.tolerance - 235) < 1e-6,
-    "旧 0.15 容差要折算成 100 + 0.15×900 = 235（定稿 / 侧车不再经过 DB load）");
+  assert.ok(Math.abs(loaded.core + loaded.delta - 235) < 1e-6,
+    "旧 0.15 容差要折算成 100 + 0.15×900 = 235（保住远点），再拆成两段");
   // 缺字段的层照样能改参数（写进去时按空对象起步）
   store.setParam("exposure", 0.5);
   assert.equal(store.developPayload().areas[0]?.params.exposure, 0.5);
+});
+
+test("迁移宽 core：移动采样位和拖远手柄都不改写另一个值", () => {
+  const store = makeStore();
+  store.loadDevelop({}, {}, {
+    areas: [{
+      id: 8,
+      type: "point",
+      name: "旧控制点",
+      enabled: true,
+      opacity: 1,
+      color: 0,
+      x: 0.25,
+      y: 0.4,
+      seed: [0.4, 0.5, 0.5],
+      tolerance: 1000,
+      params: {},
+      curves: {},
+    } as unknown as import("../../api/editor.ts").Area],
+    defaultIndex: 0,
+  });
+  const point = (): Extract<import("../../api/editor.ts").Area, { type: "point" }> => {
+    const area = store.developPayload().areas[0];
+    assert.ok(area !== undefined && area.type === "point");
+    return area;
+  };
+  assert.equal(point().core, 900);
+  assert.equal(point().delta, 100);
+
+  store.setAreaPoint(8, { x: 0.8 });
+  assert.equal(point().core, 900, "只改采样位不能夹掉迁移后的 core");
+  assert.equal(point().delta, 100);
+
+  store.setAreaPoint(8, { delta: 4000 });
+  assert.equal(point().core, 900, "远手柄不能把 core 夹回 600");
+  assert.equal(point().delta, 100, "end 到 1000 后停住 delta，而不是缩小 core");
+  assert.equal(point().tolerance, 1000);
 });
 
 test("预设只认默认层；套预设不新建 / 不删除层（W5）", () => {
