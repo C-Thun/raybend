@@ -35,8 +35,11 @@
 //! （差不超过 1 级 8bit）—— 所以「快」不会把「对」甩掉。
 
 use super::areas::{AreaKind, LayerStack, PointWeightConfig, point_weight_at};
-use super::color::{linear_to_srgb, srgb8_to_linear_table, temperature_gain_ratio};
+use super::color::{
+    linear_to_srgb, srgb8_to_linear_table, temperature_gain_ratio, tint_gain_ratio,
+};
 use super::curve::CurveSet;
+use super::grade::Grade;
 use super::local_tone::{LocalToneRows, LocalToneState};
 use super::params::DevelopParams;
 use std::sync::Arc;
@@ -250,6 +253,8 @@ pub struct Resolved {
     saturation: f32,
     /// 自然饱和度（−1..1）
     vibrance: f32,
+    /// 四路调色（**显示域**：曲线之后、色度之前，`specs/editor-color-grade.md`）
+    grade: Grade,
 }
 
 impl Resolved {
@@ -263,8 +268,15 @@ impl Resolved {
         let wb = temperature_gain_ratio(target_k as f32, baseline_k as f32);
         #[allow(clippy::cast_possible_truncation)]
         let ev = 2f32.powf(exposure as f32);
+        // 色调（绿↔洋红）与色温同属白平衡：两个通道增益比相乘，不另开字段。
+        #[allow(clippy::cast_possible_truncation)]
+        let tint = tint_gain_ratio((params.value("tint") / 100.0) as f32);
         Self {
-            gains: [wb[0] * ev, wb[1] * ev, wb[2] * ev],
+            gains: [
+                wb[0] * ev * tint[0],
+                wb[1] * ev * tint[1],
+                wb[2] * ev * tint[2],
+            ],
             #[allow(clippy::cast_possible_truncation)]
             contrast: (params.value("contrast") / 100.0) as f32,
             #[allow(clippy::cast_possible_truncation)]
@@ -275,11 +287,14 @@ impl Resolved {
             saturation: (params.value("saturation") / 100.0) as f32,
             #[allow(clippy::cast_possible_truncation)]
             vibrance: (params.value("vibrance") / 100.0) as f32,
+            grade: Grade::from_params(params),
         }
     }
 
     pub(crate) fn gains(&self) -> [f32; 3] { self.gains }
     pub(crate) fn chroma(&self) -> (f32, f32) { (self.saturation, self.vibrance) }
+    /// 四路调色（显示域）。GPU 表与交互路径都要它。
+    pub(crate) fn grade(&self) -> &Grade { &self.grade }
 
     /// 这一组参数需要跨通道的色度步骤吗（决定逐像素循环里要不要跑 [`apply_chroma`]）。
     #[must_use]
@@ -463,9 +478,9 @@ pub fn chain_linear(linear: f32, gain: f32, resolved: &Resolved) -> f32 {
     y
 }
 
-/// 显示域那半条链：夹取 → sRGB OETF → RGB 曲线 → 通道曲线。
+/// 显示域那半条链：夹取 → sRGB OETF → RGB 曲线 → 通道曲线 → 四路调色。
 #[must_use]
-pub fn encode_and_curve(linear: f32, channel: usize, curves: &CurveSet) -> f32 {
+pub fn encode_and_curve(linear: f32, channel: usize, curves: &CurveSet, grade: &Grade) -> f32 {
     let clamped = linear.clamp(0.0, 1.0);
     let encoded = linear_to_srgb(clamped);
     let based = curves.base.eval(encoded);
@@ -475,7 +490,7 @@ pub fn encode_and_curve(linear: f32, channel: usize, curves: &CurveSet) -> f32 {
         1 => curves.g.eval(composite),
         _ => curves.b.eval(composite),
     };
-    per_channel.clamp(0.0, 1.0)
+    grade.apply(channel, per_channel.clamp(0.0, 1.0))
 }
 
 /// **参考实现**：逐像素走完整条链（f32，无 LUT 离散化）。
@@ -499,7 +514,7 @@ pub fn map_pixel_exact_with(
     let mut display = [0.0f32; 3];
     for channel in 0..3 {
         let linear = chain_linear(linear_rgb[channel], resolved.gains[channel], resolved);
-        display[channel] = encode_and_curve(linear, channel, curves);
+        display[channel] = encode_and_curve(linear, channel, curves, &resolved.grade);
     }
     if resolved.highlights > 0.0 {
         let baseline = Resolved {
@@ -511,6 +526,7 @@ pub fn map_pixel_exact_with(
                 chain_linear(linear_rgb[channel], baseline.gains[channel], &baseline),
                 channel,
                 curves,
+                &resolved.grade,
             )
         });
         display = neutralize_positive_highlights(display, unadjusted);
@@ -618,7 +634,7 @@ impl ChannelLuts {
                 #[allow(clippy::cast_precision_loss)]
                 let linear = index as f32 / denominator;
                 let y = chain_linear(linear, resolved.gains[channel], resolved);
-                let display = encode_and_curve(y, channel, curves);
+                let display = encode_and_curve(y, channel, curves, &resolved.grade);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let encoded = (display * 65535.0 + 0.5) as u32;
                 *slot = u16::try_from(encoded.min(65535)).unwrap_or(u16::MAX);
@@ -852,7 +868,7 @@ struct DisplayLuts {
 }
 
 impl DisplayLuts {
-    fn build(curves: &CurveSet) -> Self {
+    fn build(curves: &CurveSet, grade: &Grade) -> Self {
         let mut tables: [Vec<f32>; 3] = [
             vec![0f32; LUT_LEN],
             vec![0f32; LUT_LEN],
@@ -864,7 +880,7 @@ impl DisplayLuts {
             for (index, slot) in table.iter_mut().enumerate() {
                 #[allow(clippy::cast_precision_loss)]
                 let linear = index as f32 / denominator;
-                *slot = encode_and_curve(linear, channel, curves);
+                *slot = encode_and_curve(linear, channel, curves, grade);
             }
         }
         Self { tables }
@@ -1023,16 +1039,16 @@ impl<'a> PreparedArea<'a> {
             highlights: 0.0,
             ..resolved
         });
-        let needs_display = !curves.is_identity() || chroma || lut.is_some();
+        let needs_display = !curves.is_identity() || chroma || lut.is_some() || resolved.grade.is_active();
         Self {
             weight,
             opacity: opacity.clamp(0.0, 1.0),
             resolved,
             linear: (!resolved.is_linear_identity()).then(|| LinearChainLuts::build(&resolved)),
-            display: needs_display.then(|| DisplayLuts::build(curves)),
+            display: needs_display.then(|| DisplayLuts::build(curves, &resolved.grade)),
             curves,
             extended_display: false,
-            baseline: baseline_resolved.map(|_| DisplayLuts::build(curves)),
+            baseline: baseline_resolved.map(|_| DisplayLuts::build(curves, &resolved.grade)),
             chroma,
             lut,
             local,
@@ -1109,7 +1125,7 @@ impl<'a> PreparedArea<'a> {
     #[inline]
     fn display_value(&self, table: &DisplayLuts, channel: usize, linear: f32) -> f32 {
         if self.extended_display && linear.is_finite() && !(0.0..=1.0).contains(&linear) {
-            encode_and_curve_extended(linear, channel, self.curves)
+            encode_and_curve_extended(linear, channel, self.curves, &self.resolved.grade)
         } else {
             table.lookup(channel, linear)
         }
@@ -1121,15 +1137,16 @@ impl<'a> PreparedArea<'a> {
 /// 与 `develop::working` 的 `curve_at` 同一条口径：OETF 按符号外推，
 /// 曲线用 `eval_extended`（保留域外残差），于是「上一层推出去的 >1」
 /// 在下一层仍然是一個可以继续运算的数，而不是被削成 1。
-fn encode_and_curve_extended(linear: f32, channel: usize, curves: &CurveSet) -> f32 {
+fn encode_and_curve_extended(linear: f32, channel: usize, curves: &CurveSet, grade: &Grade) -> f32 {
     let encoded = encode_signed(linear);
     let based = curves.base.eval_extended(encoded);
     let composite = curves.rgb.eval_extended(based);
-    match channel {
+    let value = match channel {
         0 => curves.r.eval_extended(composite),
         1 => curves.g.eval_extended(composite),
         _ => curves.b.eval_extended(composite),
-    }
+    };
+    grade.apply(channel, value)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1241,11 +1258,12 @@ fn gpu_area_layer(layer: PreparedArea<'_>, is_default: bool) -> GpuAreaLayer {
                     let value = index as f32 / (LUT_LEN - 1) as f32 * 8.0 - 4.0;
                     let based = layer.curves.base.eval_extended(value);
                     let composite = layer.curves.rgb.eval_extended(based);
-                    match channel {
+                    let mapped = match channel {
                         0 => layer.curves.r.eval_extended(composite),
                         1 => layer.curves.g.eval_extended(composite),
                         _ => layer.curves.b.eval_extended(composite),
-                    }
+                    };
+                    layer.resolved.grade.apply(channel, mapped)
                 })
                 .collect()
         })
@@ -1869,7 +1887,7 @@ pub fn render_rgb16_with_local_tone_cancellable(
         strength,
         chain: &LinearChainLuts::build(&resolved),
         baseline_chain: baseline_chain.as_ref(),
-        display: &DisplayLuts::build(curves),
+        display: &DisplayLuts::build(curves, &resolved.grade),
         resolved: &resolved,
         chroma: resolved.needs_chroma(),
         width: source.width as usize,
@@ -2612,7 +2630,7 @@ mod tests {
         let mut reference = Vec::with_capacity(reference_image.rgb.len());
         for pixel in reference_image.rgb.as_chunks::<3>().0 {
             for (channel, value) in pixel.iter().enumerate() {
-                let display = encode_and_curve(f32::from(*value) / 65535.0, channel, &curves);
+                let display = encode_and_curve(f32::from(*value) / 65535.0, channel, &curves, &Grade::default());
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 reference.push((display.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
             }
@@ -3539,6 +3557,45 @@ mod tests {
         );
     }
     #[test]
+    fn grade_pushes_the_expected_channels_on_the_default_layer() {
+        let source = image(&[[0.35, 0.35, 0.35]]);
+        let curves = CurveSet::identity();
+        let plain = render_rgb16(&source, &params(&[]), &curves);
+        // 红轮（色相 0、饱和 100）：R 升、G/B 降 —— 方向向量的符号必须落在通道上。
+        let red = render_rgb16(
+            &source,
+            &params(&[("liftHue", 0.0), ("liftSat", 100.0)]),
+            &curves,
+        );
+        assert!(red[0] > plain[0], "红轮应该推高 R");
+        assert!(red[1] < plain[1] && red[2] < plain[2], "红轮应该压低 G/B");
+        // 电平只改亮度方向：三通道一起升（f32 方向向量和为 0，电平是等量项）。
+        let brighter = render_rgb16(&source, &params(&[("gainLevel", 100.0)]), &curves);
+        (0..3).for_each(|channel| assert!(brighter[channel] > plain[channel]));
+    }
+
+    #[test]
+    fn a_grade_only_layer_is_not_bypassed() {
+        // `needs_display` 漏判的回归：只剩色盘的层也必须跨到显示域。
+        let source = image(&[[0.4, 0.4, 0.4]]);
+        let curves = CurveSet::identity();
+        let plain = render_rgb16(&source, &params(&[]), &curves);
+        let stack = layer_stack(vec![full_area(&[("gainLevel", 40.0)])], None);
+        let stages = DevelopStages {
+            areas: Some(&stack),
+            ..DevelopStages::default()
+        };
+        let layered = render_develop16(&source, &params(&[]), &curves, &stages);
+        assert_ne!(layered, plain, "只有色盘的层不能静默旁路");
+        (0..3).for_each(|channel| {
+            assert!(
+                layered[channel] > plain[channel],
+                "层里的正电平应该让像素变亮"
+            );
+        });
+    }
+
+    #[test]
     fn base_curve_precedes_user_curve_without_changing_user_points() {
         let mut curves = CurveSet::identity();
         curves.base =
@@ -3549,7 +3606,7 @@ mod tests {
         let encoded = linear_to_srgb(input);
         let expected = curves.rgb.eval(curves.base.eval(encoded));
         let reversed = curves.base.eval(curves.rgb.eval(encoded));
-        let output = encode_and_curve(input, 0, &curves);
+        let output = encode_and_curve(input, 0, &curves, &Grade::default());
         assert!((output - expected).abs() < 1e-5);
         assert!((output - reversed).abs() > 0.02);
         assert_eq!(curves.rgb.points(), &[[0.0, 0.0], [0.5, 0.3], [1.0, 1.0]]);

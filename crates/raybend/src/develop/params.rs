@@ -118,6 +118,8 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec { id: "dynamicContrast", min: 0.0, max: 100.0, step: 1.0, default: 0.0, origin: Origin::Start, target: ParamTarget::Global, wired: true, baseline: Baseline::Static },
     // ── 色彩 ──
     ParamSpec { id: "temperature", min: 2500.0, max: 10000.0, step: 50.0, default: 6250.0, origin: Origin::Center, target: ParamTarget::Layered, wired: true, baseline: Baseline::AsShot },
+    // 色调（绿↔洋红）：与色温同一层（白平衡增益），0 = 跟随 as-shot。`specs/editor-color-grade.md`
+    ParamSpec { id: "tint", min: -100.0, max: 100.0, step: 1.0, default: 0.0, origin: Origin::Center, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
     ParamSpec { id: "saturation", min: -100.0, max: 100.0, step: 1.0, default: 0.0, origin: Origin::Center, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
     ParamSpec { id: "vibrance", min: -100.0, max: 100.0, step: 1.0, default: 0.0, origin: Origin::Center, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
     // ── 清晰度（M3-W4 接入）──
@@ -131,6 +133,22 @@ pub const PARAMS: &[ParamSpec] = &[
     ParamSpec { id: "vignetteRange", min: 0.0, max: 100.0, step: 1.0, default: 50.0, origin: Origin::Start, target: ParamTarget::Global, wired: true, baseline: Baseline::Static },
     ParamSpec { id: "chromatic", min: -100.0, max: 100.0, step: 1.0, default: 0.0, origin: Origin::Center, target: ParamTarget::Global, wired: true, baseline: Baseline::Static },
     ParamSpec { id: "chromaticBlue", min: -100.0, max: 100.0, step: 1.0, default: 0.0, origin: Origin::Center, target: ParamTarget::Global, wired: true, baseline: Baseline::Static },
+    // ── 四路调色（色盘）───────────────────────────────────────────────
+    // 12 个标量：每轮 hue/sat/level。语义不是“按亮度分段加权”，而是每通道一条 1D 曲线
+    // （lift/gamma/gain/offset），所以能折进影调表（`specs/editor-color-grade.md` §D1/D2）。
+    // `sat` 的步长是 0.1：盘内只覆盖 0..17（日常区间），整数步太粗。
+    ParamSpec { id: "liftHue", min: 0.0, max: 360.0, step: 1.0, default: 0.0, origin: Origin::Center, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
+    ParamSpec { id: "liftSat", min: 0.0, max: 100.0, step: 0.1, default: 0.0, origin: Origin::Start, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
+    ParamSpec { id: "liftLevel", min: -100.0, max: 100.0, step: 1.0, default: 0.0, origin: Origin::Center, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
+    ParamSpec { id: "gammaHue", min: 0.0, max: 360.0, step: 1.0, default: 0.0, origin: Origin::Center, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
+    ParamSpec { id: "gammaSat", min: 0.0, max: 100.0, step: 0.1, default: 0.0, origin: Origin::Start, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
+    ParamSpec { id: "gammaLevel", min: -100.0, max: 100.0, step: 1.0, default: 0.0, origin: Origin::Center, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
+    ParamSpec { id: "gainHue", min: 0.0, max: 360.0, step: 1.0, default: 0.0, origin: Origin::Center, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
+    ParamSpec { id: "gainSat", min: 0.0, max: 100.0, step: 0.1, default: 0.0, origin: Origin::Start, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
+    ParamSpec { id: "gainLevel", min: -100.0, max: 100.0, step: 1.0, default: 0.0, origin: Origin::Center, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
+    ParamSpec { id: "offsetHue", min: 0.0, max: 360.0, step: 1.0, default: 0.0, origin: Origin::Center, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
+    ParamSpec { id: "offsetSat", min: 0.0, max: 100.0, step: 0.1, default: 0.0, origin: Origin::Start, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
+    ParamSpec { id: "offsetLevel", min: -100.0, max: 100.0, step: 1.0, default: 0.0, origin: Origin::Center, target: ParamTarget::Layered, wired: true, baseline: Baseline::Static },
     // ── 编辑区掩膜（`target = Mask`：**不进参数面板、不进预设**）───────────────
     // 消费方：`develop::areas`（控制点的容差 / 不透明度 / 两项距离权重）。
     // 四条都不写进 `Area.params`（那是逐像素参数的地盘，`Area::valid` 会拒），

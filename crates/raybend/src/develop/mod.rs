@@ -41,6 +41,7 @@ pub mod denoise;
 pub mod denoise_job;
 pub mod filters;
 pub mod geometry;
+pub mod grade;
 pub mod lens;
 pub mod local_tone;
 pub mod lut;
@@ -57,9 +58,10 @@ pub use areas::{
     DELTA_MIN, LayerStack, PointWeightConfig, TOLERANCE_MAX, TOLERANCE_MIN, feature_vector,
     legacy_point_range, point_weight, point_weight_at, point_weight_with,
 };
-pub use color::{linear_to_srgb, srgb_to_linear, temperature_gain_ratio};
+pub use color::{linear_to_srgb, srgb_to_linear, temperature_gain_ratio, tint_gain_ratio};
 pub use curve::{Curve, CurveChannel, CurveSet};
 pub use denoise::{DenoisePlan, NrMethod};
+pub use grade::{Grade, chroma_direction, signed_pow};
 pub use lens::{LensCorrection, LensMap, ManualLens};
 pub use params::{Baseline, DevelopParams, Origin, PARAMS, ParamSpec, spec};
 pub use pipeline::{

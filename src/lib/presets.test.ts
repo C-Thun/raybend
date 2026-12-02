@@ -48,9 +48,9 @@ import {
 test("新建预设默认不勾选镜头（换张照片套用会套错镜头）", () => {
   // 崔总 2026-10-10：镜头 profile 是按拍摄焦段 / 光圈解析的，跨照片直接搬会“变形”
   assert.equal(DEFAULT_PRESET_GROUPS.includes("lens" as never), false);
-  assert.deepEqual([...DEFAULT_PRESET_GROUPS], ["tone", "color", "detail", "curve", "lut"]);
+  assert.deepEqual([...DEFAULT_PRESET_GROUPS], ["tone", "color", "grade", "detail", "curve", "lut"]);
   // 其它组仍然默认全选：镜头只是不预勾，用户想存仍可手动勾
-  for (const group of ["tone", "color", "detail", "curve", "lut"] as const) {
+  for (const group of ["tone", "color", "grade", "detail", "curve", "lut"] as const) {
     assert.ok(DEFAULT_PRESET_GROUPS.includes(group), `${group} 应默认勾选`);
   }
 });
@@ -58,6 +58,7 @@ test("新建预设默认不勾选镜头（换张照片套用会套错镜头）",
 const GROUP_PARAMS: GroupParams = {
   tone: ["exposure", "contrast"],
   color: ["temperature", "saturation"],
+  grade: ["liftHue", "liftSat", "liftLevel"],
   detail: ["lumaNr", "sharpenAmount"],
   lens: ["distortion", "vignette"],
 };
@@ -243,6 +244,29 @@ test("buildPresetSnapshot detail/lens 携带附加字段", () => {
   assert.equal(snapshot.lens?.distortion, -4);
 });
 
+test("grade 组：保存 → v3 清洗 → 应用完整往返，旧 v3 不受影响", () => {
+  const snapshot = buildPresetSnapshot(
+    ["grade"],
+    {
+      values: { liftHue: 210, liftSat: 12.5, liftLevel: -8 },
+      curves: {}, nrMethod: null, lensProfile: null, lensEnabled: null,
+      lutChain: [], lutEnabled: false, asShotK: null,
+    },
+    GROUP_PARAMS,
+  );
+  assert.equal(snapshot.version, 3);
+  assert.deepEqual(snapshot.grade, { liftHue: 210, liftSat: 12.5, liftLevel: -8 });
+  const cleaned = sanitizePresetSnapshot(snapshot)!;
+  assert.deepEqual(cleaned.grade, snapshot.grade);
+  const plan = planPresetApply(cleaned, GROUP_PARAMS, DEFAULTS, () => false, null);
+  assert.deepEqual(plan.values, { liftHue: 210, liftSat: 12.5, liftLevel: -8 });
+  assert.deepEqual(plan.appliedGroups, ["grade"]);
+  // 旧快照没有 grade 键：保持不新增、不覆盖（读取兼容）。
+  const legacy = sanitizePresetSnapshot({ version: 3, tone: { exposure: 0.2 } })!;
+  assert.equal(legacy.grade, undefined);
+  assert.equal(legacy.version, 3);
+});
+
 test("snapshotGroups 返回实际保存的大类（顺序即界面顺序）", () => {
   const snapshot: PresetSnapshot = { version: 1, lut: { id: null, enabled: false }, tone: {} };
   assert.deepEqual(snapshotGroups(snapshot), ["tone", "lut"]);
@@ -405,7 +429,7 @@ test("id 生成器本地唯一", () => {
 });
 
 test("PRESET_GROUPS 顺序即界面顺序", () => {
-  assert.deepEqual([...PRESET_GROUPS], ["tone", "color", "detail", "lens", "curve", "lut", "colorManagement"]);
+  assert.deepEqual([...PRESET_GROUPS], ["tone", "color", "grade", "detail", "lens", "curve", "lut", "colorManagement"]);
 });
 
 /* ── v3 白平衡：偏移量（specs/editor-presets.md §3，崔总 2026-10-10）──── */

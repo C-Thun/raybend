@@ -62,7 +62,7 @@ test("参数表：数字全部来自 develop-params.json（唯一真相）", () 
     assert.equal(spec.wired, json.wired, `${spec.id}: wired`);
     assert.equal(spec.baseline, json.baseline, `${spec.id}: baseline`);
   }
-  // 影调、色彩、清晰度与镜头微调均接入同一参数管线。
+  // 影调、色彩（含色调）、清晰度、镜头微调、四路调色（色盘）均接入同一参数管线。
   assert.deepEqual(
     PARAMS.filter((p) => p.wired).map((p) => p.id),
     [
@@ -72,6 +72,7 @@ test("参数表：数字全部来自 develop-params.json（唯一真相）", () 
       "blacks",
       "dynamicContrast",
       "temperature",
+      "tint",
       "saturation",
       "vibrance",
       "lumaNr",
@@ -83,6 +84,18 @@ test("参数表：数字全部来自 develop-params.json（唯一真相）", () 
       "vignetteRange",
       "chromatic",
       "chromaticBlue",
+      "liftHue",
+      "liftSat",
+      "liftLevel",
+      "gammaHue",
+      "gammaSat",
+      "gammaLevel",
+      "gainHue",
+      "gainSat",
+      "gainLevel",
+      "offsetHue",
+      "offsetSat",
+      "offsetLevel",
     ],
   );
   assert.equal(isParamWired("exposure"), true);
@@ -103,11 +116,13 @@ test("每根杆都住在参数组里（没有「寄居」的例外）", () => {
   // `AGENTS.md` §2.12：同一个东西两种表达本身就是 bug。
   // 动态反差曾一度寄居在总览页（`placement: "overview"`）—— 2026-09-24 收进影调组，
   // 与曝光/反差走同一套框架（落库 / 撤销 / 重置全一样）。
-  // 这条断言钉住：**每个参数都必须落在某一个组的页签里**，且只出现一次。
+  // 这条断言钉住：**每个拉杆参数都必须落在某一个组的页签里**，且只出现一次。
+  // 色盘（`grade`）是唯一例外：它有自己的面板（色轮），不进拉杆列表，也不占页签。
   const inGroups = PARAM_GROUPS.flatMap((group) => paramsInGroup(group).map((p) => p.id));
+  const tabParams = PARAMS.filter((p) => p.group !== "grade").map((p) => p.id);
   assert.deepEqual(
     [...inGroups].sort(),
-    PARAMS.map((p) => p.id).sort(),
+    [...tabParams].sort(),
     "页签必须正好覆盖参数表（不许有杆掉进缝里）",
   );
   assert.equal(new Set(inGroups).size, inGroups.length, "同一根杆不许出现在两个组里");

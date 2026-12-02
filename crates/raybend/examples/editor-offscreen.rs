@@ -415,6 +415,44 @@ fn check_area_layers() {
     });
     println!("  R/G/B 独立曲线 + 高光基线 · max={max}");
     assert!(max <= 2, "独立通道曲线 CPU/GPU 最大差 {max}");
+
+    // 四路调色（色盘）：每通道 1D，折进影调表 —— 默认层与额外层各一条（后者同时盯 needs_display）。
+    let grade_params = DevelopParams::from_values(
+        [
+            ("gainHue".into(), 30.0),
+            ("gainSat".into(), 42.0),
+            ("liftLevel".into(), 18.0),
+            ("offsetHue".into(), 210.0),
+            ("offsetSat".into(), 12.0),
+        ],
+        Some(5200.0),
+    )
+    .unwrap();
+    let stack = LayerStack::from_specs(&[AreaSpec::full()], Some(0), Some(5200.0)).unwrap();
+    let gpu = area_gpu(area_source(), &grade_params, &CurveSet::identity(), None, &stack);
+    let cpu = area_cpu(&area_source(), &grade_params, &CurveSet::identity(), None, &stack);
+    let max = gpu.iter().zip(cpu.iter()).fold(0_i32, |max, (a, b)| {
+        max.max((i32::from(*a) - i32::from(*b)).abs())
+    });
+    println!("  色盘 · 默认层 · max={max}");
+    assert!(max <= 2, "色盘默认层 CPU/GPU 最大差 {max}");
+
+    let mut grade_area = AreaSpec::full();
+    for (id, value) in [
+        ("gammaHue", 120.0),
+        ("gammaSat", 70.0),
+        ("gammaLevel", -20.0),
+    ] {
+        grade_area.params.insert(id.into(), value);
+    }
+    let stack = LayerStack::from_specs(&[grade_area, AreaSpec::full()], Some(1), Some(5200.0)).unwrap();
+    let gpu = area_gpu(area_source(), &params, &CurveSet::identity(), None, &stack);
+    let cpu = area_cpu(&area_source(), &params, &CurveSet::identity(), None, &stack);
+    let max = gpu.iter().zip(cpu.iter()).fold(0_i32, |max, (a, b)| {
+        max.max((i32::from(*a) - i32::from(*b)).abs())
+    });
+    println!("  色盘 · 额外层只有色盘（needs_display）· max={max}");
+    assert!(max <= 2, "色盘额外层 CPU/GPU 最大差 {max}");
 }
 
 fn main() -> Result<(), String> {

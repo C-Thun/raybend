@@ -150,7 +150,8 @@ impl WorkingTonePlan {
 
     fn display_reference(&self, mut rgb: [f32; 3]) -> [f32; 3] {
         let chroma = self.resolved.needs_chroma();
-        if self.curve_tables.is_none() && !chroma {
+        let grade = self.resolved.grade();
+        if self.curve_tables.is_none() && !chroma && !grade.is_active() {
             return rgb;
         }
         for (c, v) in rgb.iter_mut().enumerate() {
@@ -162,6 +163,8 @@ impl WorkingTonePlan {
                     curve_at(&self.curves, c, *v)
                 };
             }
+            // 四路调色：曲线之后、色度之前（与 `pipeline::encode_and_curve` 同位置）。
+            *v = grade.apply(c, *v);
         }
         if chroma {
             // The parameter interpretation is shared with the legacy pipeline.
@@ -194,6 +197,7 @@ impl WorkingTonePlan {
 
     pub fn gpu_description(&self) -> GpuToneDescription {
         let chroma = self.chroma();
+        let grade = self.resolved.grade();
         let linear_output = chroma.0.abs() < 0.000001 && chroma.1.abs() < 0.000001;
         let mut tables = Vec::with_capacity(GPU_TONE_SAMPLES * GPU_TONE_ROWS);
         for row in 0..2 {
@@ -205,7 +209,9 @@ impl WorkingTonePlan {
                 } else {
                     position * 8.0 - 4.0
                 };
-                let mut rgb = std::array::from_fn::<_, 3, _>(|c| curve_at(&self.curves, c, value));
+                let mut rgb = std::array::from_fn::<_, 3, _>(|c| {
+                    grade.apply(c, curve_at(&self.curves, c, value))
+                });
                 if linear_output {
                     rgb = rgb.map(|v| self.transfer.decode(v));
                 }
@@ -223,8 +229,8 @@ impl WorkingTonePlan {
             chroma,
             tables,
             linear_output,
-            low_offsets: std::array::from_fn(|c| curve_at(&self.curves, c, -4.0) + 4.0),
-            high_offsets: std::array::from_fn(|c| curve_at(&self.curves, c, 4.0) - 4.0),
+            low_offsets: std::array::from_fn(|c| grade.apply(c, curve_at(&self.curves, c, -4.0)) + 4.0),
+            high_offsets: std::array::from_fn(|c| grade.apply(c, curve_at(&self.curves, c, 4.0)) - 4.0),
             areas: None,
         }
     }
@@ -506,6 +512,37 @@ mod tests {
             assert_eq!(tone.tone_at(-0.4), -0.4);
             assert_eq!(tone.tone_at(4.0), 4.0);
         }
+    }
+
+    #[test]
+    fn grade_reaches_both_the_interactive_path_and_the_gpu_tables() {
+        let input = WorkingReferenceImage::from_working(
+            WorkingImage::new(1, 1, vec![[0.2, 0.2, 0.2]]).unwrap(),
+        )
+        .unwrap();
+        let plain = WorkingTonePlan::new(&DevelopParams::default(), &CurveSet::identity());
+        let base = render_working_reference(&input, &plain, &stages())
+            .unwrap()
+            .pixels()[0];
+
+        let params = DevelopParams::from_values(
+            [("gainHue".to_string(), 0.0), ("gainSat".to_string(), 60.0)],
+            None,
+        )
+        .unwrap();
+        let graded = WorkingTonePlan::new(&params, &CurveSet::identity());
+        let pushed = render_working_reference(&input, &graded, &stages())
+            .unwrap()
+            .pixels()[0];
+        assert!(pushed[0] > base[0] && pushed[1] < base[1], "红轮没进交互路径");
+
+        // GPU 表必须与交互路径同一个口径：第一行里的 R 必须被推高、G 压低。
+        let gpu = graded.gpu_description();
+        let sample = gpu.tables[crate::develop::working::GPU_TONE_SAMPLES / 2];
+        assert!(
+            sample[0] > sample[2],
+            "色盘没有折进 GPU 影调表：{sample:?}"
+        );
     }
 
     #[test]

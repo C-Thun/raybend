@@ -82,6 +82,17 @@
       "baseline": "as-shot"
     },
     {
+      "id": "tint",
+      "min": -100,
+      "max": 100,
+      "step": 1,
+      "default": 0,
+      "origin": "center",
+      "target": "layered",
+      "wired": true,
+      "baseline": "static"
+    },
+    {
       "id": "saturation",
       "min": -100,
       "max": 100,
@@ -199,6 +210,138 @@
       "default": 0,
       "origin": "center",
       "target": "global",
+      "wired": true,
+      "baseline": "static"
+    },
+    {
+      "id": "liftHue",
+      "min": 0,
+      "max": 360,
+      "step": 1,
+      "default": 0,
+      "origin": "center",
+      "target": "layered",
+      "wired": true,
+      "baseline": "static"
+    },
+    {
+      "id": "liftSat",
+      "min": 0,
+      "max": 100,
+      "step": 0.1,
+      "default": 0,
+      "origin": "start",
+      "target": "layered",
+      "wired": true,
+      "baseline": "static"
+    },
+    {
+      "id": "liftLevel",
+      "min": -100,
+      "max": 100,
+      "step": 1,
+      "default": 0,
+      "origin": "center",
+      "target": "layered",
+      "wired": true,
+      "baseline": "static"
+    },
+    {
+      "id": "gammaHue",
+      "min": 0,
+      "max": 360,
+      "step": 1,
+      "default": 0,
+      "origin": "center",
+      "target": "layered",
+      "wired": true,
+      "baseline": "static"
+    },
+    {
+      "id": "gammaSat",
+      "min": 0,
+      "max": 100,
+      "step": 0.1,
+      "default": 0,
+      "origin": "start",
+      "target": "layered",
+      "wired": true,
+      "baseline": "static"
+    },
+    {
+      "id": "gammaLevel",
+      "min": -100,
+      "max": 100,
+      "step": 1,
+      "default": 0,
+      "origin": "center",
+      "target": "layered",
+      "wired": true,
+      "baseline": "static"
+    },
+    {
+      "id": "gainHue",
+      "min": 0,
+      "max": 360,
+      "step": 1,
+      "default": 0,
+      "origin": "center",
+      "target": "layered",
+      "wired": true,
+      "baseline": "static"
+    },
+    {
+      "id": "gainSat",
+      "min": 0,
+      "max": 100,
+      "step": 0.1,
+      "default": 0,
+      "origin": "start",
+      "target": "layered",
+      "wired": true,
+      "baseline": "static"
+    },
+    {
+      "id": "gainLevel",
+      "min": -100,
+      "max": 100,
+      "step": 1,
+      "default": 0,
+      "origin": "center",
+      "target": "layered",
+      "wired": true,
+      "baseline": "static"
+    },
+    {
+      "id": "offsetHue",
+      "min": 0,
+      "max": 360,
+      "step": 1,
+      "default": 0,
+      "origin": "center",
+      "target": "layered",
+      "wired": true,
+      "baseline": "static"
+    },
+    {
+      "id": "offsetSat",
+      "min": 0,
+      "max": 100,
+      "step": 0.1,
+      "default": 0,
+      "origin": "start",
+      "target": "layered",
+      "wired": true,
+      "baseline": "static"
+    },
+    {
+      "id": "offsetLevel",
+      "min": -100,
+      "max": 100,
+      "step": 1,
+      "default": 0,
+      "origin": "center",
+      "target": "layered",
       "wired": true,
       "baseline": "static"
     },

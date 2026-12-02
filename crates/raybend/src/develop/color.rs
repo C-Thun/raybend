@@ -191,6 +191,16 @@ pub fn temperature_gain_ratio(target_kelvin: f32, baseline_kelvin: f32) -> [f32;
     ]
 }
 
+/// **色调**（绿 ↔ 洋红）的通道增益比：`tint ∈ [−1, 1]`，0 = 跟随 as-shot。
+///
+/// 正值 = 洋红（R/B 略升、G 降），负值 = 绿；三条通道对称，整体亮度大致不变。
+/// 与色温的增益比**相乘**（两者同属白平衡），不另开字段（`specs/editor-color-grade.md`）。
+#[must_use]
+pub fn tint_gain_ratio(tint: f32) -> [f32; 3] {
+    let t = tint.clamp(-1.0, 1.0);
+    [1.0 + 0.10 * t, 1.0 - 0.20 * t, 1.0 + 0.10 * t]
+}
+
 /// 从**相机中性方向**（未白平衡的相机 RGB）估 as-shot 色温。
 ///
 /// 相机中性 = `(1/wb_r, 1/wb_g, 1/wb_b)`（`wb_coeffs` 正是「把这张照片的照明变成中性」
@@ -390,6 +400,20 @@ mod tests {
         // 绿通道归一
         assert!(close(warmer[1], 1.0, 1e-6));
         assert!(close(cooler[1], 1.0, 1e-6));
+    }
+
+    #[test]
+    fn tint_gain_is_symmetric_and_clamped() {
+        assert_eq!(tint_gain_ratio(0.0), [1.0, 1.0, 1.0]);
+        let magenta = tint_gain_ratio(1.0);
+        let green = tint_gain_ratio(-1.0);
+        assert!(close(magenta[0], 1.1, 1e-6) && close(magenta[2], 1.1, 1e-6));
+        assert!(close(magenta[1], 0.8, 1e-6));
+        assert!(close(green[0], 0.9, 1e-6) && close(green[2], 0.9, 1e-6));
+        assert!(close(green[1], 1.2, 1e-6));
+        // 参数表保证 −1..=1；函数自身也要夹住直接调用方的越界值。
+        assert_eq!(tint_gain_ratio(2.0), magenta);
+        assert_eq!(tint_gain_ratio(-2.0), green);
     }
 
     #[test]

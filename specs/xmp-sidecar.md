@@ -199,6 +199,9 @@ sidecar_path(asset) = <照片目录>/<主体名>.xmp
   `temperature`（我们的绝对 K 与 Adobe 白平衡模型不同尺度，硬写会误导）、`dynamicContrast`（无对应）、
   镜头手动项与 `lensProfile`（LR 有自己的 profile 体系与身份）、`lutId`（无标准对应）、
   `baseCurve`（角色不同于 LR 的色调曲线）、`nrMethod`、几何/裁切/旋转（另有表示，先不做）。
+  **2026-12-02 增补（四路调色）**：`tint` 与 `lift*` / `gamma*` / `gain*` / `offset*` 共 13 条全部不映射 ——
+  `crs:ColorGrade*` 的 Hue/Sat 是“亮度分段加权”语义，我们的色盘是每通道 lift/gamma/gain，
+  没有样本逐项对照前不写近似值；它们只进 `rb:profileJson`（`specs/editor-color-grade.md` §D10）。
   **2026-10-10 复核（编辑会话管道 W4）**：白平衡改成「预设里存 Δmired 偏移量」后，
   sidecar 侧无任何变化 —— `temperature` 仍不写、`as_shot_k` 也不写；预设是设备级内部资产
   （`app.db`），不进 XMP。本条声明在本期后依然成立。

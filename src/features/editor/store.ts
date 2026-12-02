@@ -167,6 +167,7 @@ export const CURVE_CHANNELS: readonly CurveChannel[] = ["rgb", "r", "g", "b"];
 const PRESET_GROUP_PARAMS: GroupParams = {
   tone: paramsInGroup("tone").map((spec) => spec.id),
   color: paramsInGroup("color").map((spec) => spec.id),
+  grade: paramsInGroup("grade").map((spec) => spec.id),
   detail: paramsInGroup("detail").map((spec) => spec.id),
   lens: paramsInGroup("lens").map((spec) => spec.id),
 };

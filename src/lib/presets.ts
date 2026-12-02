@@ -16,8 +16,8 @@ import { WB_KELVIN_MAX, WB_KELVIN_MIN, kelvinToWbMired, wbMiredToKelvin } from "
 /** `默认` 目录的固定 id（名称走语言包，DB 里的 `name` 只是占位）。 */
 export const DEFAULT_DIRECTORY_ID = "default";
 
-/** 六个大类（顺序即界面 chips 顺序；未来加「色彩管理」时在此追加）。 */
-export const PRESET_GROUPS = ["tone", "color", "detail", "lens", "curve", "lut", "colorManagement"] as const;
+/** 八个大类（顺序即界面 chips 顺序）。`grade` = 四路调色（色盘）。 */
+export const PRESET_GROUPS = ["tone", "color", "grade", "detail", "lens", "curve", "lut", "colorManagement"] as const;
 /**
  * 新建预设默认勾选的大类：不带**镜头**与**色彩管理**。
  *
@@ -30,8 +30,8 @@ export const DEFAULT_PRESET_GROUPS = PRESET_GROUPS.filter(
 );
 export type PresetGroup = (typeof PRESET_GROUPS)[number];
 
-/** 带数值参数的四个大类（与 `ParamGroup` 同名同义；curve / lut 单独处理）。 */
-export type NumericGroupId = "tone" | "color" | "detail" | "lens";
+/** 带数值参数的大类（与 `ParamGroup` 同名同义；curve / lut 单独处理）。 */
+export type NumericGroupId = "tone" | "color" | "grade" | "detail" | "lens";
 
 /** 大类 → 参数 id 列表（由 `features/editor/params.ts` 派生后注入）。 */
 export type GroupParams = Record<NumericGroupId, readonly string[]>;
@@ -48,6 +48,8 @@ export interface PresetSnapshot {
   version: number;
   tone?: Record<string, number>;
   color?: Record<string, number>;
+  /** 四路调色（色盘）：12 个标量，扁平数字（与其他大类同形）。 */
+  grade?: Record<string, number>;
   /** 清晰度大类：数值参数 + 降噪方式，同层扁平（specs §3 的 JSON 形状）。 */
   detail?: PresetDetailGroup;
   /** 镜头大类：数值参数 + 配置文件与启用开关，同层扁平。 */
@@ -225,7 +227,7 @@ export function sanitizePresetSnapshot(raw: unknown): PresetSnapshot | null {
   if (version === 2 && !Object.prototype.hasOwnProperty.call(record,"colorManagement")) return null;
   const snapshot: PresetSnapshot = { version: 3 };
   let present = false;
-  for (const group of ["tone", "color", "detail", "lens"] as const) {
+  for (const group of ["tone", "color", "grade", "detail", "lens"] as const) {
     if (typeof record[group] !== "object" || record[group] === null) continue;
     const values = sanitizeValues(record[group]);
     const extra = record[group] as Record<string, unknown>;
@@ -398,6 +400,7 @@ export function buildPresetSnapshot(
         break;
       }
       case "tone":
+      case "grade":
       case "detail":
       case "lens": {
         const values: Record<string, number> = {};
@@ -523,6 +526,7 @@ export function planPresetApply(
         break;
       }
       case "tone":
+      case "grade":
       case "detail":
       case "lens": {
         const raw = snapshot[group];

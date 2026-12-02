@@ -28,7 +28,7 @@ import type { LensQueryState } from "./lens-query.ts";
  */
 
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
-import { IconChevronDown, IconColorSwatch, IconExternalLink, IconLoader2, IconPencil } from "@tabler/icons-solidjs";
+import { IconChevronDown, IconExternalLink, IconLoader2, IconPencil } from "@tabler/icons-solidjs";
 
 import { Button, IconButton } from "../../components/ui/Button.tsx";
 import { SegmentedControl } from "../../components/ui/SegmentedControl.tsx";
@@ -60,9 +60,9 @@ import {
   type ParamGroup,
 } from "./params.ts";
 import { PendingNote } from "./parts.tsx";
+import { WheelsPanel } from "./wheels-panel.tsx";
 import { selectAllOnMount } from "../../lib/dom-focus.ts";
 import { SliderRow } from "./SliderRow.tsx";
-import { StateWatermark } from "../../components/ui/StateWatermark.tsx";
 import type { EditorStore } from "./store.ts";
 import { CurveEditor } from "./CurveEditor.tsx";
 
@@ -398,30 +398,13 @@ export function EditorPanels(props: EditorPanelsProps): JSX.Element {
           />
         </Show>
         <Show when={curveTab() === "swatch"}>
-          <SwatchPanel />
+          <WheelsPanel store={props.store} enabled={props.enabled} onConfirm={props.onConfirm} />
         </Show>
         <Show when={curveTab() === "color"}>
           <ColorManagementTab store={props.store} enabled={props.enabled && props.store.onDefaultLayer()} hasPhoto={props.current !== null} profileEntries={props.profileEntries} onRefreshProfiles={props.onRefreshProfiles} onApplyColor={props.onApplyColor} onOpenProfiles={props.onOpenColorProfiles} colorBatchCount={props.colorBatchCount} onReviewColorBatch={props.onReviewColorBatch} onError={props.onError} />
         </Show>
       </section>
       </div>
-    </div>
-  );
-}
-
-/**
- * 色盘（英文页签 **“Wheels”**，完整词 color wheels 留在正文）—— **空面板占位**（崔总 2026-11-05）。
- *
- * 位置：右栏第 3 组，夹在 `曲线` 与 `色彩管理` 之间。将来这里放类似 DaVinci 的
- * 四色轮调色（阴影 / 中间调 / 高光 / 偏移）。
- *
- * 现在**刻意什么都不做**：没有控件、没有默认值、不进 profile / 哈希 / 撤销 / XMP。
- * 放一个空态水印只为说明「这一格是留给它的」，不是功能入口 —— 所以不画假旋钮。
- */
-function SwatchPanel(): JSX.Element {
-  return (
-    <div class="flex min-h-32 flex-1 items-center justify-center rounded-ui bg-surface-bar" data-editor-swatch>
-      <StateWatermark icon={<IconColorSwatch size={64} stroke-width={1} />} text={t("editor.swatch.empty")} />
     </div>
   );
 }

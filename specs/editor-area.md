@@ -95,7 +95,7 @@ pub enum AreaKind {
 | target | 参数 | 能出现在哪 |
 | --- | --- | --- |
 | `Global` | `distortion` `vignette` `vignetteRange` `chromatic` `chromaticBlue`（镜头）、`lumaNr` `colorNr` `sharpenAmount` `sharpenRadius`（清晰度）、`dynamicContrast`（局部色调） | **只有 `默认`** |
-| `Layered` | `exposure` `contrast` `highlights` `blacks` `temperature` `saturation` `vibrance` + 曲线 | 三种层都可以 |
+| `Layered` | `exposure` `contrast` `highlights` `blacks` `temperature` `tint` `saturation` `vibrance` + **四路调色（`liftHue/Sat/Level` `gammaHue/Sat/Level` `gainHue/Sat/Level` `offsetHue/Sat/Level`）** + 曲线 | 三种层都可以 |
 | （不在参数表里） | LUT、色彩管理、基础曲线 / 机型档案、几何 | 绑定在 `默认` 上，走各自的结构字段 |
 
 `validate()`：非 `默认` 层出现 `Global` 项 ⇒ 报错（比界面禁用更硬）。右栏按层类型过滤要显示的组。
@@ -269,21 +269,23 @@ LUT 面板**恒可用**（崔总 2026-11-01）：选中控制点 / 全图层时�
   1. 白平衡增益 × 曝光增益（合并成一次乘：乘法律可交换）
   2. 反差（绕中灰 0.18 的幂）
   3. 高光 / 黑区（分段，两端固定 0 / 1）
-     ── 若本层既无曲线也无色度 ⇒ 到此结束，**全程留在线性域，零往返**
+     ── 若本层既无曲线、无色度、也没有色盘 ⇒ 到此结束，**全程留在线性域，零往返**
   4. 转显示域（signed 可逆编码，**不夹取**）
      4a. 〔仅 `默认` 层〕基础曲线 / 机型档案
      4b. RGB 曲线 → 单通道曲线
-     4c. 正向高光中性化（仅当 highlights > 0）
-     4d. 饱和度 / 自然饱和度（绕亮度）
+     4c. **四路调色（色盘）**：每通道 lift / gamma / gain / offset（`develop::grade`）
+     4d. 正向高光中性化（仅当 highlights > 0）
+     4e. 饱和度 / 自然饱和度（绕亮度）
   5. 精确逆回线性
 输出：线性 f32
 ```
 
 **顺序的理由**：
-
 * **白平衡在最前**：它是通道增益，晚做会把已有色偏一起放大；与曝光同为乘性、可合并。
 * **反差不夹在影调两端中间**：反差定中段斜率，高光 / 黑区定端点行为；反了会互相打架。
 * **曲线在色度之前**：曲线改的是亮度结构，色度要基于最终结构算（与今天 `map_pixel_exact_with` 一致）。
+* **色盘在曲线之后、色度之前（2026-12-02）**：它必须是**每通道 1D** 才能折进影调表（
+  `specs/editor-color-grade.md` §D1）；而在饱和度之前才能跟饱和度 / LUT 叠对。
 * **基础曲线只在 `默认` 层**：它是相机校准，**不能在每层重复应用**（重复 N 次就废了）；
   因为只在 `默认` 层，单层照片与今天**逐位一致**。
 * 显示域段只在"本层真的有曲线/色度"时才进出（见 §4.6 的"按需跨域"）。

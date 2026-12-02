@@ -58,6 +58,7 @@ import type { EditorStore } from "./store.ts";
 const GROUP_LABEL_KEY: Record<PresetGroup, MessageKey> = {
   tone: "editor.preset.group.tone",
   color: "editor.preset.group.color",
+  grade: "editor.preset.group.grade",
   detail: "editor.preset.group.detail",
   lens: "editor.preset.group.lens",
   curve: "editor.preset.group.curve",

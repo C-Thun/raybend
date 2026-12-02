@@ -22,9 +22,16 @@ import { POINT_RANGE_DEFAULT } from "../../lib/mask-debug.ts";
 // 没有它就报 ERR_IMPORT_ATTRIBUTE_MISSING —— Vite 那边两种写法都认。
 import contract from "../../../crates/raybend/assets/develop-params.json" with { type: "json" };
 
-/** 右栏第 2 组的四个页签（也是参数的分组名）。 */
-export type ParamGroup = "tone" | "color" | "detail" | "lens";
+/**
+ * 右栏第 2 组的四个页签（也是参数的分组名）。
+ *
+ * `grade`（色盘）是**第五个分组，但不是页签**：它的参数只在色盘面板里用自己的一套控件，
+ * 不进拉杆列表（`paramsInGroup` 按页签取，所以 `PARAM_GROUPS` 里没有它）。
+ * 它仍然需要一个 `group`，是为了预设分组（`lib/presets.ts`）。
+ */
+export type ParamGroup = "tone" | "color" | "detail" | "lens" | "grade";
 
+/** 页签列表（顺序即界面顺序）；`grade` 故意不在里面。 */
 export const PARAM_GROUPS: readonly ParamGroup[] = ["tone", "color", "detail", "lens"];
 
 /** 分组 → 页签文案 key。 */
@@ -33,6 +40,7 @@ export const GROUP_LABEL_KEY: Record<ParamGroup, MessageKey> = {
   color: "editor.group.color",
   detail: "editor.group.detail",
   lens: "editor.group.lens",
+  grade: "editor.group.swatch",
 };
 
 /** 填充从哪长（与 Rust 侧 `Origin` 同一套值）。 */
@@ -132,6 +140,20 @@ const DECORATIONS: Record<string, Decoration> = {
   },
   saturation: { group: "color", labelKey: "editor.param.saturation", decimals: 0 },
   vibrance: { group: "color", labelKey: "editor.param.vibrance", decimals: 0 },
+  tint: { group: "color", labelKey: "editor.param.tint", decimals: 0 },
+  // 四路调色（色盘）：这 12 条不当拉杆用（面板是色轮），装饰只给预设分组与读屏名字。
+  liftHue: { group: "grade", labelKey: "editor.wheels.lift", decimals: 0, unit: "°" },
+  liftSat: { group: "grade", labelKey: "editor.wheels.lift", decimals: 1 },
+  liftLevel: { group: "grade", labelKey: "editor.wheels.lift", decimals: 0 },
+  gammaHue: { group: "grade", labelKey: "editor.wheels.gamma", decimals: 0, unit: "°" },
+  gammaSat: { group: "grade", labelKey: "editor.wheels.gamma", decimals: 1 },
+  gammaLevel: { group: "grade", labelKey: "editor.wheels.gamma", decimals: 0 },
+  gainHue: { group: "grade", labelKey: "editor.wheels.gain", decimals: 0, unit: "°" },
+  gainSat: { group: "grade", labelKey: "editor.wheels.gain", decimals: 1 },
+  gainLevel: { group: "grade", labelKey: "editor.wheels.gain", decimals: 0 },
+  offsetHue: { group: "grade", labelKey: "editor.wheels.offset", decimals: 0, unit: "°" },
+  offsetSat: { group: "grade", labelKey: "editor.wheels.offset", decimals: 1 },
+  offsetLevel: { group: "grade", labelKey: "editor.wheels.offset", decimals: 0 },
   lumaNr: { group: "detail", labelKey: "editor.param.lumaNr", decimals: 0 },
   colorNr: { group: "detail", labelKey: "editor.param.colorNr", decimals: 0 },
   sharpenAmount: { group: "detail", labelKey: "editor.param.sharpenAmount", decimals: 0 },

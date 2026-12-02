@@ -38,6 +38,22 @@ const SCALARS: &[(&str, &str)] = &[
 /// `rb:` 域不受这张表影响：`rb:profileJson` 存完整 profile，新参数自动跟着走。
 pub const NOT_MAPPED: &[(&str, &str)] = &[
     ("temperature", "白平衡是基线 + 偏移量，crs 的色温/色调尺度不同"),
+    ("tint", "与色温同为 as-shot 基线口径；crs:Tint 是相对量，未做样本对照前不写"),
+    // 四路调色（色盘）：crs 里没有层概念，且 ColorGrade 的 Hue/Sat 是“亮度分段加权”语义，
+    // 与我们的 lift/gamma/gain（每通道 1D）不同 —— 没有 Lightroom 样本逐项对照前不写近似值。
+    // 层里的值永远只进 `rb:profileJson`（`specs/editor-color-grade.md` §D10）。
+    ("liftHue", "色盘项：语义与 crs:ColorGrade* 不同，只进 rb:profileJson"),
+    ("liftSat", "色盘项：语义与 crs:ColorGrade* 不同，只进 rb:profileJson"),
+    ("liftLevel", "色盘项：语义与 crs:ColorGrade* 不同，只进 rb:profileJson"),
+    ("gammaHue", "色盘项：语义与 crs:ColorGrade* 不同，只进 rb:profileJson"),
+    ("gammaSat", "色盘项：语义与 crs:ColorGrade* 不同，只进 rb:profileJson"),
+    ("gammaLevel", "色盘项：语义与 crs:ColorGrade* 不同，只进 rb:profileJson"),
+    ("gainHue", "色盘项：语义与 crs:ColorGrade* 不同，只进 rb:profileJson"),
+    ("gainSat", "色盘项：语义与 crs:ColorGrade* 不同，只进 rb:profileJson"),
+    ("gainLevel", "色盘项：语义与 crs:ColorGrade* 不同，只进 rb:profileJson"),
+    ("offsetHue", "色盘项：语义与 crs:ColorGrade* 不同，只进 rb:profileJson"),
+    ("offsetSat", "色盘项：语义与 crs:ColorGrade* 不同，只进 rb:profileJson"),
+    ("offsetLevel", "色盘项：语义与 crs:ColorGrade* 不同，只进 rb:profileJson"),
     ("dynamicContrast", "Lightroom 无对应项"),
     ("sharpenRadius", "Lightroom 无独立对应项"),
     ("distortion", "镜头项按配置文件校正，不做手动映射"),

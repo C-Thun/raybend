@@ -29,6 +29,7 @@ import {
   IconArrowsMinimize,
   IconBug,
   IconCircleCheck,
+  IconColorSwatch,
   IconDownload,
   IconMinus,
   IconMoon,
@@ -88,6 +89,12 @@ const MaskDebugDialog = import.meta.env.DEV
   ? lazy(() => import("../dev/MaskDebugDialog.tsx"))
   : () => null;
 
+/* 色盘手感的调试面板（同一套摇摆条件；`specs/editor-color-grade.md` §Risks 1）。 */
+const WheelDebugDialog = import.meta.env.DEV
+  || import.meta.env.VITE_DEBUG_PANEL === "1"
+  ? lazy(() => import("../dev/WheelDebugDialog.tsx"))
+  : () => null;
+
 export function TitleBar(props: TitleBarProps) {
   /** 更新指示器的提示文案：下载中报百分比（拿不到总长就不报），就绪时报版本号 */
   function indicatorLabel(current: {
@@ -106,6 +113,8 @@ export function TitleBar(props: TitleBarProps) {
   const [openMenu, setOpenMenu] = createSignal<MenuName | null>(null);
   /** 开发期调试面板（只有 DEV 构建里渲染入口；生产包里整条分支被摇掉） */
   const [debugOpen, setDebugOpen] = createSignal(false);
+  /** 色盘手感的调试面板（同上；只在调试构建里出现） */
+  const [wheelDebugOpen, setWheelDebugOpen] = createSignal(false);
 
   createEffect(() => props.store.pinMenus(openMenu() !== null));
   onCleanup(() => props.store.pinMenus(false));
@@ -297,9 +306,18 @@ export function TitleBar(props: TitleBarProps) {
             >
               <IconBug size={14} aria-hidden="true" />
             </IconButton>
+            <IconButton
+              label={t("debug.wheels.button")}
+              tip={t("debug.wheels.button")}
+              selected={wheelDebugOpen()}
+              onClick={() => setWheelDebugOpen(true)}
+            >
+              <IconColorSwatch size={14} aria-hidden="true" />
+            </IconButton>
           </div>
           <Suspense>
             <MaskDebugDialog open={debugOpen()} onOpenChange={setDebugOpen} />
+            <WheelDebugDialog open={wheelDebugOpen()} onOpenChange={setWheelDebugOpen} />
           </Suspense>
         </Show>
 
