@@ -95,6 +95,8 @@ MCP 工具名 = `paintress_<命令>`，参数与 CLI 同名；CLI 适合在 bash
 | 坐标 / 尺寸 | `x` `y` `width` `height`；`width: "fill_container"` 撑满父级（`height` 同理可用 `fit_content`） |
 | 自动布局 | `layout: "vertical"｜"horizontal"｜"none"` + `gap` + `padding`（数字或 `[上,右,下,左]`）+ `alignItems` + `justifyContent`。**`frame` 不写 `layout` 默认是 `horizontal`**，要靠 `x`/`y` 定位就把父级设 `"none"` |
 | 背景 / 描边 | `fill`（色值或 `"$变量名"`）、`cornerRadius`、`stroke` + `strokeWidth` + `strokeAlignment`、`opacity`、`clip`、`rotation` |
+| **渐变** | `fill: { type: "gradient", gradientType: "linear"｜"radial"｜"angular", rotation, colors: [{ color, position }] }`（单个对象或数组）；`angular` 就是 conic |
+| **圆环 / 弧 / 饼** | `ellipse` + `innerRadius`（0 = 实心，0.8 = 八成洞）+ `startAngle` / `sweepAngle`（0° 在 3 点、逆时针为正，±360 = 整圈） |
 | 文字 | **`content`**（不是 `text`，写错就渲染成空）+ `fontFamily` / `fontSize` / `fontWeight` / `textAlign` / `lineHeight` / `textGrowth` / `fill` |
 | 图标 | `icon: "<lucide 名>"` + `library: "lucide"`（`feather` 也可渲染） |
 | 图片 | `image` 节点**渲染不出真照片**（占位），画稿一律用色块占位（与 Pencil 时代结论一致） |
@@ -103,6 +105,28 @@ MCP 工具名 = `paintress_<命令>`，参数与 CLI 同名；CLI 适合在 bash
 
 - 变量名 = CSS 变量名（去掉 `--`）= `tokens.css` 里的令牌名，见 `.agents/memory/DESIGN.md` §9。
 - `ref` 是复用节点（组件实例）；现有稿里用得少，批量改造前先 `get` 看清结构再动。
+
+### 4.1 色环 / 圆弧只有一种画法（0.11.0 起）
+
+**一颗 `ellipse` 就够，不要拿一圈小珠子拼。** 0.11.0 之前不知道这条路，
+`design/editor.ptr` 的色轮曾用 24 颗小圆点摆成一圈近似色环（2026-12-02 改成真环）。
+
+```json
+{ "type": "ellipse", "width": 96, "height": 96, "innerRadius": 0.78,
+  "fill": { "type": "gradient", "gradientType": "angular", "rotation": 90,
+            "colors": [ { "color": "#dd2c2c", "position": 0 }, … ] } }
+```
+
+- **`angular` = conic**：`rotation: 0` 从 **3 点**开始顺时针；想「红在 12 点」就写 `rotation: 90`
+  （内部 `penAngleToCss(deg) = (90 − deg)` 换算成 CSS 的 `from …deg`）。
+- **环带宽度**：`innerRadius` 是半径的比例（0.78 = 内半径是外半径的 78%，环带占 22%），
+  与 CSS 的 `mask-image: radial-gradient(closest-side, transparent 78%, #000 78%)` 同一个口径。
+- 实现渲染器走的是「div 背景放渐变 + CSS mask 挖洞」：**整圆环 + 角向渐变现在是对的**，
+  以前会退化成实心盘，是因为 `path` 只吃纯色。
+- **仍会退化的写法**（`render` / `screenshot` 的 warnings 会逐条报）：`path` 上放渐变
+  （只取纯色，否则背景上留黑块）、圆角 `polygon` 上放渐变（丢圆角）、
+  圆环 / 多边形的描边（只支持居中、单色、等宽）。
+- **`validate` 不查这些**（它只看结构），所以画完必须 `screenshot` 看一眼。
 
 ## 5. 新建 / 拆分设计稿（现在 Agent 自己就能做）
 

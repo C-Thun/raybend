@@ -473,7 +473,7 @@
       "id": "bi8Au",
       "name": "Frame",
       "x": 0,
-      "y": 0,
+      "y": 4954,
       "width": 800,
       "height": 600,
       "layout": "none",
@@ -489,7 +489,7 @@
         "density": "compact"
       },
       "x": 0,
-      "y": 4810,
+      "y": 0,
       "width": 1600,
       "height": 1120,
       "layout": "vertical",
@@ -6508,7 +6508,7 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 2560,
+      "x": 3396,
       "y": 0,
       "width": 1600,
       "height": 1000,
@@ -12236,7 +12236,7 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 4240,
+      "x": 5144,
       "y": 0,
       "width": 1600,
       "height": 1000,
@@ -17832,8 +17832,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 5920,
-      "y": 0,
+      "x": 1748,
+      "y": 1048,
       "width": 1600,
       "height": 1000,
       "layout": "vertical",
@@ -22965,8 +22965,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 0,
-      "y": 6010,
+      "x": 5144,
+      "y": 1516,
       "width": 2327,
       "height": 930,
       "gap": 16,
@@ -24064,6 +24064,158 @@
                       ]
                     }
                   ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "tintRow",
+              "name": "SliderRow / 色调",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 4,
+              "alignItems": "center",
+              "children": [
+                {
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "content": "色调",
+                      "fill": "$fg-2",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal",
+                      "id": "tiL",
+                      "name": "SliderLabel / 色调",
+                      "type": "text"
+                    },
+                    {
+                      "height": 1,
+                      "id": "tiS",
+                      "name": "SpacerFlex",
+                      "type": "frame",
+                      "width": "fill_container"
+                    },
+                    {
+                      "content": "+6",
+                      "fill": "$fg-1",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal",
+                      "id": "tiV",
+                      "name": "SliderValue / +6",
+                      "textAlign": "right",
+                      "textGrowth": "fixed-width",
+                      "type": "text",
+                      "width": 46
+                    }
+                  ],
+                  "height": 18,
+                  "id": "tiHead",
+                  "name": "SliderHead / 色调",
+                  "type": "frame",
+                  "width": "fill_container"
+                },
+                {
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "content": "-100",
+                          "fill": "$fg-3",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal",
+                          "id": "tiMin",
+                          "name": "MinLabel / -100",
+                          "type": "text"
+                        }
+                      ],
+                      "height": 16,
+                      "id": "tiMinSlot",
+                      "justifyContent": "end",
+                      "name": "MinSlot",
+                      "type": "frame",
+                      "width": 40
+                    },
+                    {
+                      "children": [
+                        {
+                          "cornerRadius": 999,
+                          "fill": "$slider-track",
+                          "height": 2,
+                          "id": "tiBase",
+                          "layoutPosition": "absolute",
+                          "name": "TrackBase",
+                          "type": "frame",
+                          "width": 151,
+                          "x": 0,
+                          "y": 7
+                        },
+                        {
+                          "cornerRadius": 999,
+                          "fill": "$brand",
+                          "height": 2,
+                          "id": "tiFill",
+                          "layoutPosition": "absolute",
+                          "name": "TrackFill",
+                          "type": "frame",
+                          "width": 4.5,
+                          "x": 75.5,
+                          "y": 7
+                        },
+                        {
+                          "cornerRadius": 999,
+                          "fill": "$brand",
+                          "height": 10,
+                          "id": "tiHandle",
+                          "layoutPosition": "absolute",
+                          "name": "Handle",
+                          "stroke": "$surface-main",
+                          "strokeAlignment": "outer",
+                          "strokeWidth": 2,
+                          "type": "frame",
+                          "width": 10,
+                          "x": 75,
+                          "y": 3
+                        }
+                      ],
+                      "height": 16,
+                      "id": "tiTrack",
+                      "layout": "none",
+                      "name": "Track",
+                      "type": "frame",
+                      "width": 151
+                    },
+                    {
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "content": "+100",
+                          "fill": "$fg-3",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal",
+                          "id": "tiMax",
+                          "name": "MaxLabel / +100",
+                          "type": "text"
+                        }
+                      ],
+                      "height": 16,
+                      "id": "tiMaxSlot",
+                      "name": "MaxSlot",
+                      "type": "frame",
+                      "width": 40
+                    }
+                  ],
+                  "gap": 4,
+                  "height": 16,
+                  "id": "tiTrackRow",
+                  "name": "SliderTrackRow / 色调",
+                  "type": "frame",
+                  "width": "fill_container"
                 }
               ]
             },
@@ -27553,8 +27705,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 1960,
-      "y": 1060,
+      "x": 3396,
+      "y": 3659,
       "width": 1700,
       "height": 260,
       "layout": "vertical",
@@ -28191,8 +28343,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 3700,
-      "y": 1060,
+      "x": 1748,
+      "y": 3915,
       "width": 1420,
       "height": 420,
       "layout": "vertical",
@@ -28648,8 +28800,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 1960,
-      "y": 1380,
+      "x": 0,
+      "y": 1168,
       "width": 1600,
       "height": 460,
       "gap": 24,
@@ -29564,8 +29716,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 3700,
-      "y": 1540,
+      "x": 5144,
+      "y": 3922,
       "width": 1888,
       "height": 330,
       "layout": "vertical",
@@ -29867,8 +30019,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 3700,
-      "y": 1910,
+      "x": 0,
+      "y": 3956,
       "width": 360,
       "height": 234,
       "layout": "vertical",
@@ -30010,8 +30162,8 @@
       "type": "frame",
       "id": "b1B1bx",
       "name": "镜头配置 / 请求与选择状态",
-      "x": 1432,
-      "y": 0,
+      "x": 3396,
+      "y": 3967,
       "width": 760,
       "height": 156,
       "gap": "$gap",
@@ -30201,8 +30353,8 @@
       "type": "frame",
       "id": "Nagcm",
       "name": "Components / Editor / 基础曲线展开态",
-      "x": 1905,
-      "y": 0,
+      "x": 3396,
+      "y": 4171,
       "width": 255,
       "height": 170,
       "layout": "vertical",
@@ -30362,8 +30514,8 @@
       "type": "frame",
       "id": "Cb62O",
       "name": "Components / Editor / 定稿命名弹窗",
-      "x": 1960,
-      "y": 1920,
+      "x": 0,
+      "y": 3360,
       "width": 460,
       "height": 240,
       "layout": "vertical",
@@ -30500,7 +30652,7 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 8200,
+      "x": 1748,
       "y": 0,
       "width": 1600,
       "height": 1000,
@@ -36362,7 +36514,7 @@
       "id": "V6HVo",
       "name": "Components / Editor / 对比来源菜单",
       "x": 0,
-      "y": 2240,
+      "y": 4238,
       "width": 320,
       "height": 230,
       "layout": "vertical",
@@ -36539,8 +36691,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 9880,
-      "y": 0,
+      "x": 3396,
+      "y": 1048,
       "width": 1600,
       "height": 1000,
       "layout": "vertical",
@@ -42470,8 +42622,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 8200,
-      "y": 1060,
+      "x": 0,
+      "y": 4516,
       "width": 1700,
       "height": 390,
       "layout": "vertical",
@@ -43470,8 +43622,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 9880,
-      "y": 1060,
+      "x": 1748,
+      "y": 4781,
       "width": 520,
       "height": 560,
       "layout": "vertical",
@@ -44043,8 +44195,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 10480,
-      "y": 1060,
+      "x": 3396,
+      "y": 4787,
       "width": 1240,
       "height": 560,
       "layout": "vertical",
@@ -44543,8 +44695,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 8200,
-      "y": 1510,
+      "x": 5144,
+      "y": 1048,
       "width": 1700,
       "height": 420,
       "layout": "vertical",
@@ -45049,8 +45201,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 0,
-      "y": 2570,
+      "x": 1748,
+      "y": 3617,
       "width": 960,
       "height": 250,
       "gap": 24,
@@ -45262,7 +45414,7 @@
         "density": "compact"
       },
       "x": 0,
-      "y": 2880,
+      "y": 3648,
       "width": 960,
       "height": 260,
       "gap": 24,
@@ -45483,8 +45635,8 @@
       "type": "frame",
       "id": "nxMA2",
       "name": "Components / Editor / 预设浮层",
-      "x": 0,
-      "y": 3240,
+      "x": 3396,
+      "y": 3171,
       "width": 1360,
       "height": 440,
       "gap": 24,
@@ -46408,8 +46560,8 @@
       "type": "frame",
       "id": "WCT5O",
       "name": "States / Editor / 左栏底部（总览 · 信息）",
-      "x": 0,
-      "y": 3800,
+      "x": 5144,
+      "y": 4300,
       "width": 960,
       "height": 1000,
       "layout": "vertical",
@@ -47958,8 +48110,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 0,
-      "y": 4380,
+      "x": 1748,
+      "y": 4383,
       "width": 560,
       "height": 350,
       "layout": "vertical",
@@ -48108,8 +48260,8 @@
         "mode": "light",
         "density": "loose"
       },
-      "x": 640,
-      "y": 4380,
+      "x": 3396,
+      "y": 4389,
       "width": 560,
       "height": 350,
       "layout": "vertical",
@@ -48254,8 +48406,8 @@
       "type": "frame",
       "id": "lTMMb",
       "name": "States / Editor / 导入 LUT 进度",
-      "x": 1960,
-      "y": 2240,
+      "x": 1748,
+      "y": 3037,
       "layout": "vertical",
       "gap": 16,
       "padding": 24,
@@ -48671,8 +48823,8 @@
         "mode": "dark",
         "density": "compact"
       },
-      "x": 1960,
-      "y": 2837,
+      "x": 5144,
+      "y": 2966,
       "width": 1060,
       "layout": "vertical",
       "gap": 16,
@@ -50996,8 +51148,8 @@
       "type": "frame",
       "id": "E6tDP",
       "name": "Components / Editor / 编辑区（area）",
-      "x": 11800,
-      "y": 0,
+      "x": 0,
+      "y": 1676,
       "width": 1100,
       "layout": "vertical",
       "gap": 16,
@@ -53612,8 +53764,8 @@
       "type": "frame",
       "id": "SPyhh",
       "name": "Components / Editor / 层名条",
-      "x": 11800,
-      "y": 778,
+      "x": 0,
+      "y": 2435,
       "width": 800,
       "layout": "vertical",
       "gap": 14,
@@ -60746,8 +60898,8 @@
       "type": "frame",
       "id": "xjwv9",
       "name": "Components / Editor / 控制点标记",
-      "x": 11800,
-      "y": 1726,
+      "x": 1748,
+      "y": 2096,
       "width": 1320,
       "layout": "vertical",
       "gap": 14,
@@ -61551,8 +61703,8 @@
       "type": "frame",
       "id": "A0UG5v",
       "name": "States / Editor / 非默认层与 toolsbar",
-      "x": 11800,
-      "y": 2084,
+      "x": 3396,
+      "y": 2476,
       "width": 880,
       "layout": "vertical",
       "gap": 14,
@@ -62401,10 +62553,10 @@
       "type": "frame",
       "id": "cFdk6",
       "name": "RightPanel / 高级 · 色盘",
-      "x": 13120,
-      "y": 0,
+      "x": 5144,
+      "y": 2494,
       "width": 255,
-      "height": 362,
+      "height": 424,
       "layout": "vertical",
       "gap": 10,
       "padding": 8,
@@ -62417,7 +62569,7 @@
           "fill": "$fg-3",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "第 3 组 · 曲线 · 色盘 · 色彩管理（色盘 = 空面板占位）",
+          "content": "第 3 组 · 色盘（四路调色）",
           "fontFamily": "Inter",
           "fontSize": 11,
           "fontWeight": "600"
@@ -62462,7 +62614,7 @@
             {
               "type": "frame",
               "id": "ANFKW",
-              "name": "Tab / 预设",
+              "name": "Tab / 色盘",
               "height": 26,
               "fill": "$brand",
               "cornerRadius": 3,
@@ -62515,36 +62667,457 @@
         },
         {
           "type": "frame",
-          "id": "eYs0e",
-          "name": "EmptyState / 色盘",
-          "width": "fill_container",
-          "height": 140,
+          "id": "wgrid",
+          "name": "WheelGrid / 2×2",
+          "width": 239,
           "layout": "vertical",
-          "gap": 8,
-          "justifyContent": "center",
-          "alignItems": "center",
+          "gap": 10,
           "children": [
             {
-              "type": "icon",
-              "id": "obrCA",
-              "name": "图标 / 色盘",
-              "width": 32,
-              "height": 32,
-              "icon": "palette",
-              "library": "lucide",
-              "fill": "$fg-3"
+              "type": "frame",
+              "id": "wrow1",
+              "name": "Row1",
+              "width": 239,
+              "gap": 14,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "wc1",
+                  "name": "WheelCell / 阴影",
+                  "width": 112,
+                  "height": 150,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "wl1",
+                      "name": "WheelLabel",
+                      "x": 0,
+                      "y": 0,
+                      "width": 70,
+                      "height": 16,
+                      "content": "阴影",
+                      "fill": "$fg-2",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "text",
+                      "id": "wv1",
+                      "name": "WheelValue",
+                      "x": 63,
+                      "y": 0,
+                      "width": 52,
+                      "height": 16,
+                      "content": "−18",
+                      "fill": "$fg-1",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "textAlign": "right"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wb1",
+                      "name": "WheelBox",
+                      "x": 8,
+                      "y": 20,
+                      "width": 96,
+                      "height": 108,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "ref",
+                          "id": "wr1",
+                          "name": "ColorWheel Ref",
+                          "ref": "wrChrome",
+                          "layoutPosition": "absolute",
+                          "x": 0,
+                          "y": 6
+                        }
+                      ]
+                    },
+                    {
+                      "type": "ellipse",
+                      "id": "wp1",
+                      "name": "Puck",
+                      "x": 41.96,
+                      "y": 81.15,
+                      "width": 9,
+                      "height": 9,
+                      "fill": "$fg-1"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wt1",
+                      "name": "LevelTrackBase",
+                      "x": 0,
+                      "y": 136,
+                      "width": 112,
+                      "height": 2,
+                      "fill": "$slider-track",
+                      "cornerRadius": 999
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wf1",
+                      "name": "LevelFill",
+                      "x": 45.9,
+                      "y": 136,
+                      "width": 10.1,
+                      "height": 2,
+                      "fill": "$brand",
+                      "cornerRadius": 999
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wh1",
+                      "name": "LevelHandle",
+                      "x": 40.9,
+                      "y": 132,
+                      "width": 10,
+                      "height": 10,
+                      "fill": "$brand",
+                      "cornerRadius": 999
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "wc2",
+                  "name": "WheelCell / 中间调",
+                  "width": 112,
+                  "height": 150,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "wl2",
+                      "name": "WheelLabel",
+                      "x": 0,
+                      "y": 0,
+                      "width": 70,
+                      "height": 16,
+                      "content": "中间调",
+                      "fill": "$fg-2",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "text",
+                      "id": "wv2",
+                      "name": "WheelValue",
+                      "x": 63,
+                      "y": 0,
+                      "width": 52,
+                      "height": 16,
+                      "content": "+6",
+                      "fill": "$fg-1",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "textAlign": "right"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wb2",
+                      "name": "WheelBox",
+                      "x": 8,
+                      "y": 20,
+                      "width": 96,
+                      "height": 108,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "ref",
+                          "id": "wr2",
+                          "name": "ColorWheel Ref",
+                          "ref": "wrChrome",
+                          "layoutPosition": "absolute",
+                          "x": 0,
+                          "y": 6
+                        }
+                      ]
+                    },
+                    {
+                      "type": "ellipse",
+                      "id": "wp2",
+                      "name": "Puck",
+                      "x": 56.35,
+                      "y": 64.44,
+                      "width": 9,
+                      "height": 9,
+                      "fill": "$fg-1"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wt2",
+                      "name": "LevelTrackBase",
+                      "x": 0,
+                      "y": 136,
+                      "width": 112,
+                      "height": 2,
+                      "fill": "$slider-track",
+                      "cornerRadius": 999
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wf2",
+                      "name": "LevelFill",
+                      "x": 56,
+                      "y": 136,
+                      "width": 3.4,
+                      "height": 2,
+                      "fill": "$brand",
+                      "cornerRadius": 999
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wh2",
+                      "name": "LevelHandle",
+                      "x": 54.4,
+                      "y": 132,
+                      "width": 10,
+                      "height": 10,
+                      "fill": "$brand",
+                      "cornerRadius": 999
+                    }
+                  ]
+                }
+              ]
             },
             {
-              "type": "text",
-              "id": "b9JZVT",
-              "name": "Text / 空态",
-              "fill": "$fg-3",
-              "content": "还没有色盘参数",
-              "fontFamily": "Inter",
-              "fontSize": 13,
-              "fontWeight": "normal"
+              "type": "frame",
+              "id": "wrow2",
+              "name": "Row2",
+              "width": 239,
+              "gap": 14,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "wc3",
+                  "name": "WheelCell / 高光",
+                  "width": 112,
+                  "height": 150,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "wl3",
+                      "name": "WheelLabel",
+                      "x": 0,
+                      "y": 0,
+                      "width": 70,
+                      "height": 16,
+                      "content": "高光",
+                      "fill": "$fg-2",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "text",
+                      "id": "wv3",
+                      "name": "WheelValue",
+                      "x": 63,
+                      "y": 0,
+                      "width": 52,
+                      "height": 16,
+                      "content": "0",
+                      "fill": "$fg-1",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "textAlign": "right"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wb3",
+                      "name": "WheelBox",
+                      "x": 8,
+                      "y": 20,
+                      "width": 96,
+                      "height": 108,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "ref",
+                          "id": "wr3",
+                          "name": "ColorWheel Ref",
+                          "ref": "wrChrome",
+                          "layoutPosition": "absolute",
+                          "x": 0,
+                          "y": 6
+                        }
+                      ]
+                    },
+                    {
+                      "type": "ellipse",
+                      "id": "wp3",
+                      "name": "Puck",
+                      "x": 54.78,
+                      "y": 67.83,
+                      "width": 9,
+                      "height": 9,
+                      "fill": "$fg-1"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wt3",
+                      "name": "LevelTrackBase",
+                      "x": 0,
+                      "y": 136,
+                      "width": 112,
+                      "height": 2,
+                      "fill": "$slider-track",
+                      "cornerRadius": 999
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wf3",
+                      "name": "LevelFill",
+                      "x": 56,
+                      "y": 136,
+                      "width": 0,
+                      "height": 2,
+                      "fill": "$brand",
+                      "cornerRadius": 999
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wh3",
+                      "name": "LevelHandle",
+                      "x": 51,
+                      "y": 132,
+                      "width": 10,
+                      "height": 10,
+                      "fill": "$brand",
+                      "cornerRadius": 999
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "wc4",
+                  "name": "WheelCell / 偏移",
+                  "width": 112,
+                  "height": 150,
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "wl4",
+                      "name": "WheelLabel",
+                      "x": 0,
+                      "y": 0,
+                      "width": 70,
+                      "height": 16,
+                      "content": "偏移",
+                      "fill": "$fg-2",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "text",
+                      "id": "wv4",
+                      "name": "WheelValue",
+                      "x": 63,
+                      "y": 0,
+                      "width": 52,
+                      "height": 16,
+                      "content": "+12",
+                      "fill": "$fg-1",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "textAlign": "right"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wb4",
+                      "name": "WheelBox",
+                      "x": 8,
+                      "y": 20,
+                      "width": 96,
+                      "height": 108,
+                      "layout": "none",
+                      "children": [
+                        {
+                          "type": "ref",
+                          "id": "wr4",
+                          "name": "ColorWheel Ref",
+                          "ref": "wrChrome",
+                          "layoutPosition": "absolute",
+                          "x": 0,
+                          "y": 6
+                        }
+                      ]
+                    },
+                    {
+                      "type": "ellipse",
+                      "id": "wp4",
+                      "name": "Puck",
+                      "x": 43.05,
+                      "y": 89.19,
+                      "width": 9,
+                      "height": 9,
+                      "fill": "$fg-1"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wt4",
+                      "name": "LevelTrackBase",
+                      "x": 0,
+                      "y": 136,
+                      "width": 112,
+                      "height": 2,
+                      "fill": "$slider-track",
+                      "cornerRadius": 999
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wf4",
+                      "name": "LevelFill",
+                      "x": 56,
+                      "y": 136,
+                      "width": 6.7,
+                      "height": 2,
+                      "fill": "$brand",
+                      "cornerRadius": 999
+                    },
+                    {
+                      "type": "frame",
+                      "id": "wh4",
+                      "name": "LevelHandle",
+                      "x": 57.7,
+                      "y": 132,
+                      "width": 10,
+                      "height": 10,
+                      "fill": "$brand",
+                      "cornerRadius": 999
+                    }
+                  ]
+                }
+              ]
             }
           ]
+        },
+        {
+          "type": "text",
+          "id": "whint",
+          "name": "Hint / 交互注记",
+          "width": "fill_container",
+          "height": 24,
+          "fill": "$fg-3",
+          "content": "拖动准星：鼠标隐去、按位移推准星；拉出盘外继续加；双击轮心复位；Shift 精调。",
+          "textGrowth": "fixed-width",
+          "fontFamily": "Inter",
+          "fontSize": 10,
+          "fontWeight": "normal",
+          "lineHeight": 1.45
         }
       ]
     },
@@ -62552,8 +63125,8 @@
       "type": "frame",
       "id": "gQAtx",
       "name": "Components / Editor / 控制点标记 · 双柄",
-      "x": 13180,
-      "y": 1726,
+      "x": 3396,
+      "y": 2096,
       "width": 800,
       "layout": "vertical",
       "gap": 14,
@@ -63113,12 +63686,703 @@
           "width": "fill_container"
         }
       ]
+    },
+    {
+      "type": "frame",
+      "id": "scrWheel",
+      "name": "Components / Editor / 色轮零件",
+      "x": 3396,
+      "y": 2933,
+      "width": 380,
+      "height": 190,
+      "layout": "vertical",
+      "gap": 12,
+      "padding": 16,
+      "fill": "$surface-main",
+      "children": [
+        {
+          "type": "text",
+          "id": "scrT1",
+          "name": "Caption",
+          "content": "色轮零件（reusable · wrChrome）：96 圆盘；色环 = 一颗 ellipse（innerRadius 0.78 + angular 渐变，红在 12 点）；盘 66，准星行程 30，中心点 6 / 命中 22，溢出计 12 珠 r=51.5",
+          "fill": "$fg-3",
+          "fontFamily": "Inter",
+          "fontSize": 11,
+          "fontWeight": "600"
+        },
+        {
+          "type": "frame",
+          "id": "wrChrome",
+          "name": "ColorWheel / 96",
+          "reusable": true,
+          "width": 96,
+          "height": 96,
+          "layout": "none",
+          "children": [
+            {
+              "type": "ellipse",
+              "id": "wcDisc",
+              "name": "Disc",
+              "layoutPosition": "absolute",
+              "x": 15,
+              "y": 15,
+              "width": 66,
+              "height": 66,
+              "fill": "$surface-layer"
+            },
+            {
+              "type": "frame",
+              "id": "wcCrossH",
+              "name": "CrossH",
+              "layoutPosition": "absolute",
+              "x": 15,
+              "y": 47,
+              "width": 66,
+              "height": 1,
+              "fill": "$fg-3",
+              "opacity": 0.45
+            },
+            {
+              "type": "frame",
+              "id": "wcCrossV",
+              "name": "CrossV",
+              "layoutPosition": "absolute",
+              "x": 47,
+              "y": 15,
+              "width": 1,
+              "height": 66,
+              "fill": "$fg-3",
+              "opacity": 0.45
+            },
+            {
+              "type": "ellipse",
+              "id": "wcDot",
+              "name": "CenterDot",
+              "layoutPosition": "absolute",
+              "x": 45,
+              "y": 45,
+              "width": 6,
+              "height": 6,
+              "fill": "$fg-3"
+            },
+            {
+              "type": "ellipse",
+              "id": "wcRing",
+              "name": "HueRing",
+              "layoutPosition": "absolute",
+              "x": 0,
+              "y": 0,
+              "width": 96,
+              "height": 96,
+              "fill": {
+                "type": "gradient",
+                "gradientType": "angular",
+                "rotation": 90,
+                "colors": [
+                  {
+                    "color": "#dd2c2c",
+                    "position": 0
+                  },
+                  {
+                    "color": "#dd852c",
+                    "position": 0.083333
+                  },
+                  {
+                    "color": "#dddd2c",
+                    "position": 0.166667
+                  },
+                  {
+                    "color": "#85dd2c",
+                    "position": 0.25
+                  },
+                  {
+                    "color": "#2cdd2c",
+                    "position": 0.333333
+                  },
+                  {
+                    "color": "#2cdd85",
+                    "position": 0.416667
+                  },
+                  {
+                    "color": "#2cdddd",
+                    "position": 0.5
+                  },
+                  {
+                    "color": "#2c85dd",
+                    "position": 0.583333
+                  },
+                  {
+                    "color": "#2c2cdd",
+                    "position": 0.666667
+                  },
+                  {
+                    "color": "#852cdd",
+                    "position": 0.75
+                  },
+                  {
+                    "color": "#dd2cdd",
+                    "position": 0.833333
+                  },
+                  {
+                    "color": "#dd2c85",
+                    "position": 0.916667
+                  },
+                  {
+                    "color": "#dd2c2c",
+                    "position": 1
+                  }
+                ]
+              },
+              "innerRadius": 0.78
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "cWheelStates",
+      "name": "Components / Editor / 色盘 · 拖动与溢出",
+      "x": 1748,
+      "y": 2629,
+      "width": 560,
+      "height": 360,
+      "layout": "vertical",
+      "gap": 14,
+      "padding": 24,
+      "fill": "$surface-main",
+      "children": [
+        {
+          "content": "色盘：拖动 / 越界 / 复位",
+          "fill": "$fg-1",
+          "fontFamily": "Inter",
+          "fontSize": 15,
+          "fontWeight": "600",
+          "height": 20,
+          "id": "stT",
+          "name": "Title",
+          "type": "text",
+          "width": "fill_container"
+        },
+        {
+          "content": "同一个轮子的三种状态。拖动时鼠标隐去、指针停在哪里不再重要，只有位移量进入映射；满盘 = DaVinci 的 1/6 半径，溢出后再拖约 300px 到 100。",
+          "fill": "$fg-3",
+          "fontFamily": "Inter",
+          "fontSize": 12,
+          "fontWeight": "normal",
+          "height": 34,
+          "id": "stC",
+          "lineHeight": 1.45,
+          "name": "Caption",
+          "textGrowth": "fixed-width",
+          "type": "text",
+          "width": "fill_container"
+        },
+        {
+          "children": [
+            {
+              "children": [
+                {
+                  "content": "常态（准星在中心）",
+                  "fill": "$fg-2",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "normal",
+                  "height": 16,
+                  "id": "sn1",
+                  "name": "StateName",
+                  "type": "text",
+                  "width": 130
+                },
+                {
+                  "children": [
+                    {
+                      "content": "阴影",
+                      "fill": "$fg-2",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal",
+                      "height": 16,
+                      "id": "sl1",
+                      "name": "Label",
+                      "type": "text",
+                      "width": 70,
+                      "x": 0,
+                      "y": 0
+                    },
+                    {
+                      "content": "0",
+                      "fill": "$fg-1",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "height": 16,
+                      "id": "sv1",
+                      "name": "Value",
+                      "textAlign": "right",
+                      "type": "text",
+                      "width": 52,
+                      "x": 60,
+                      "y": 0
+                    },
+                    {
+                      "children": [
+                        {
+                          "id": "sr1",
+                          "layoutPosition": "absolute",
+                          "name": "ColorWheel Ref",
+                          "ref": "wrChrome",
+                          "type": "ref",
+                          "x": 8,
+                          "y": 8
+                        }
+                      ],
+                      "height": 112,
+                      "id": "sbox1",
+                      "layout": "none",
+                      "name": "WheelBox",
+                      "type": "frame",
+                      "width": 112
+                    },
+                    {
+                      "cornerRadius": 999,
+                      "fill": "$slider-track",
+                      "height": 2,
+                      "id": "st1",
+                      "name": "LevelTrackBase",
+                      "type": "frame",
+                      "width": 112,
+                      "x": 0,
+                      "y": 120
+                    },
+                    {
+                      "cornerRadius": 999,
+                      "fill": "$brand",
+                      "height": 10,
+                      "id": "sh1",
+                      "name": "LevelHandle",
+                      "type": "frame",
+                      "width": 10,
+                      "x": 51,
+                      "y": 116
+                    }
+                  ],
+                  "height": 134,
+                  "id": "sc1",
+                  "layout": "none",
+                  "name": "Cell / 常态",
+                  "type": "frame",
+                  "width": 112
+                },
+                {
+                  "content": "准星在中心 = 中性。中心点就是复位热区：视觉 6px，命中区 22px，双击回到中性。",
+                  "fill": "$fg-3",
+                  "fontFamily": "Inter",
+                  "fontSize": 10,
+                  "fontWeight": "normal",
+                  "height": 46,
+                  "id": "sd1",
+                  "lineHeight": 1.45,
+                  "name": "Desc",
+                  "textGrowth": "fixed-width",
+                  "type": "text",
+                  "width": 130
+                }
+              ],
+              "gap": 6,
+              "id": "scol1",
+              "name": "Col / 常态",
+              "type": "frame",
+              "width": 130,
+              "layout": "vertical"
+            },
+            {
+              "children": [
+                {
+                  "content": "拖动中（橡皮筋）",
+                  "fill": "$fg-2",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "normal",
+                  "height": 16,
+                  "id": "sn2",
+                  "name": "StateName",
+                  "type": "text",
+                  "width": 130
+                },
+                {
+                  "children": [
+                    {
+                      "content": "阴影",
+                      "fill": "$fg-3",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal",
+                      "height": 16,
+                      "id": "sl2",
+                      "name": "Label",
+                      "type": "text",
+                      "width": 40,
+                      "x": 0,
+                      "y": 0
+                    },
+                    {
+                      "content": "212° / 8.4",
+                      "fill": "$fg-1",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "height": 16,
+                      "id": "sv2",
+                      "name": "Value",
+                      "textAlign": "right",
+                      "type": "text",
+                      "width": 70,
+                      "x": 42,
+                      "y": 0
+                    },
+                    {
+                      "children": [
+                        {
+                          "id": "sr2",
+                          "layoutPosition": "absolute",
+                          "name": "ColorWheel Ref",
+                          "ref": "wrChrome",
+                          "type": "ref",
+                          "x": 8,
+                          "y": 8
+                        }
+                      ],
+                      "height": 112,
+                      "id": "sbox2",
+                      "layout": "none",
+                      "name": "WheelBox",
+                      "type": "frame",
+                      "width": 112
+                    },
+                    {
+                      "fill": "$fg-1",
+                      "height": 9,
+                      "id": "sp2",
+                      "name": "Puck",
+                      "type": "ellipse",
+                      "width": 9,
+                      "x": 43.64,
+                      "y": 64.07
+                    },
+                    {
+                      "cornerRadius": 999,
+                      "fill": "$slider-track",
+                      "height": 2,
+                      "id": "st2",
+                      "name": "LevelTrackBase",
+                      "type": "frame",
+                      "width": 112,
+                      "x": 0,
+                      "y": 120
+                    },
+                    {
+                      "cornerRadius": 999,
+                      "fill": "$brand",
+                      "height": 10,
+                      "id": "sh2",
+                      "name": "LevelHandle",
+                      "type": "frame",
+                      "width": 10,
+                      "x": 48,
+                      "y": 116
+                    }
+                  ],
+                  "height": 134,
+                  "id": "sc2",
+                  "layout": "none",
+                  "name": "Cell / 拖动",
+                  "type": "frame",
+                  "width": 112
+                },
+                {
+                  "content": "按下即隐去鼠标，位移按橡皮筋推准星；拉得越深越精致。读数临时占用数值位，松手后回到电平值。",
+                  "fill": "$fg-3",
+                  "fontFamily": "Inter",
+                  "fontSize": 10,
+                  "fontWeight": "normal",
+                  "height": 46,
+                  "id": "sd2",
+                  "lineHeight": 1.45,
+                  "name": "Desc",
+                  "textGrowth": "fixed-width",
+                  "type": "text",
+                  "width": 130
+                }
+              ],
+              "gap": 6,
+              "id": "scol2",
+              "name": "Col / 拖动",
+              "type": "frame",
+              "width": 130,
+              "layout": "vertical"
+            },
+            {
+              "children": [
+                {
+                  "content": "越界（准星贴边）",
+                  "fill": "$fg-2",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "normal",
+                  "height": 16,
+                  "id": "sn3",
+                  "name": "StateName",
+                  "type": "text",
+                  "width": 130
+                },
+                {
+                  "children": [
+                    {
+                      "content": "阴影",
+                      "fill": "$fg-3",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal",
+                      "height": 16,
+                      "id": "sl3",
+                      "name": "Label",
+                      "type": "text",
+                      "width": 40,
+                      "x": 0,
+                      "y": 0
+                    },
+                    {
+                      "content": "S 34",
+                      "fill": "$fg-1",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal",
+                      "height": 16,
+                      "id": "sv3",
+                      "name": "Value",
+                      "textAlign": "right",
+                      "type": "text",
+                      "width": 70,
+                      "x": 42,
+                      "y": 0
+                    },
+                    {
+                      "children": [
+                        {
+                          "id": "sr3",
+                          "layoutPosition": "absolute",
+                          "name": "ColorWheel Ref",
+                          "ref": "wrChrome",
+                          "type": "ref",
+                          "x": 8,
+                          "y": 8
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "gb0",
+                          "name": "Gauge01",
+                          "x": 54.2,
+                          "y": 2.7,
+                          "width": 3.6,
+                          "height": 3.6,
+                          "fill": "$fg-1"
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "gb1",
+                          "name": "Gauge02",
+                          "x": 79.95,
+                          "y": 9.6,
+                          "width": 3.6,
+                          "height": 3.6,
+                          "fill": "$fg-1"
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "gb2",
+                          "name": "Gauge03",
+                          "x": 98.8,
+                          "y": 28.45,
+                          "width": 3.6,
+                          "height": 3.6,
+                          "fill": "$fg-1"
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "gb3",
+                          "name": "Gauge04",
+                          "x": 105.7,
+                          "y": 54.2,
+                          "width": 3.6,
+                          "height": 3.6,
+                          "fill": "$fg-1"
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "gb4",
+                          "name": "Gauge05",
+                          "x": 98.8,
+                          "y": 79.95,
+                          "width": 3.6,
+                          "height": 3.6,
+                          "fill": "$fg-1"
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "gb5",
+                          "name": "Gauge06",
+                          "x": 79.95,
+                          "y": 98.8,
+                          "width": 3.6,
+                          "height": 3.6,
+                          "fill": "$surface-layer"
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "gb6",
+                          "name": "Gauge07",
+                          "x": 54.2,
+                          "y": 105.7,
+                          "width": 3.6,
+                          "height": 3.6,
+                          "fill": "$surface-layer"
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "gb7",
+                          "name": "Gauge08",
+                          "x": 28.45,
+                          "y": 98.8,
+                          "width": 3.6,
+                          "height": 3.6,
+                          "fill": "$surface-layer"
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "gb8",
+                          "name": "Gauge09",
+                          "x": 9.6,
+                          "y": 79.95,
+                          "width": 3.6,
+                          "height": 3.6,
+                          "fill": "$surface-layer"
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "gb9",
+                          "name": "Gauge10",
+                          "x": 2.7,
+                          "y": 54.2,
+                          "width": 3.6,
+                          "height": 3.6,
+                          "fill": "$surface-layer"
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "gb10",
+                          "name": "Gauge11",
+                          "x": 9.6,
+                          "y": 28.45,
+                          "width": 3.6,
+                          "height": 3.6,
+                          "fill": "$surface-layer"
+                        },
+                        {
+                          "type": "ellipse",
+                          "id": "gb11",
+                          "name": "Gauge12",
+                          "x": 28.45,
+                          "y": 9.6,
+                          "width": 3.6,
+                          "height": 3.6,
+                          "fill": "$surface-layer"
+                        }
+                      ],
+                      "height": 112,
+                      "id": "sbox3",
+                      "layout": "none",
+                      "name": "WheelBox",
+                      "type": "frame",
+                      "width": 112
+                    },
+                    {
+                      "fill": "$fg-1",
+                      "height": 9,
+                      "id": "sp3",
+                      "name": "Puck",
+                      "type": "ellipse",
+                      "width": 9,
+                      "x": 66.5,
+                      "y": 25.52
+                    },
+                    {
+                      "cornerRadius": 999,
+                      "fill": "$slider-track",
+                      "height": 2,
+                      "id": "st3",
+                      "name": "LevelTrackBase",
+                      "type": "frame",
+                      "width": 112,
+                      "x": 0,
+                      "y": 120
+                    },
+                    {
+                      "cornerRadius": 999,
+                      "fill": "$brand",
+                      "height": 10,
+                      "id": "sh3",
+                      "name": "LevelHandle",
+                      "type": "frame",
+                      "width": 10,
+                      "x": 51,
+                      "y": 116
+                    }
+                  ],
+                  "height": 134,
+                  "id": "sc3",
+                  "layout": "none",
+                  "name": "Cell / 越界",
+                  "type": "frame",
+                  "width": 112
+                },
+                {
+                  "content": "满盘后继续拖就进入溢出：准星贴在盘边，环外 12 颗小珠按溢出量顺时针点亮，直到 100。",
+                  "fill": "$fg-3",
+                  "fontFamily": "Inter",
+                  "fontSize": 10,
+                  "fontWeight": "normal",
+                  "height": 46,
+                  "id": "sd3",
+                  "lineHeight": 1.45,
+                  "name": "Desc",
+                  "textGrowth": "fixed-width",
+                  "type": "text",
+                  "width": 130
+                }
+              ],
+              "gap": 6,
+              "id": "scol3",
+              "name": "Col / 越界",
+              "type": "frame",
+              "width": 130,
+              "layout": "vertical"
+            }
+          ],
+          "gap": 28,
+          "id": "stRow",
+          "name": "Row / 三态",
+          "type": "frame",
+          "width": "fill_container",
+          "alignItems": "start"
+        }
+      ]
     }
   ],
   "x-paintress": {
     "spec": "1",
-    "generator": "paintress/0.9.1",
-    "updated_at": "2026-11-30T10:50:44.117Z",
+    "generator": "paintress/0.11.0",
+    "updated_at": "2026-12-02T16:15:26.134Z",
     "created_at": "2026-11-16T15:39:02.321Z"
   }
 }
