@@ -813,6 +813,9 @@ struct DevelopJob {
     /// **参照源**（§5.1）：只随换照片任务来（命令层解析）；显影线程自己保留一份，
     /// 后续任务（参数 / 几何 / 参照）不带它也不丢。
     sources: Option<Arc<crate::develop::ReferenceSources>>,
+    /// **这一趟要不要算参照帧**（第四轮排查 M6）。
+    /// 参照帧是「对比」用的图，用户不看就不该算 —— 镜头非恒等时那是一次全幅 CPU 渲染。
+    want_reference: bool,
     /// **过渡帧的软化量**（0..1，崔总 2026-10-10）：1920 预览在高分屏上被放大显示时，
     /// 最近邻采样会变成马赛克 —— 按当时的放大倍率做一个有意软化。
     /// 只随换照片任务来（`None` = 不软化）。
@@ -2115,6 +2118,8 @@ struct SessionParams {
     pending_presentation: Option<PreparedPresentation>,
     /// **生效**色彩状态（显式选择优先，否则是自动解析合成的那份）。
     color: Option<Arc<working_editor::Input>>,
+    /// 用户**开过对比**（或存在参照 issue）—— 只有这时才值得算参照帧（第四轮排查 M6）。
+    want_reference: bool,
     /// 这张照片**自动解析**出来的那份（`SetPhoto` 时算一次）。
     /// 参数任务带 `None`（撤销掉显式选择）时回退到它 —— 第四轮排查 M2：
     /// 「没有显式色彩」不再等于 legacy，而是回到自动解析。
@@ -2194,6 +2199,7 @@ impl Default for SessionParams {
             pending_presentation: None,
             color: None,
             color_default: None,
+            want_reference: false,
             nr_method: NrMethod::Fast,
             params: DevelopParams::new(None),
             curves: CurveSet::identity(),
@@ -2584,6 +2590,7 @@ fn apply_command(
                             session.geometry
                         },
                         prefer_sooc: session.prefer_sooc,
+                        want_reference: session.want_reference,
                         transition,
                         sources,
                         transition_soften: has_transition.then_some(soften),
@@ -2631,6 +2638,7 @@ fn apply_command(
             }
             session.reference_sequence = sequence;
             session.reference_issue = Some((Arc::clone(&frame), issue_id));
+            session.want_reference = true;
             if let Some(image) = RenderImage::from_rgb8(frame.width, frame.height, &frame.rgb) {
                 context.set_reference_image(frame.id, image);
                 let mut state = lock_state(shared);
@@ -2697,6 +2705,7 @@ fn apply_command(
                         session.geometry
                     },
                     prefer_sooc: session.prefer_sooc,
+                    want_reference: session.want_reference,
                     // 参数任务不发过渡帧（图已经在屏幕上，只是要重算）
                     transition: None,
                         sources: None,
@@ -2737,6 +2746,7 @@ fn apply_command(
                     session.geometry
                 },
                 prefer_sooc: session.prefer_sooc,
+                want_reference: session.want_reference,
                 transition: None,
                         sources: None,
                         transition_soften: None,
@@ -2990,6 +3000,44 @@ fn apply_command(
                 }
                 ViewportIntent::SetCompare { enabled } => {
                     context.set_compare_fraction(enabled.then_some(0.5));
+                    // 参照帧只在「用户开过对比」之后才算（第四轮排查 M6）：
+                    // 平时那是一次全幅 CPU 渲染，用户根本不看。
+                    // 刚打开对比时补一条非交互显影，把参照帧算出来。
+                    if enabled && !session.want_reference {
+                        session.want_reference = true;
+                        let state = lock_state(shared);
+                        let Some(path) = state.photo_path.clone() else {
+                            return Ok(());
+                        };
+                        *latest_job += 1;
+                        let job = DevelopJob {
+                            meta: session.fresh_meta(),
+                            color: session.color.clone(),
+                            nr_method: session.nr_method,
+                            id: *latest_job,
+                            rev: state.params_rev,
+                            photo: Some(path),
+                            interactive: false,
+                            params: session.params.clone(),
+                            lens: session.lens.clone(),
+                            lut: session.lut.clone(),
+                            curves: session.curves.clone(),
+                            areas: session.areas.clone(),
+                            weight: session.weight,
+                            geometry: if session.tool.is_some() {
+                                None
+                            } else {
+                                session.geometry
+                            },
+                            prefer_sooc: session.prefer_sooc,
+                            want_reference: true,
+                            transition: None,
+                            sources: None,
+                            transition_soften: None,
+                        };
+                        drop(state);
+                        send_develop_job(developer, job)?;
+                    }
                 }
                 ViewportIntent::ComparePointer { phase, x, y } => {
                     if !matches!(phase.as_str(), "down" | "move" | "up" | "cancel") {
@@ -3292,6 +3340,7 @@ fn queue_geometry_job(
             session.geometry
         },
         prefer_sooc: session.prefer_sooc,
+        want_reference: session.want_reference,
         transition: None,
                         sources: None,
                         transition_soften: None,
@@ -4525,6 +4574,7 @@ mod tests {
             weight: raybend::develop::PointWeightConfig::default(),
             geometry: None,
             prefer_sooc: true,
+            want_reference: true,
             transition: None,
             sources: None,
             transition_soften: None,

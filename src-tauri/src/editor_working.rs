@@ -188,7 +188,9 @@ pub(super) fn run(
         params = params_with_decoded_baseline(&job.params, shot);
         // 任何看图都按**原尺寸**出（崔总 2026-10-11：没有档位）；`edge = 0` 就是不缩。
         let edge = 0;
-        if !job.interactive {
+        // 参照帧只在用户开过对比 / 存在参照 issue 时才算（第四轮排查 M6）：
+        // 镜头非恒等时那是一次全幅 CPU 渲染，平时没人看。
+        if !job.interactive && job.want_reference {
             if let Some(frame) = job
                 .prefer_sooc
                 .then(|| reference_sooc_path(sources, path))
@@ -428,6 +430,37 @@ mod tests {
         assert!(!neutral.nr_pending);
         assert!(neutral.histogram.is_some());
     }
+    /// M6：不开对比就不算参照帧（镜头非恒等时那是一次全幅 CPU 渲染）。
+    #[test]
+    fn the_reference_frame_is_only_computed_when_compare_was_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("参照帧.png");
+        image::RgbImage::from_pixel(8, 6, image::Rgb([40, 90, 200])).save(&path).unwrap();
+        let wanted = Some(path.to_string_lossy().into_owned());
+        let mut job = super::super::tests::job(3, 1, Some(path.to_str().unwrap()));
+        job.color = Some(Arc::new(Input {
+            state: PhotoColorState::new_pipeline(SourceColor::AssumedSrgb),
+            profile: None,
+        }));
+        job.prefer_sooc = false;
+        let mut cached = None;
+        let mut high = raybend::develop::denoise_job::WorkingHighDenoise::new(|| {});
+        let (tx, _rx) = std::sync::mpsc::channel();
+
+        // ① 没开对比：真帧照样出，参照帧不碰。
+        job.want_reference = false;
+        let skipped = run(&mut cached, &wanted, &job, None, 8192, &tx, &mut high).unwrap();
+        assert!(skipped.result.is_ok());
+        assert!(skipped.working_reference.is_none(), "不开对比不该算参照帧");
+        assert!(skipped.reference.is_none());
+
+        // ② 开了对比：参照帧才算出来。
+        job.photo = None;
+        job.want_reference = true;
+        let wanted_frame = run(&mut cached, &wanted, &job, None, 8192, &tx, &mut high).unwrap();
+        assert!(wanted_frame.working_reference.is_some(), "开了对比必须有参照帧");
+    }
+
     #[test]
     fn frozen_photo_uses_float_gpu_frames_and_parameter_updates_reuse_source() {
         let dir = tempfile::tempdir().unwrap();

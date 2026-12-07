@@ -25,7 +25,7 @@ impl GpuTone {
     }
     pub fn set(
         &mut self,
-        device: &wgpu::Device,
+        _device: &wgpu::Device,
         queue: &wgpu::Queue,
         source: Option<Arc<GpuToneDescription>>,
     ) {
@@ -67,7 +67,10 @@ impl GpuTone {
         }
         self.source = source;
         self.area.set(queue, self.source.as_ref().and_then(|source| source.areas.clone()));
-        self.resources.bind_group = self.area.bind_group(device, &self.layout, &self.resources);
+        // **绑定组不在这里重建**（第四轮排查 M6）：它引用的纹理（影调表 + 五张 area 表）
+        // 与两个 uniform 缓冲都是 `new()` 里建的，之后从不换 —— 只有设备丢失时
+        // `replace_resources` 整体换掉 `GpuTone` 才需要新的绑定组。
+        // 以前每帧新建六个 texture view 加一个绑定组，纯属浪费。
     }
 }
 
