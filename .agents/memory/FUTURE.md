@@ -684,9 +684,15 @@
   再跑一遍完整管线（含镜头 / 降噪 / 层）。方向：分析图跟着源缓存一份。
 * **降噪 High（BM3D）GPU 移植** —— 已在 D3 登记；本轮无进展，继续挂在 D3。
 * **导出 / 定稿 / 缩略图渲染 GPU 化** —— 崔总 2026-10-31 明确接受留在 CPU，本轮不动。
-* **legacy 16bit 管线退役** —— 依赖「V2 变成默认」落地后清点调用方（`display/output.rs::render_linear`、
-  `export.rs::render_captured` / `render_for_preset`、`external_editor`、`pipeline.rs::render_develop16`）。
-  退役要单独排一个工作单元，别在改默认时顺手删。
+* **legacy 16bit 管线退役 —— 2026-12-03 清点结论：现在删不得**。
+  V2 已是默认渲染路径，但 legacy 仍是**必须的降级**：
+  ① 生效色彩状态合成失败的照片（未标记位图配上「必须指定输入」、含透明通道的位图、
+  RAW 拿不到相机矩阵）走 `display/output.rs::render_linear` / `export.rs::render_captured` /
+  `render_for_preset` / `external_editor`，编辑器那条走 `editor.rs::run_develop_job`；
+  ② 库外（import）小图与 SOOC 预览**按设计**留在 legacy（`AGENTS.md` §2.24：要的是「最快出现」，
+  不能多一次读文件与 f32 解码）。
+  真要退役，得先让「合成失败」有另一条出路（例如把降级改成显式报错 + 引导用户指定输入配置），
+  那是一个产品决定，不只是删代码。
 * **快速路判据里的 `nr_method != High`** —— 编辑器两条调用都传 `NrMethod::Fast`（High 走独立的 `high_preview`），
   这个条件在编辑器里恒真。属于清理项，不影响性能。
 
