@@ -273,18 +273,46 @@ pub fn render_working_params_cancellable(
     areas: Option<&crate::develop::LayerStack>,
     cancel: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<crate::color::working::WorkingImage> {
+    render_working_params_with_local_tone(
+        source, params, curves, nr_method, lens, lut, geometry, max_edge, areas, None, cancel,
+    )
+}
+
+/// 同 [`render_working_params_cancellable`]，但动态反差的**分析结果可以由调用方给**。
+///
+/// 分析只依赖「照片 + 线性链参数」，**与强度无关**，所以交互路径应该缓存它
+/// （第四轮排查 M4）：拖强度杆不该重算，拖曝光 / 白平衡才重算一次。
+/// 传 `None` 时按老规矩在**全幅**上现算 —— 导出 / 缩略图是批处理，不在乎。
+#[allow(clippy::too_many_arguments)]
+pub fn render_working_params_with_local_tone(
+    source: &crate::develop::working::WorkingReferenceImage,
+    params: &crate::develop::DevelopParams, curves: &crate::develop::CurveSet,
+    nr_method: crate::develop::denoise::NrMethod,
+    lens: Option<&crate::develop::lens::LensCorrection>, lut: Option<&crate::develop::lut::LutChain>,
+    geometry: Option<crate::develop::geometry::EditGeometry>, max_edge: u32,
+    areas: Option<&crate::develop::LayerStack>,
+    local_tone: Option<&LocalToneState>,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<crate::color::working::WorkingImage> {
     use crate::develop::working::{WorkingTonePlan, render_working_reference};
     let tone = WorkingTonePlan::new(params, curves);
     let plans = DevelopPlans::from_params(source.width, source.height, params);
     let mut correction = lens.cloned().unwrap_or_else(|| crate::develop::lens::LensCorrection::manual_only(source.width, source.height, plans.lens.manual));
     correction.manual = plans.lens.manual;
     let lens_map = crate::develop::lens::LensMap::new(&correction);
-    let local = (plans.local_tone > 0.0).then(|| {
+    // 外部没给才现算（批处理那条路）；交互路径给了就不碰全幅。
+    let computed: Option<LocalToneState> = (plans.local_tone > 0.0 && local_tone.is_none()).then(|| {
         let chained = tone.chain_reference(source);
         LocalToneState::analyze_rgb(crate::develop::sample::RgbView { rgb: &chained, ..source.view() }, &LocalToneOpts::default())
     });
+    let local = (plans.local_tone > 0.0).then(|| {
+        let state = local_tone
+            .or(computed.as_ref())
+            .expect("动态反差开启时分析结果要么外部给、要么现算");
+        (state, plans.local_tone)
+    });
     let stages = DevelopStages { nr_method, lens: Some(&lens_map),
-        denoise: Some(&plans.denoise), local_tone: local.as_ref().map(|state| (state, plans.local_tone)),
+        denoise: Some(&plans.denoise), local_tone: local.as_ref().map(|state| (state.0, state.1)),
         sharpen: Some(&plans.sharpen), lut, areas, cancel, ..DevelopStages::default() };
     let image = render_working_reference(source, &tone, &stages).map_err(|e| Error::Unsupported(e.to_string()))?;
     let image = match geometry.filter(|geometry| !geometry.is_identity()) {

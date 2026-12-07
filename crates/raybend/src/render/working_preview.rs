@@ -2,6 +2,9 @@
 //! spatial recipes reuse the shared float reference path, never a per-frame ICC.
 use super::RenderImage;
 use crate::develop::working::{GpuToneDescription, WorkingReferenceImage, WorkingTonePlan};
+use crate::develop::local_tone::{LocalToneOpts, LocalToneState};
+use crate::develop::pipeline::Resolved;
+use crate::develop::sample::RgbView;
 use crate::develop::{CurveSet, DevelopParams, DevelopPlans, DevelopStages};
 use crate::develop::{
     denoise::NrMethod,
@@ -35,6 +38,13 @@ struct TierCache {
         bool,
         Arc<crate::develop::working::GpuToneDescription>,
     )>,
+    /// 动态反差的**分析图**（长边 1/4）—— 只依赖照片，参数变了不用重缩。
+    analysis: Option<Arc<WorkingReferenceImage>>,
+    /// 动态反差的**分析结果** + 它是用哪组线性链参数算出来的（`Resolved::chain_key`）。
+    ///
+    /// 分析与**强度无关**（`local_tone.rs` 的模块头就是这么写的），所以拖强度杆不该重算；
+    /// 拖曝光 / 白平衡 / 反差才重算一次（第四轮排查 M4）。
+    local_tone: Option<([f32; 6], Arc<LocalToneState>)>,
 }
 pub struct WorkingPreview {
     full: TierCache,
@@ -56,6 +66,8 @@ impl WorkingPreview {
                 source,
                 neutral: None,
                 tone: None,
+                analysis: None,
+                local_tone: None,
             },
             preview: None,
             reference: None,
@@ -77,6 +89,8 @@ impl WorkingPreview {
                     source: Arc::new(self.full.source.downscaled_to(edge)),
                     neutral: None,
                     tone: None,
+                    analysis: None,
+                    local_tone: None,
                 },
             ));
         }
@@ -216,7 +230,35 @@ impl WorkingPreview {
                 gpu_lut: lut.cloned(),
             })
         } else {
-            let image = crate::display::output::render_working_params_cancellable(
+            // 动态反差要分析（贵）：分析只依赖「照片 + 线性链参数」，所以按 chain_key 缓存，
+            // 并且在**长边 1/4 的分析图**上做（`local_tone.rs` 的模块头就是这么要求的：
+            // 24MP → 1.5MP，成本降到 1/16；系数按归一化坐标插值，观感与全幅一致）。
+            let local_tone = if plans.local_tone > 0.0 {
+                let key = Resolved::new(params).chain_key();
+                if tier
+                    .local_tone
+                    .as_ref()
+                    .is_none_or(|(cached, _)| *cached != key)
+                {
+                    if tier.analysis.is_none() {
+                        let long = tier.source.width.max(tier.source.height);
+                        tier.analysis = Some(Arc::new(tier.source.downscaled_to((long / 4).max(256))));
+                    }
+                    if let Some(analysis) = tier.analysis.as_ref() {
+                        let chained = crate::develop::working::WorkingTonePlan::new(params, curves)
+                            .chain_reference(analysis);
+                        let state = LocalToneState::analyze_rgb(
+                            RgbView { rgb: &chained, ..analysis.view() },
+                            &LocalToneOpts::default(),
+                        );
+                        tier.local_tone = Some((key, Arc::new(state)));
+                    }
+                }
+                tier.local_tone.as_ref().map(|(_, state)| Arc::clone(state))
+            } else {
+                None
+            };
+            let image = crate::display::output::render_working_params_with_local_tone(
                 &tier.source,
                 params,
                 curves,
@@ -226,6 +268,7 @@ impl WorkingPreview {
                 geometry,
                 0,
                 areas,
+                local_tone.as_deref(),
                 cancel,
             )?;
             Ok(PreparedWorkingFrame {
@@ -330,6 +373,70 @@ mod tests {
         // Direct source packing must match shared reference math, including signed range.
         let expected=crate::develop::working::render_working_reference(&preview.full.source,&WorkingTonePlan::new(&DevelopParams::default(),&curves),&DevelopStages::default()).unwrap();
         assert_eq!(packed.bytes,RenderImage::from_working(&expected).unwrap().pixels);
+    }
+
+    /// M4：动态反差的分析只依赖「照片 + 线性链参数」，**与强度无关**。
+    /// 拖强度杆不许重算；拖曝光（线性链变了）才重算一次。
+    #[test]
+    fn local_tone_analysis_is_reused_while_only_strength_changes() {
+        let image = crate::color::working::WorkingImage::new(
+            9,
+            7,
+            (0..63)
+                .map(|i| [0.1 + (i % 9) as f32 * 0.05, 0.3, 0.6 - (i % 7) as f32 * 0.05])
+                .collect(),
+        )
+        .unwrap();
+        let mut preview = WorkingPreview::new(WorkingReferenceImage::from_working(image).unwrap());
+        let curves = CurveSet::identity();
+        let mut params = DevelopParams::default();
+        params.set("dynamicContrast", 40.0).unwrap();
+        preview
+            .render(0, &params, &curves, NrMethod::Fast, None, None, None, None)
+            .unwrap();
+        let first = preview.full.local_tone.as_ref().expect("慢速路要分析").1.clone();
+        // ① 只改强度：分析结果的 Arc 必须还是同一个（没重算）。
+        params.set("dynamicContrast", 80.0).unwrap();
+        preview
+            .render(0, &params, &curves, NrMethod::Fast, None, None, None, None)
+            .unwrap();
+        let second = preview.full.local_tone.as_ref().expect("仍要有分析").1.clone();
+        assert!(Arc::ptr_eq(&first, &second), "拖强度杆不该重算分析");
+        // ② 改线性链（曝光）：必须重算。
+        params.set("exposure", 1.0).unwrap();
+        preview
+            .render(0, &params, &curves, NrMethod::Fast, None, None, None, None)
+            .unwrap();
+        let third = preview.full.local_tone.as_ref().expect("仍要有分析").1.clone();
+        assert!(!Arc::ptr_eq(&second, &third), "线性链变了必须重算");
+        // ③ 关掉动态反差：回到快速路，缓存留着不碍事。
+        params.clear("dynamicContrast");
+        let fast = preview
+            .render(0, &params, &curves, NrMethod::Fast, None, None, None, None)
+            .unwrap();
+        assert!(fast.tone.is_some(), "关掉动态反差要回到 GPU 快速路");
+    }
+
+    /// 分析图是长边 1/4（极小图兜到 256），不是全幅。
+    #[test]
+    fn local_tone_analysis_uses_a_quarter_size_image() {
+        let image = crate::color::working::WorkingImage::new(
+            1200,
+            800,
+            (0..960_000)
+                .map(|i| [0.1 + (i % 1200) as f32 / 2400.0, 0.3, 0.6])
+                .collect(),
+        )
+        .unwrap();
+        let mut preview = WorkingPreview::new(WorkingReferenceImage::from_working(image).unwrap());
+        let mut params = DevelopParams::default();
+        params.set("dynamicContrast", 30.0).unwrap();
+        preview
+            .render(0, &params, &CurveSet::identity(), NrMethod::Fast, None, None, None, None)
+            .unwrap();
+        let analysis = preview.full.analysis.as_ref().expect("要有分析图");
+        assert_eq!(analysis.width, 300, "长边 1/4");
+        assert_eq!(analysis.height, 200);
     }
 
     #[test]

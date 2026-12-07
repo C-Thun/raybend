@@ -26,6 +26,7 @@ use raybend::develop::{
     CurveSet, DevelopParams, DevelopPlans, DevelopStages, LinearImage, render_develop, render_rgb8,
 };
 use raybend::display::output::render_working_params;
+use raybend::render::working_preview::WorkingPreview;
 
 fn synthetic(width: u32, height: u32) -> LinearImage {
     let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
@@ -466,6 +467,32 @@ fn main() {
         &curves,
         None,
     );
+    /* 交互路径（第四轮排查 M4 之后）：分析按 chain_key 缓存 + 长边 1/4 的分析图。
+     * 量的是「拖强度杆」那一帧 —— 分析命中缓存，只剩 apply。 */
+    {
+        let mut preview = WorkingPreview::new(synthetic_working(6000, 4000));
+        let run = |preview: &mut WorkingPreview, params: &DevelopParams| {
+            preview
+                .render(0, params, &curves, NrMethod::Fast, None, None, None, None)
+                .expect("交互路径")
+        };
+        run(&mut preview, &dc_params);
+        let mut total = std::time::Duration::ZERO;
+        for strength in [40.0, 55.0, 70.0, 85.0] {
+            let mut p = dc_params.clone();
+            p.set("dynamicContrast", strength).unwrap();
+            let start = Instant::now();
+            let out = run(&mut preview, &p);
+            total += start.elapsed();
+            std::hint::black_box(&out);
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let millis = total.as_secs_f64() * 1000.0 / 4.0;
+        println!(
+            "交互路径 · 6000×4000 · 只拖动态反差强度（分析命中缓存）{millis:>8.1} ms   {:.1} ms/MP",
+            millis / 24.0
+        );
+    }
 
     let crop = EditGeometry {
         rotation: 0.0,
