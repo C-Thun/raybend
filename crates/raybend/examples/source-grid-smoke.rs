@@ -168,7 +168,7 @@ fn main() {
         let mut bytes_total = 0usize;
         for item in listing.items.iter().take(sample) {
             let before = Instant::now();
-            match render_now(&thumbs_db, &item.path, SizeClass::Grid, 1_789_516_800_000) {
+            match render_now(&thumbs_db, &item.path, SizeClass::Grid, 1_789_516_800_000, &raybend::color::defaults::ColorDefaults::default(), |_, _| Err(raybend::Error::Unsupported("探针没接 ICC".into()))) {
                 Ok(bytes) => {
                     bytes_total += bytes.len();
                     if before.elapsed().as_millis() < 5 {
@@ -190,7 +190,7 @@ fn main() {
         // 再来一遍：全命中，用来看缓存的读速
         let started = Instant::now();
         for item in listing.items.iter().take(sample) {
-            let _ = render_now(&thumbs_db, &item.path, SizeClass::Grid, 1_789_516_800_000);
+            let _ = render_now(&thumbs_db, &item.path, SizeClass::Grid, 1_789_516_800_000, &raybend::color::defaults::ColorDefaults::default(), |_, _| Err(raybend::Error::Unsupported("探针没接 ICC".into())));
         }
         println!(
             "再取一遍（应全部命中）：{:.0}ms，平均 {:.2}ms/张",

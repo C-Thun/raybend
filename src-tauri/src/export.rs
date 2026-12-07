@@ -605,6 +605,7 @@ fn run_item<R: Runtime>(
             }
         },
         &prepared.suffix,
+        &crate::color_profiles::defaults(app)?,
         |id, role| crate::color_profiles::resolve(app, id, role),
     )
     .map_err(|e| e.to_string())?;
@@ -714,8 +715,11 @@ pub async fn export_preview<R: Runtime>(
             .map_err(|e| e.to_string())?;
         let p = prepare_with_catalog(catalog, &snapshot)?.ok_or("定稿已失效")?;
         let (lens, lut) = resources(&app, &repository_id, &snapshot)?;
-        let dimensions = if snapshot.stack.color.is_some() {
+        let defaults = crate::color_profiles::defaults(&app)?;
+        let effective = raybend::color::input::effective_color_or_frozen(&p.source, snapshot.stack.color.as_ref(), Some(&defaults));
+        let dimensions = if effective.is_some() {
             raybend::export::render_working_for_preset(&p.source, &snapshot, lens.as_ref(), lut.as_deref(), &preset,
+                &defaults,
                 |id, role| crate::color_profiles::resolve(&app, id, role)).map_err(|e| e.to_string())?.dimensions()
         } else {
             raybend::export::render_for_preset(&p.source, &snapshot, lens.as_ref(), lut.as_deref(), &preset)

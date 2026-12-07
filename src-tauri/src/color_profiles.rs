@@ -70,6 +70,15 @@ pub(crate) fn resolve<R: Runtime>(app: &AppHandle<R>, id: &raybend::color::Profi
     assets::resolve_profile(&root, id, role)
 }
 
+/// 设备级色彩默认规则（未标记位图怎么解释）。
+///
+/// 渲染入口合成**生效色彩状态**时要用它（第四轮排查 M2）：栈里没固化色彩的照片
+/// 按这套规则自动解析一份，只在进程内用，不写库。
+pub(crate) fn defaults<R: Runtime>(app: &AppHandle<R>) -> Result<raybend::color::defaults::ColorDefaults, String> {
+    app.state::<DbState>()
+        .with(app, |db| db.read(raybend::color::defaults::load).map_err(|e| e.to_string()))
+}
+
 #[tauri::command]
 pub async fn color_get_defaults<R: Runtime>(app: AppHandle<R>) -> Result<raybend::color::defaults::ColorDefaults, String> {
     crate::source::blocking(move || app.state::<DbState>().with(&app, |db|

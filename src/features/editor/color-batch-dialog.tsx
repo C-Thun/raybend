@@ -20,7 +20,7 @@ export function ColorBatchDialog(props:{review:ColorBatchReview|null;onClose:()=
       <p class="text-fg-2">{t("editor.colorManagement.batchScope",{count:review().selected})}</p>
       <div class="rounded-ui bg-surface-bar p-4">
         <p class="mb-3 text-fg-2">{t("editor.colorManagement.batchTarget",{profile:review().profileName??t("editor.colorManagement.automatic")})}</p>
-        <p class="font-semibold text-fg-1">{t("editor.colorManagement.batchCompatible",{count:review().applicable,existing:review().existing})}</p>
+        <p class="font-semibold text-fg-1">{t("editor.colorManagement.batchCompatible",{count:review().applicable,existing:review().existing,automatic:review().automatic})}</p>
         <p class="mt-2 text-fg-3">{t("editor.colorManagement.batchSkipped",{count:review().skipped.length})}</p>
       </div>
       <p class="leading-relaxed text-fg-2">{t("editor.colorManagement.batchHint")}</p>

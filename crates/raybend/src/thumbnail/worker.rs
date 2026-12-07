@@ -342,8 +342,10 @@ pub fn render_now(
     abs_path: &Path,
     size: SizeClass,
     now_ms: i64,
+    defaults: &crate::color::defaults::ColorDefaults,
+    profile: impl FnMut(&crate::color::ProfileId, crate::color::icc::IccRole) -> Result<crate::color::icc::RgbIcc> + Send + 'static,
 ) -> Result<Vec<u8>> {
-    render_now_with_edit(thumbs, abs_path, size, now_ms, None, None)
+    render_now_with_edit(thumbs, abs_path, size, now_ms, None, None, defaults, profile)
 }
 
 /// **库外（import / 来源目录）口径的渲染**：JPEG q82（`AGENTS.md` §2.24）。
@@ -393,8 +395,10 @@ pub fn render_now_with_edit(
     now_ms: i64,
     edit: Option<&crate::store::develop::DevelopStack>,
     lens: Option<&crate::develop::lens::LensCorrection>,
+    defaults: &crate::color::defaults::ColorDefaults,
+    profile: impl FnMut(&crate::color::ProfileId, crate::color::icc::IccRole) -> Result<crate::color::icc::RgbIcc> + Send + 'static,
 ) -> Result<Vec<u8>> {
-    render_now_with_edit_and_lut(thumbs, abs_path, size, now_ms, edit, lens, None)
+    render_now_with_edit_and_lut(thumbs, abs_path, size, now_ms, edit, lens, None, defaults, profile)
 }
 
 pub fn render_now_with_edit_and_lut(
@@ -405,16 +409,20 @@ pub fn render_now_with_edit_and_lut(
     edit: Option<&crate::store::develop::DevelopStack>,
     lens: Option<&crate::develop::lens::LensCorrection>,
     lut: Option<&crate::develop::lut::LutChain>,
+    defaults: &crate::color::defaults::ColorDefaults,
+    mut profile: impl FnMut(&crate::color::ProfileId, crate::color::icc::IccRole) -> Result<crate::color::icc::RgbIcc> + Send + 'static,
 ) -> Result<Vec<u8>> {
-    // 带编辑栈 = 库内口径（编辑只存在于库里）
-    render_cached_with(thumbs, abs_path, size, now_ms, edit, || {
-        render::render_file_with_edit_and_lut(
+    // 带编辑栈 = 库内口径（编辑只存在于库里）；库内一律走**生效色彩状态**（第四轮排查 M2）。
+    render_cached_with(thumbs, abs_path, size, now_ms, edit, move || {
+        render::render_file_with_profiles(
             abs_path,
             size,
             edit,
             lens,
             lut,
-            render::EncodeFormat::Avif,
+            render::RenderOptions::new(render::EncodeFormat::Avif, crate::raw::DecodePriority::Normal),
+            defaults,
+            &mut profile,
         )
     })
 }
@@ -683,6 +691,24 @@ mod tests {
     use image::{Rgb, RgbImage};
 
     const T0: i64 = 1_789_516_800_000;
+
+    /// 库内口径的测试入口：默认规则 + 一个用不上的输入 ICC 解析器
+    /// （这些测试的 JPEG 都没有内嵌 ICC，自动解析得到 `AssumedSrgb`，不会真调它）。
+    fn render_now_test(
+        thumbs: &ThumbsDb,
+        abs: &Path,
+        size: SizeClass,
+        now_ms: i64,
+    ) -> Result<Vec<u8>> {
+        render_now(
+            thumbs,
+            abs,
+            size,
+            now_ms,
+            &crate::color::defaults::ColorDefaults::default(),
+            |_, _| Err(crate::Error::Unsupported("测试不需要输入 ICC".into())),
+        )
+    }
 
     fn app() -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -1370,14 +1396,14 @@ mod tests {
         let thumbs = thumbs_db(dir.path());
 
         let abs = photo.join("a.jpg");
-        let first = render_now(&thumbs, &abs, SizeClass::Grid, T0).unwrap();
+        let first = render_now_test(&thumbs, &abs, SizeClass::Grid, T0).unwrap();
         assert!(render::is_valid_avif(&first), "应当是一张真 AVIF");
 
         // 记下写入时间：第二次若又走渲染，`put` 会把 last_used_at 推到新值
         let key = cache_key_for(&abs, &abs.to_string_lossy());
         let after_first = last_used_at(&thumbs, &key, "grid");
 
-        let second = render_now(&thumbs, &abs, SizeClass::Grid, T0 + 999).unwrap();
+        let second = render_now_test(&thumbs, &abs, SizeClass::Grid, T0 + 999).unwrap();
         assert_eq!(first, second, "同样的输入要拿到同样的字节");
         assert_eq!(
             last_used_at(&thumbs, &key, "grid"),
@@ -1408,7 +1434,7 @@ mod tests {
         );
 
         // 库内口径：同一张图仍是 AVIF，照旧落盘
-        let library = render_now(&thumbs, &abs, SizeClass::Grid, T0).unwrap();
+        let library = render_now_test(&thumbs, &abs, SizeClass::Grid, T0).unwrap();
         assert!(render::is_valid_avif(&library), "库内的小图仍是 AVIF");
         assert_eq!(thumbs.read(cache::stats).unwrap().entries, 1);
     }
@@ -1436,7 +1462,7 @@ mod tests {
         std::fs::write(photo.join("a.rw2"), vec![1u8, 2, 3, 4, 5]).unwrap();
         let thumbs = thumbs_db(dir.path());
 
-        let bytes = render_now(&thumbs, &photo.join("a.rw2"), SizeClass::Grid, T0).unwrap();
+        let bytes = render_now_test(&thumbs, &photo.join("a.rw2"), SizeClass::Grid, T0).unwrap();
         assert!(render::is_valid_avif(&bytes), "占位图也是合法 AVIF");
         assert_eq!(
             thumbs.read(cache::stats).unwrap().entries,
@@ -1450,7 +1476,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let thumbs = thumbs_db(dir.path());
         let missing = dir.path().join("gone.jpg");
-        assert!(render_now(&thumbs, &missing, SizeClass::Grid, T0).is_err());
+        assert!(render_now_test(&thumbs, &missing, SizeClass::Grid, T0).is_err());
     }
 
     #[test]
@@ -1464,8 +1490,8 @@ mod tests {
         write_jpeg(&b.join("same.jpg"), 300, 240);
         let thumbs = thumbs_db(dir.path());
 
-        let a_bytes = render_now(&thumbs, &a.join("same.jpg"), SizeClass::Grid, T0).unwrap();
-        let b_bytes = render_now(&thumbs, &b.join("same.jpg"), SizeClass::Grid, T0).unwrap();
+        let a_bytes = render_now_test(&thumbs, &a.join("same.jpg"), SizeClass::Grid, T0).unwrap();
+        let b_bytes = render_now_test(&thumbs, &b.join("same.jpg"), SizeClass::Grid, T0).unwrap();
         assert_ne!(a_bytes, b_bytes, "不同目录的同名文件不能撞缓存");
     }
 
@@ -1476,9 +1502,9 @@ mod tests {
         write_jpeg(&file, 1200, 800);
         let thumbs = thumbs_db(dir.path());
 
-        render_now(&thumbs, &file, SizeClass::Grid, T0).unwrap();
+        render_now_test(&thumbs, &file, SizeClass::Grid, T0).unwrap();
         assert!(
-            render_now(&thumbs, &file, SizeClass::Screen, T0).is_err(),
+            render_now_test(&thumbs, &file, SizeClass::Screen, T0).is_err(),
             "thumbs.db 只存 384；1920 走 FullCache"
         );
         assert_eq!(thumbs.read(cache::stats).unwrap().entries, 1);

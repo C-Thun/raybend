@@ -387,14 +387,27 @@ pub fn execute_checked(
     check: impl Fn() -> Result<()>,
     suffix: &str,
 ) -> Result<Publication> {
-    execute_checked_with_profiles(source, captured, preset, naming, metadata, sequence, lens, lut, check, suffix,
-        |_, _| Err(fail("精确导出引用的自定义 ICC 无法解析")))
+    // 没有色彩上下文的调用方（测试 / 例子）继续走 legacy：合成出来的内嵌 ICC 没有解析器可用。
+    execute_impl(source, captured, preset, naming, metadata, sequence, lens, lut, check, suffix,
+        None, |_, _| Err(fail("精确导出引用的自定义 ICC 无法解析")))
 }
 
 pub fn execute_checked_with_profiles(
     source: &Path, captured: &VariantSnapshot, preset: &Preset, naming: &Naming, metadata: &Metadata,
     sequence: u64, lens: Option<&crate::develop::lens::LensCorrection>, lut: Option<&crate::develop::lut::LutChain>,
     check: impl Fn() -> Result<()>, suffix: &str,
+    defaults: &crate::color::defaults::ColorDefaults,
+    profile: impl FnMut(&crate::color::ProfileId, crate::color::icc::IccRole) -> Result<crate::color::icc::RgbIcc>,
+) -> Result<Publication> {
+    execute_impl(source, captured, preset, naming, metadata, sequence, lens, lut, check, suffix, Some(defaults), profile)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_impl(
+    source: &Path, captured: &VariantSnapshot, preset: &Preset, naming: &Naming, metadata: &Metadata,
+    sequence: u64, lens: Option<&crate::develop::lens::LensCorrection>, lut: Option<&crate::develop::lut::LutChain>,
+    check: impl Fn() -> Result<()>, suffix: &str,
+    defaults: Option<&crate::color::defaults::ColorDefaults>,
     mut profile: impl FnMut(&crate::color::ProfileId, crate::color::icc::IccRole) -> Result<crate::color::icc::RgbIcc>,
 ) -> Result<Publication> {
     check()?;
@@ -407,8 +420,10 @@ pub fn execute_checked_with_profiles(
         return Ok(Publication::Skipped(target));
     }
     let target = resolve_output(&preset.output_color, &mut profile)?;
-    let bytes = if captured.stack.color.is_some() {
-        let image = super::render_working_for_preset(source, captured, lens, lut, preset, &mut profile)?;
+    // 生效色彩状态：定稿里冻结的那份优先，没有就自动解析合成一份（只进程内用）。
+    let effective = crate::color::input::effective_color_or_frozen(source, captured.stack.color.as_ref(), defaults);
+    let bytes = if effective.is_some() {
+        let image = super::render_working_for_preset(source, captured, lens, lut, preset, defaults.unwrap_or(&crate::color::defaults::ColorDefaults::default()), &mut profile)?;
         encode_working(&image, &preset.format, preset.quality, metadata, &target)?
     } else {
         let image = super::render_for_preset(source, captured, lens, lut, preset)?;
@@ -475,7 +490,7 @@ mod tests {
         let reads = std::cell::Cell::new(0);
         std::fs::create_dir(dir.path().join("输出")).unwrap();
         let publication = execute_checked_with_profiles(&source, &snapshot, &preset, &Naming::default(), &Metadata::default(), 1,
-            None, None, || Ok(()), "", |id, role| {
+            None, None, || Ok(()), "", &crate::color::defaults::ColorDefaults::default(), |id, role| {
                 reads.set(reads.get() + 1); assert_eq!(id, input.id()); assert_eq!(role, crate::color::icc::IccRole::PhotoInput); Ok(input.clone())
             }).unwrap();
         assert_eq!(reads.get(), 1);
@@ -488,7 +503,7 @@ mod tests {
         for (a, e) in actual.as_raw().iter().zip(expected.iter().flatten()) { assert!(a.abs_diff(*e) <= 32, "{a} vs {e}"); }
         let before = std::fs::read_dir(dir.path().join("输出")).unwrap().count();
         assert!(execute_checked_with_profiles(&source, &snapshot, &preset, &Naming::default(), &Metadata::default(), 1,
-            None, None, || Ok(()), "", |_, _| Ok(crate::color::icc::srgb_icc().unwrap())).is_err());
+            None, None, || Ok(()), "", &crate::color::defaults::ColorDefaults::default(), |_, _| Ok(crate::color::icc::srgb_icc().unwrap())).is_err());
         assert_eq!(std::fs::read_dir(dir.path().join("输出")).unwrap().count(), before);
     }
     #[test]

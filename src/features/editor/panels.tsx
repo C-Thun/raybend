@@ -438,7 +438,7 @@ function ColorManagementTab(props: { store: EditorStore; enabled: boolean; hasPh
       </div>
       <div class="rounded-ui bg-surface-bar p-3">
         <div class="font-semibold text-fg-1">{t("editor.colorManagement.working")}</div>
-        <p class="mt-1 text-fg-2">{t(color() ? "editor.colorManagement.linear" : "editor.colorManagement.legacy")}</p>
+        <p class="mt-1 text-fg-2">{t("editor.colorManagement.linear")}</p>
       </div>
       <div class="rounded-ui bg-surface-bar p-3">
         <div class="font-semibold text-fg-1">{t("editor.colorManagement.display")}</div>

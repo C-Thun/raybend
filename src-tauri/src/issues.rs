@@ -323,6 +323,7 @@ fn ensure_snapshots<R: Runtime>(
                 raybend::thumbnail::render::EncodeFormat::Avif,
                 priority,
             ),
+            &crate::color_profiles::defaults(app).map_err(|error| error.to_string())?,
             |id, role| crate::color_profiles::resolve(app, id, role),
         )
         .map_err(|error| error.to_string())?

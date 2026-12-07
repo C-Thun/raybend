@@ -34,7 +34,7 @@ fn color_profile_and_batch_review_keys_match_contract() {
     assert_eq!(keys_of_value(&library),contract_keys("ColorProfileLibrary"));
     let import=ProfileImportDto {library,imported:1,duplicates:0,restored:0,skipped:vec![]};
     assert_eq!(keys_of_value(&import),contract_keys("ColorProfileImport"));
-    let review=crate::color_batch::Review {token:"1".into(),selected:1,applicable:1,existing:0,skipped:vec![],profile_name:Some("摄影棚".into())};
+    let review=crate::color_batch::Review {token:"1".into(),selected:1,applicable:1,existing:0,automatic:1,skipped:vec![],profile_name:Some("摄影棚".into())};
     assert_eq!(keys_of_value(&review),contract_keys("ColorBatchReview"));
 }
 

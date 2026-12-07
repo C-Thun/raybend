@@ -186,7 +186,8 @@ pub fn encode_avif_with_metadata(rgb: &[u8], width:u32,height:u32,quality:u8,exi
 // v20: 控制点权重改「亮度 × 色相」两个独立区间（感知域 Y′CbCr），容差数值域 100..1000。
 // v21: V2 area 层链改为 f32 工作域求值，不再经过 16bit / 0..1 中转。
 // v22: 控制点拆成两个手柄（core = 100% 范围，delta = 过渡差值），权重口径随之改变。
-pub const PIPELINE_VERSION: u32 = 22;
+// v23: 未固化色彩的照片也走 V2（渲染时合成生效色彩状态，不落库）—— 旧的 legacy 渲染缓存必须作废。
+pub const PIPELINE_VERSION: u32 = 23;
 
 /// 缩略图尺度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
@@ -273,11 +274,11 @@ impl SizeClass {
 #[must_use]
 pub const fn render_sig(size: SizeClass) -> &'static str {
     match size {
-        SizeClass::Grid => "avif-q80-grid-v22-embedded-v1",
-        SizeClass::Screen => "avif-q90-screen-v22",
+        SizeClass::Grid => "avif-q80-grid-v23-embedded-v1",
+        SizeClass::Screen => "avif-q90-screen-v23",
         // 真身档不走 `thumbs.db`（9MB/张的 JPEG 靠库内 `cache/full/<资产>/` 管），
         // 这个签名只是让本函数保持全函数；真身档自己的键在 `FullCache` 里（含管线版本）。
-        SizeClass::Full => "jpeg-q92-full-v22",
+        SizeClass::Full => "jpeg-q92-full-v23",
     }
 }
 
@@ -289,9 +290,9 @@ pub const fn render_sig(size: SizeClass) -> &'static str {
 #[must_use]
 pub const fn render_sig_source(size: SizeClass) -> &'static str {
     match size {
-        SizeClass::Grid => "jpeg-q82-grid-v22-embedded-v1",
-        SizeClass::Screen => "jpeg-q82-screen-v22",
-        SizeClass::Full => "jpeg-q92-full-v22",
+        SizeClass::Grid => "jpeg-q82-grid-v23-embedded-v1",
+        SizeClass::Screen => "jpeg-q82-screen-v23",
+        SizeClass::Full => "jpeg-q92-full-v23",
     }
 }
 
@@ -488,13 +489,14 @@ pub fn render_file_with_edit_and_lut(
     lut: Option<&crate::develop::lut::LutChain>,
     format: EncodeFormat,
 ) -> Result<Option<Thumb>> {
-    render_file_with_profiles(
+    render_file_impl(
         path,
         size,
         edit,
         lens,
         lut,
         RenderOptions::new(format, crate::raw::DecodePriority::Normal),
+        None,
         |id, _| {
             Err(Error::Unsupported(format!("缩略图缺少输入 ICC：{}", id.as_str())))
         },
@@ -502,21 +504,44 @@ pub fn render_file_with_edit_and_lut(
 }
 
 /// The same preview/cache entry point resolves frozen V2 color before resizing.
+///
+/// `defaults` 给了**生效色彩状态**的合成能力（第四轮排查 M2）：栈里没固化色彩的照片
+/// 也按自动解析走 V2。库外（import）与 SOOC 预览**不传**它 —— 那两条路要的是
+/// 「最快出现」与「相机直出原图」，不能多一次读文件与 f32 解码（`AGENTS.md` §2.24）。
 pub fn render_file_with_profiles(
     path: &Path, size: SizeClass, edit: Option<&DevelopStack>,
     lens: Option<&crate::develop::lens::LensCorrection>, lut: Option<&crate::develop::lut::LutChain>,
     options: RenderOptions,
+    defaults: &crate::color::defaults::ColorDefaults,
     profile: impl FnMut(&crate::color::ProfileId, crate::color::icc::IccRole) -> Result<crate::color::icc::RgbIcc>,
 ) -> Result<Option<Thumb>> {
-    if let Some(stack) = edit && let Some(color) = &stack.color {
+    render_file_impl(path, size, edit, lens, lut, options, Some(defaults), profile)
+}
+
+fn render_file_impl(
+    path: &Path, size: SizeClass, edit: Option<&DevelopStack>,
+    lens: Option<&crate::develop::lens::LensCorrection>, lut: Option<&crate::develop::lut::LutChain>,
+    options: RenderOptions,
+    defaults: Option<&crate::color::defaults::ColorDefaults>,
+    profile: impl FnMut(&crate::color::ProfileId, crate::color::icc::IccRole) -> Result<crate::color::icc::RgbIcc>,
+) -> Result<Option<Thumb>> {
+    // 生效色彩状态：栈里冻结的那份优先，没有就自动解析合成一份（只进程内用，不落库）。
+    // 合成失败（未标记位图要求指定输入 / 含透明通道 / RAW 拿不到相机矩阵）→ 回 legacy。
+    let effective = crate::color::input::effective_color_or_frozen(
+        path,
+        edit.and_then(|stack| stack.color.as_ref()),
+        defaults,
+    );
+    if let Some(color) = effective {
+        let stack = edit.cloned().unwrap_or_default();
         let mut clock = RenderClock::new();
-        let (source, shot) = crate::display::output::decode_working_source(path, color, profile, options.decode_priority)?;
+        let (source, shot) = crate::display::output::decode_working_source(path, &color, profile, options.decode_priority)?;
         let decode_ms = clock.lap();
         let edge = source_input_edge(size, source.dimensions(), stack.geometry);
         let source = crate::develop::working::WorkingReferenceImage::from_working(source.into_downscaled(edge))
             .map_err(|e| Error::Unsupported(e.to_string()))?;
         let scale_ms = clock.lap();
-        let working = crate::display::output::render_working(&source, stack, lens, shot, lut, 0)?;
+        let working = crate::display::output::render_working(&source, &stack, &color, lens, shot, lut, 0)?;
         let develop_ms = clock.lap();
         let target = crate::color::icc::srgb_icc().map_err(|e| Error::Unsupported(e.to_string()))?;
         let (w, h) = working.dimensions();

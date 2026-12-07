@@ -445,13 +445,16 @@ fn verify_capture(path: &Path, captured: &VariantSnapshot, lut: Option<&crate::d
 pub fn render_working_captured(
     path: &Path, captured: &VariantSnapshot, lens: Option<&crate::develop::lens::LensCorrection>,
     lut: Option<&crate::develop::lut::LutChain>, max_edge: u32,
+    defaults: &crate::color::defaults::ColorDefaults,
     profile: impl FnMut(&crate::color::ProfileId, crate::color::icc::IccRole) -> Result<crate::color::icc::RgbIcc>,
 ) -> Result<crate::color::working::WorkingImage> {
     verify_capture(path, captured, lut, max_edge)?;
-    let color = captured.stack.color.as_ref().ok_or_else(|| Error::Unsupported("定稿不属于新版色彩管线".into()))?;
-    let (working, shot) = crate::display::output::decode_working_source(path, color, profile, crate::raw::DecodePriority::Low)?;
+    // 生效色彩状态：定稿里冻结的那份优先，没有就自动解析合成一份（只进程内用）。
+    let color = crate::color::input::effective_color(path, captured.stack.color.as_ref(), defaults)
+        .ok_or_else(|| Error::Unsupported("这张照片无法自动解析输入色彩".into()))?;
+    let (working, shot) = crate::display::output::decode_working_source(path, &color, profile, crate::raw::DecodePriority::Low)?;
     let source = crate::develop::working::WorkingReferenceImage::from_working(working).map_err(|e| Error::Unsupported(e.to_string()))?;
-    let image = crate::display::output::render_working(&source, &captured.stack, lens, shot, lut, max_edge)?;
+    let image = crate::display::output::render_working(&source, &captured.stack, &color, lens, shot, lut, max_edge)?;
     check_source(path, captured)?;
     Ok(image)
 }
@@ -504,10 +507,11 @@ pub fn render_working_for_preset(
     path: &Path, captured: &VariantSnapshot,
     lens: Option<&crate::develop::lens::LensCorrection>, lut: Option<&crate::develop::lut::LutChain>,
     preset: &Preset,
+    defaults: &crate::color::defaults::ColorDefaults,
     profile: impl FnMut(&crate::color::ProfileId, crate::color::icc::IccRole) -> Result<crate::color::icc::RgbIcc>,
 ) -> Result<crate::color::working::WorkingImage> {
     validate_size(preset)?;
-    let image = render_working_captured(path, captured, lens, lut, 0, profile)?;
+    let image = render_working_captured(path, captured, lens, lut, 0, defaults, profile)?;
     let edge = preset_max_edge(image.dimensions(), preset)?;
     Ok(image.into_downscaled(edge))
 }

@@ -232,8 +232,7 @@ pub fn inspect_bitmap(bytes: &[u8]) -> Result<BitmapDescription,BitmapColorError
 
 /// Resolve a new input choice in a background preparation task. Frozen states
 /// never call this on replay; they retain their exact source identity.
-pub fn prepare_source(path: &std::path::Path, defaults: &super::defaults::ColorDefaults, assigned: Option<&RgbIcc>) -> crate::Result<super::PhotoColorState> {
-    let error = |e: BitmapColorError| crate::Error::Unsupported(e.to_string());
+pub fn prepare_source(path: &std::path::Path, defaults: &super::defaults::ColorDefaults, assigned: Option<&RgbIcc>) -> crate::Result<super::PhotoColorState> {    let error = |e: BitmapColorError| crate::Error::Unsupported(e.to_string());
     if crate::media::kind::kind_of_file(&path.to_string_lossy()) == crate::media::kind::MediaKind::Raw {
         if assigned.is_some() { return Err(crate::Error::Unsupported("RGB ICC 不能指定到 RAW 相机数据".into())); }
         let matrix_id = crate::raw::worker::shared().lock().unwrap_or_else(|e|e.into_inner())
@@ -251,10 +250,182 @@ pub fn prepare_source(path: &std::path::Path, defaults: &super::defaults::ColorD
     }
 }
 
+/// **渲染入口的生效色彩状态**（第四轮排查 M2）。
+///
+/// 栈里冻结的那份**逐字优先**（它就是用户的显式选择）；没有就按自动解析合成一份
+/// （`prepare_source`，不指定输入配置），让未固化色彩的照片也走 V2。
+///
+/// * **合成结果只在进程内用** —— 绝不写回编辑栈 / 侧车 / 定稿哈希 / schema 版本。
+/// * **合成会失败**：未标记位图配上「必须指定输入」、含透明通道的位图、
+///   RAW worker 拿不到相机矩阵。失败返回 `None`，调用方**继续走 legacy**，
+///   不把照片变成不可编辑。
+/// * 合成要读原文件（位图）或问一次 RAW worker，所以按 `路径 + 源签名` 缓存；
+///   只缓存成功，失败每次重试（文件被覆盖保存后签名会变，缓存自然失效）。
+pub fn effective_color(
+    path: &std::path::Path,
+    frozen: Option<&super::PhotoColorState>,
+    defaults: &super::defaults::ColorDefaults,
+) -> Option<super::PhotoColorState> {
+    if let Some(frozen) = frozen {
+        return Some(frozen.clone());
+    }
+    let signature = crate::media::source::source_signature(path).ok()?;
+    if let Some(hit) = synthesized_cache::get(path, &signature) {
+        return Some(hit);
+    }
+    match prepare_source(path, defaults, None) {
+        Ok(color) => {
+            synthesized_cache::put(path, signature, color.clone());
+            Some(color)
+        }
+        Err(error) => {
+            // 诊断要留痕：这张照片为什么还在 legacy。
+            log::debug!("[color] 自动解析失败，继续走 legacy：{}（{error}）", path.display());
+            None
+        }
+    }
+}
+
+/// 渲染入口的**生效色彩状态**，同时照顾「没有色彩上下文」的调用方。
+///
+/// `defaults` 为 `None` 时**只认栈里冻结的那份**（测试 / 例子 / 库外那条路没有设备默认规则可读），
+/// 但栈里有冻结色彩就仍然走 V2 —— 冻结状态是用户自己的选择，与合成无关。
+pub fn effective_color_or_frozen(
+    path: &std::path::Path,
+    frozen: Option<&super::PhotoColorState>,
+    defaults: Option<&super::defaults::ColorDefaults>,
+) -> Option<super::PhotoColorState> {
+    match frozen {
+        Some(frozen) => Some(frozen.clone()),
+        None => defaults.and_then(|defaults| effective_color(path, None, defaults)),
+    }
+}
+
+/// 合成色彩状态的进程内缓存。键 = 路径 + 源签名（大小 + mtime + 文件身份）。
+mod synthesized_cache {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, OnceLock};
+
+    use super::super::PhotoColorState;
+
+    /// 满了就整体清空（不做 LRU）—— 签名键本身就防了脏读，容量只是防失控。
+    const LIMIT: usize = 4096;
+
+    type Slot = Mutex<BTreeMap<(PathBuf, String), PhotoColorState>>;
+
+    fn slot() -> &'static Slot {
+        static SLOT: OnceLock<Slot> = OnceLock::new();
+        SLOT.get_or_init(|| Mutex::new(BTreeMap::new()))
+    }
+
+    pub(super) fn get(path: &Path, signature: &str) -> Option<PhotoColorState> {
+        slot()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&(path.to_path_buf(), signature.to_string()))
+            .cloned()
+    }
+
+    pub(super) fn put(path: &Path, signature: String, color: PhotoColorState) {
+        let mut guard = slot().lock().unwrap_or_else(|error| error.into_inner());
+        if guard.len() >= LIMIT {
+            guard.clear();
+        }
+        guard.insert((path.to_path_buf(), signature), color);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::{ExtendedColorType, ImageEncoder};
+
+    /// 写一张没有内嵌 ICC 的普通 JPEG（自动解析会落到「假定 sRGB」）。
+    fn plain_jpeg(path: &std::path::Path) {
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .write_image(&image::RgbImage::from_pixel(8, 6, image::Rgb([90, 60, 30])), 8, 6, ExtendedColorType::Rgb8)
+            .unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn frozen_state_wins_and_never_touches_the_file() {
+        // 冻结状态逐字返回 —— 路径根本不存在也不会去读（证明没走合成）。
+        let frozen = super::super::PhotoColorState::new_pipeline(SourceColor::TaggedSrgb);
+        let resolved = effective_color(
+            std::path::Path::new("/definitely/not/here.jpg"),
+            Some(&frozen),
+            &super::super::defaults::ColorDefaults::default(),
+        );
+        assert_eq!(resolved, Some(frozen));
+    }
+
+    #[test]
+    fn an_unfrozen_photo_gets_a_synthesized_state_and_never_fails_silently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("未固化.jpg");
+        plain_jpeg(&path);
+        let defaults = super::super::defaults::ColorDefaults::default();
+        let resolved = effective_color(&path, None, &defaults).expect("未标记 JPEG 应当能自动解析");
+        assert_eq!(resolved.source, SourceColor::AssumedSrgb);
+        assert!(resolved.validate_frozen().is_ok(), "合成出来的必须是冻结状态（不能是 Auto）");
+        // 第二次走缓存：同一个路径 + 同一个签名，结论一致。
+        assert_eq!(effective_color(&path, None, &defaults), Some(resolved));
+    }
+
+    #[test]
+    fn synthesis_failure_returns_none_so_the_photo_stays_on_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("必须指定.jpg");
+        plain_jpeg(&path);
+        let defaults = super::super::defaults::ColorDefaults {
+            untagged_input: super::super::defaults::UntaggedInput::RequireAssignment,
+            ..Default::default()
+        };
+        assert_eq!(effective_color(&path, None, &defaults), None, "合成失败要回 legacy，不能报错");
+        // 缓存只存成功：失败不落缓存，所以改回默认规则后立刻能解析。
+        assert!(effective_color(&path, None, &super::super::defaults::ColorDefaults::default()).is_some());
+    }
+
+    #[test]
+    fn a_missing_file_never_serves_a_stale_cached_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("会被删掉.jpg");
+        plain_jpeg(&path);
+        let defaults = super::super::defaults::ColorDefaults::default();
+        assert!(effective_color(&path, None, &defaults).is_some());
+        std::fs::remove_file(&path).unwrap();
+        // 签名算不出来就不能命中缓存 —— 宁可不合成，也不拿旧结论冒充。
+        assert_eq!(effective_color(&path, None, &defaults), None);
+    }
+
+    #[test]
+    fn without_defaults_only_a_frozen_state_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("无默认规则.jpg");
+        plain_jpeg(&path);
+        assert_eq!(effective_color_or_frozen(&path, None, None), None);
+        let frozen = super::super::PhotoColorState::new_pipeline(SourceColor::AssumedSrgb);
+        assert_eq!(effective_color_or_frozen(&path, Some(&frozen), None), Some(frozen));
+    }
+
+    #[test]
+    fn synthesizing_never_changes_the_stack_or_its_hash() {
+        // M2 的硬约束：合成只在进程内，不写 `color_state`、不改 `profile_hash` / schema 版本。
+        let stack = crate::store::develop::DevelopStack::default();
+        assert!(stack.color.is_none());
+        assert_eq!(crate::store::issues::profile_schema_version(&stack), 1);
+        let before = crate::store::issues::profile_hash(&stack).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("不落库.jpg");
+        plain_jpeg(&path);
+        assert!(effective_color(&path, None, &super::super::defaults::ColorDefaults::default()).is_some());
+        assert!(stack.color.is_none(), "合成不许回写编辑栈");
+        assert_eq!(crate::store::issues::profile_schema_version(&stack), 1);
+        assert_eq!(crate::store::issues::profile_hash(&stack).unwrap(), before);
+    }
 
     #[test]
     fn grayscale_and_float_pixels_are_not_silently_reduced_to_eight_bits() {

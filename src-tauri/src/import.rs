@@ -693,8 +693,18 @@ fn consume_source_images<R: Runtime>(app: &AppHandle<R>, catalog: &std::sync::Ar
                     .library_thumbs(app, &repo)?;
                 // 只备缩略图那一档（384）—— 192 那一档 2026-10-11 取消，
                 // 胶片带直接用 384（`specs/thumbnail-tiers-and-import-memory.md`）
-                raybend::thumbnail::render_now(&db, &path, SizeClass::Grid, time::now_millis())
-                    .map_err(|e| e.to_string())?;
+                raybend::thumbnail::render_now(
+                    &db,
+                    &path,
+                    SizeClass::Grid,
+                    time::now_millis(),
+                    &crate::color_profiles::defaults(app).map_err(|e| e.to_string())?,
+                    {
+                        let handle = app.clone();
+                        move |id, role| crate::color_profiles::resolve(&handle, id, role)
+                    },
+                )
+                .map_err(|e| e.to_string())?;
             }
             catalog.ensure_current().map_err(|e| e.to_string())
         })();

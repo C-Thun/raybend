@@ -154,6 +154,7 @@ pub async fn external_task<R: Runtime>(
                                 },
                                 || prepared.catalog.ensure_current(),
                                 &prepared.suffix,
+                                &crate::color_profiles::defaults(&events)?,
                                 |id,role| crate::color_profiles::resolve(&events,id,role),
                             )
                             .map_err(|error| error.to_string())?;

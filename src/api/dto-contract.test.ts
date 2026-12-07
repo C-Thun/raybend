@@ -504,7 +504,7 @@ const LENS_PROFILE_KEYS = ["key", "maker", "model", "rectilinear", "focalMin", "
 const LENS_MATCH_KEYS = ["ready", "detected", "lensName", "focalMm", "candidates", "warnings"] as const;
 
 const KEY_TABLES = {
-  ColorBatchReview:checkKeys<ColorBatchReview,readonly ["token","selected","applicable","existing","skipped","profileName"]>(["token","selected","applicable","existing","skipped","profileName"]),
+  ColorBatchReview:checkKeys<ColorBatchReview,readonly ["token","selected","applicable","existing","automatic","skipped","profileName"]>(["token","selected","applicable","existing","automatic","skipped","profileName"]),
   ColorProfileEntry:checkKeys<ColorProfileEntry,readonly ["key","profileId","name","originalFilename","profileClass","builtIn","hidden","available"]>(["key","profileId","name","originalFilename","profileClass","builtIn","hidden","available"]),
   ColorProfileLibrary:checkKeys<ColorProfileLibrary,readonly ["entries"]>(["entries"]),
   ColorProfileImport:checkKeys<ColorProfileImport,readonly ["library","imported","duplicates","restored","skipped"]>(["library","imported","duplicates","restored","skipped"]),

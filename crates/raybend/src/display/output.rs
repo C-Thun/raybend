@@ -205,12 +205,12 @@ pub fn decode_working_source(
 pub fn render_working(
     source: &crate::develop::working::WorkingReferenceImage,
     stack: &DevelopStack,
+    color: &crate::color::PhotoColorState,
     lens: Option<&crate::develop::lens::LensCorrection>,
     decoded_as_shot_k: Option<f32>,
     lut: Option<&crate::develop::lut::LutChain>,
     max_edge: u32,
 ) -> Result<crate::color::working::WorkingImage> {
-    let color = stack.color.as_ref().ok_or_else(|| Error::Unsupported("高精度显影需要固化色彩状态".into()))?;
     stack.validate()?;
     color.validate_frozen().map_err(|e| Error::Unsupported(e.into()))?;
     let (params, curves) = parameters_and_curves(stack, decoded_as_shot_k)?;

@@ -2113,7 +2113,12 @@ struct SessionParams {
     session_id: u64,
     active_job: ActiveJob,
     pending_presentation: Option<PreparedPresentation>,
+    /// **生效**色彩状态（显式选择优先，否则是自动解析合成的那份）。
     color: Option<Arc<working_editor::Input>>,
+    /// 这张照片**自动解析**出来的那份（`SetPhoto` 时算一次）。
+    /// 参数任务带 `None`（撤销掉显式选择）时回退到它 —— 第四轮排查 M2：
+    /// 「没有显式色彩」不再等于 legacy，而是回到自动解析。
+    color_default: Option<Arc<working_editor::Input>>,
     nr_method: NrMethod,
     params: DevelopParams,
     curves: CurveSet,
@@ -2188,6 +2193,7 @@ impl Default for SessionParams {
             active_job: Arc::new(Mutex::new(None)),
             pending_presentation: None,
             color: None,
+            color_default: None,
             nr_method: NrMethod::Fast,
             params: DevelopParams::new(None),
             curves: CurveSet::identity(),
@@ -2521,6 +2527,7 @@ fn apply_command(
             cancel_active_job(&session.active_job);
             session.pending_presentation=None;
             context.cancel_prepared_images();
+            session.color_default = color.clone();
             session.color = color;
             let mut state = lock_state(shared);
             if state.photo_path != path {
@@ -2645,9 +2652,9 @@ fn apply_command(
             lut,
             geometry,
         } => {
-            // Frontend sends only the loaded photo's complete payload. Null is
-            // meaningful: undo can restore a legacy process version.
-            session.color = color;
+            // 前端只发当前照片的完整载荷。`None` 仍然有意义：撤销掉显式选择。
+            // 但它不再等于 legacy —— 回到这张照片自动解析出来的那份（第四轮排查 M2）。
+            session.color = color.or_else(|| session.color_default.clone());
             session.nr_method = nr_method;
             session.params = params;
             session.curves = curves;

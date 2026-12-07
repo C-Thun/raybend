@@ -21,7 +21,7 @@ export async function preparePhotoColor(path: string, profileId: string | null):
   return invoke("color_prepare_photo", {path,profileId});
 }
 
-export interface ColorBatchReview {token:string;selected:number;applicable:number;existing:number;skipped:string[];profileName:string|null}
+export interface ColorBatchReview {token:string;selected:number;applicable:number;existing:number;automatic:number;skipped:string[];profileName:string|null}
 export async function reviewPhotoColors(repositoryId:string,assetIds:number[],profileId:string|null):Promise<ColorBatchReview> {
   const {invoke}=await import("@tauri-apps/api/core");return invoke("color_batch_review",{repositoryId,assetIds,profileId});
 }

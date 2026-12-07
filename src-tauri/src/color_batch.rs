@@ -38,7 +38,11 @@ pub struct Review {
     pub token: String,
     pub selected: usize,
     pub applicable: usize,
+    /// 已**记录**输入配置（`develop_stacks.color_state` 非空）的张数。
     pub existing: usize,
+    /// 只靠**自动解析**（没记录过输入配置）的张数 —— 第四轮排查 M2 之后
+    /// 这批照片也有生效色彩状态，但批量指定仍然会写入显式选择。
+    pub automatic: usize,
     pub skipped: Vec<String>,
     pub profile_name: Option<String>,
 }
@@ -162,6 +166,7 @@ pub async fn color_batch_review<R: Runtime>(
             selected: ids.len(),
             applicable: entries.len(),
             existing,
+            automatic: entries.len().saturating_sub(existing),
             skipped,
             profile_name,
         };

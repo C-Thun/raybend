@@ -139,7 +139,17 @@ pub async fn thumb_get<R: Runtime>(
                             raybend::raw::DecodePriority::Normal,
                         )
                     }
-                    (None, Some(db)) => render_now(&db, Path::new(&path), size, now),
+                    (None, Some(db)) => render_now(
+                        &db,
+                        Path::new(&path),
+                        size,
+                        now,
+                        &crate::color_profiles::defaults(&handle)?,
+                        {
+                            let handle = handle.clone();
+                            move |id, role| crate::color_profiles::resolve(&handle, id, role)
+                        },
+                    ),
                     (None, None) => render_source(Path::new(&path), size).map(|thumb| thumb.data),
                 }
             }
@@ -292,6 +302,7 @@ pub(crate) fn render_profile_pixels<R: Runtime>(
                 raybend::thumbnail::render::EncodeFormat::Avif,
                 decode_priority,
             ),
+            &crate::color_profiles::defaults(app).map_err(|e| raybend::Error::Unsupported(e))?,
             |id, role| crate::color_profiles::resolve(app, id, role))
     })
 }
@@ -484,6 +495,7 @@ fn render_profile_cached_cancellable<R: Runtime>(
             raybend::thumbnail::render::EncodeFormat::Avif,
             decode_priority,
         ),
+        &crate::color_profiles::defaults(app)?,
         |id, role| crate::color_profiles::resolve(app, id, role),
     )
     .map_err(|e| e.to_string())?
@@ -604,6 +616,7 @@ pub(crate) fn render_full_cached<R: Runtime>(
             raybend::thumbnail::render::EncodeFormat::Jpeg,
             decode_priority,
         ),
+        &crate::color_profiles::defaults(app)?,
         |id, role| crate::color_profiles::resolve(app, id, role),
     )
     .map_err(|e| e.to_string())?

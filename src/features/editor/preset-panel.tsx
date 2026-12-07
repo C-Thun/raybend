@@ -721,7 +721,6 @@ export function PresetPanel(props: PresetPanelProps): JSX.Element {
                       "bg-state-selected font-semibold text-fg-1": on(),
                       "bg-surface-bar text-fg-2": !on(),
                     }}
-                    disabled={group === "colorManagement" && props.store.colorState() === null}
                     aria-pressed={on()}
                     onClick={() => {
                       setPresetGroups((current) =>

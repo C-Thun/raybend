@@ -54,7 +54,7 @@ fn render_one(
             .get_or_render(&key, || raybend::thumbnail::worker::render_source(path, size))
             .map(|thumb| thumb.data)
     } else {
-        render_now(db, path, size, now)
+        render_now(db, path, size, now, &raybend::color::defaults::ColorDefaults::default(), |_, _| Err(raybend::Error::Unsupported("探针没接 ICC".into())))
     }
 }
 
@@ -337,7 +337,7 @@ fn raw_concurrency(cache_dir: &std::path::Path, raws: &[PathBuf], now: i64) {
     let seq_db = ThumbsDb::open(&seq_dir, now).unwrap();
     let started = Instant::now();
     for path in &raws {
-        let _ = render_now(&seq_db, path, SizeClass::Grid, now);
+        let _ = render_now(&seq_db, path, SizeClass::Grid, now, &raybend::color::defaults::ColorDefaults::default(), |_, _| Err(raybend::Error::Unsupported("探针没接 ICC".into())));
     }
     let seq = ms(started.elapsed());
 
@@ -350,7 +350,7 @@ fn raw_concurrency(cache_dir: &std::path::Path, raws: &[PathBuf], now: i64) {
         for path in &raws {
             let db = &par_db;
             scope.spawn(move || {
-                let _ = render_now(db, path, SizeClass::Grid, now);
+                let _ = render_now(db, path, SizeClass::Grid, now, &raybend::color::defaults::ColorDefaults::default(), |_, _| Err(raybend::Error::Unsupported("探针没接 ICC".into())));
             });
         }
     });

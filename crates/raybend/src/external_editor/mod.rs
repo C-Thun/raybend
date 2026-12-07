@@ -194,7 +194,8 @@ pub fn write_tiff_checked(
     check_session: impl Fn() -> Result<()>,
     suffix: &str,
 ) -> Result<PathBuf> {
-    write_tiff_checked_with_profiles(source,captured,directory,metadata,lens,lut,cancel,phase,check_session,suffix,|_,_| Err(Error::Unsupported("外部编辑传递引用的输入 ICC 不可用".into())))
+    // 没有色彩上下文的调用方（测试 / 例子）继续走 legacy：合成出来的内嵌 ICC 没有解析器可用。
+    write_tiff_impl(source,captured,directory,metadata,lens,lut,cancel,phase,check_session,suffix,None,|_,_| Err(Error::Unsupported("外部编辑传递引用的输入 ICC 不可用".into())))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -203,6 +204,19 @@ pub fn write_tiff_checked_with_profiles(
     metadata: &crate::export::metadata::Metadata,
     lens: Option<&crate::develop::lens::LensCorrection>, lut: Option<&crate::develop::lut::LutChain>,
     cancel: &AtomicBool, phase: impl Fn(&str), check_session: impl Fn() -> Result<()>, suffix: &str,
+    defaults: &crate::color::defaults::ColorDefaults,
+    profile: impl FnMut(&crate::color::ProfileId,crate::color::icc::IccRole) -> Result<crate::color::icc::RgbIcc>,
+) -> Result<PathBuf> {
+    write_tiff_impl(source,captured,directory,metadata,lens,lut,cancel,phase,check_session,suffix,Some(defaults),profile)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_tiff_impl(
+    source: &Path, captured: &crate::export::VariantSnapshot, directory: &Path,
+    metadata: &crate::export::metadata::Metadata,
+    lens: Option<&crate::develop::lens::LensCorrection>, lut: Option<&crate::develop::lut::LutChain>,
+    cancel: &AtomicBool, phase: impl Fn(&str), check_session: impl Fn() -> Result<()>, suffix: &str,
+    defaults: Option<&crate::color::defaults::ColorDefaults>,
     profile: impl FnMut(&crate::color::ProfileId,crate::color::icc::IccRole) -> Result<crate::color::icc::RgbIcc>,
 ) -> Result<PathBuf> {
     check_session()?;
@@ -211,8 +225,10 @@ pub fn write_tiff_checked_with_profiles(
     }
     cancelled(cancel)?;
     phase("rendering");
-    let bytes = if captured.stack.color.is_some() {
-        let image=crate::export::render_working_captured(source,captured,lens,lut,0,profile)?;
+    // 生效色彩状态：定稿里冻结的那份优先，没有就自动解析合成一份（只进程内用）。
+    let effective = crate::color::input::effective_color_or_frozen(source, captured.stack.color.as_ref(), defaults);
+    let bytes = if effective.is_some() {
+        let image=crate::export::render_working_captured(source,captured,lens,lut,0,defaults.unwrap_or(&crate::color::defaults::ColorDefaults::default()),profile)?;
         cancelled(cancel)?; phase("writing");
         let target=crate::color::icc::srgb_icc().map_err(|e|Error::Unsupported(e.to_string()))?;
         crate::export::output::encode_working(&image,"tiff",90,metadata,&target)?
@@ -414,7 +430,7 @@ mod tests {
         snap.profile_hash=crate::store::issues::profile_hash(&snap.stack).unwrap();
         let cancel=AtomicBool::new(false);
         let path=write_tiff(&source,&snap,dir.path(),&Default::default(),None,None,&cancel,|_|{}).unwrap();
-        let working=crate::export::render_working_captured(&source,&snap,None,None,0,|_,_|Err(Error::Unsupported("unused".into()))).unwrap();
+        let working=crate::export::render_working_captured(&source,&snap,None,None,0,&crate::color::defaults::ColorDefaults::default(),|_,_|Err(Error::Unsupported("unused".into()))).unwrap();
         let expected=working.to_rgb16_flat(&crate::color::icc::srgb_icc().unwrap()).unwrap();
         let image=image::open(&path).unwrap();assert_eq!(image.color(),image::ColorType::Rgb16);
         assert_eq!(image.to_rgb16().as_raw(),&expected);

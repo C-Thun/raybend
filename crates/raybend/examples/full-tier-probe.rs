@@ -132,6 +132,7 @@ fn main() {
             raybend::thumbnail::render::EncodeFormat::Jpeg,
             raybend::raw::DecodePriority::Normal,
         ),
+        &raybend::color::defaults::ColorDefaults::default(),
         profile,
     )
         .expect("真身渲染")

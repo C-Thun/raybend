@@ -41,7 +41,14 @@ pub(super) fn saved<R: Runtime>(
         .read(|conn| raybend::store::develop::load(conn, asset.asset_id))
         .map_err(|e| e.to_string())?
         .color;
-    color.map(|color| prepare(app, color)).transpose()
+    // 生效色彩状态：栈里冻结的那份优先，没有就按设备默认规则自动解析合成一份
+    // （第四轮排查 M2）。合成失败 → `None` → 这张照片继续走 legacy，不变成不可编辑。
+    // **合成结果只在进程内用**，不写 `develop_stacks.color_state`、不写侧车、不改定稿哈希。
+    let defaults = crate::color_profiles::defaults(app)?;
+    let Some(state) = raybend::color::input::effective_color(path, color.as_ref(), &defaults) else {
+        return Ok(None);
+    };
+    prepare(app, state).map(Some)
 }
 
 pub(super) struct Cached {

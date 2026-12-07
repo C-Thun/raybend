@@ -650,6 +650,37 @@
 
 **参考**：geodesic matting / Lazy Snapping / Random Walker（`specs/editor-area.md` §4.8 有出处链接的清单）。
 
+### D15　编辑核心第四轮排查：本轮不做的优化项（2026-12-03 登记）
+
+> 崔总 2026-12-03：「本轮没做的部分，探知到需要优化的，记入 future 中不要忘记后面再补」。
+> 出处：`specs/最近对于这个程序的编辑核心逻辑已经做了好几轮优化了-帮忙再做一轮排查-看下这个系.md`（第四轮排查）。**本节只登记本轮不做、但已经确认存在**的项，
+> 每条写清「现在在哪、为什么贵、该往哪个方向走」。本轮**做**的项（降噪 f32 上 GPU、动态反差分析缓存与 1/4 图、
+> 几何并行、绑定组不每帧重建、参照帧按需、V2 变成默认、锐化上 GPU）不在这里。
+
+* **动态反差（局部色调）搬上 GPU** —— 现在是 CPU 全幅（`develop/local_tone.rs`），只要 `dynamicContrast > 0`
+  就让整幅掉出快速路。本轮只补「分析结果缓存 + 1/4 分析图」，**没有**把引导滤波搬上 compute。
+  方向：引导滤波（`GuidedModel::analyze`）搬 compute，分解出的低分辨率系数留在 GPU，`apply` 那一趟也在 GPU。
+  落点：`crates/raybend/src/develop/local_tone.rs` + `render/`（新 compute）。
+* **几何（裁切 / 旋转）搬上 GPU** —— 一旦确认裁切，整幅掉出快速路，每帧在 CPU 上重采样
+  （`develop/geometry.rs::apply_rgb`）。本轮只把它改成多线程。方向：更适合放进**顶点 / UV** 而不是逐像素 compute ——
+  视口已经有一份矩阵，可能只需要把「编辑后的输出尺寸」喂给 `Viewport`。开工前先设计。
+* **镜头校正搬上 compute** —— 镜头三根手动杆（畸变 / 暗角 / 色散）每动一下都要重建 neutral 源，
+  那是一次全幅 CPU 重采样（`develop/lens.rs::warp_rgb`）加整幅上传。方向：重采样 + 两次插值适合 compute。
+  优先级低于上面两项（它只影响 neutral 源的一次性重建，不影响其它滑杆）。
+* **neutral 源重建的内存峰值** —— 重建时同时驻留 warped / denoised / output 三份全幅 f32（24MP 单份约 288 MB）
+  加 f16 打包缓冲。方向：分块流式重建，或让 neutral 源直接在 GPU 上生成。
+* **影调表的差分上传** —— `render/tone.rs::GpuTone::set` 每次变化都把 8192×3 的表整张转 f16 并整张上传；
+  只改 uniform（增益 / 色度 / 高低偏移）时那张表并没有变。方向：按行差分，或把增益类参数彻底留在 uniform 里。
+* **直方图取数** —— `render/working_preview.rs::histogram_rgb8` 每次都 `downscaled_to(256)` 重新分配一张分析图，
+  再跑一遍完整管线（含镜头 / 降噪 / 层）。方向：分析图跟着源缓存一份。
+* **降噪 High（BM3D）GPU 移植** —— 已在 D3 登记；本轮无进展，继续挂在 D3。
+* **导出 / 定稿 / 缩略图渲染 GPU 化** —— 崔总 2026-10-31 明确接受留在 CPU，本轮不动。
+* **legacy 16bit 管线退役** —— 依赖「V2 变成默认」落地后清点调用方（`display/output.rs::render_linear`、
+  `export.rs::render_captured` / `render_for_preset`、`external_editor`、`pipeline.rs::render_develop16`）。
+  退役要单独排一个工作单元，别在改默认时顺手删。
+* **快速路判据里的 `nr_method != High`** —— 编辑器两条调用都传 `NrMethod::Fast`（High 走独立的 `high_preview`），
+  这个条件在编辑器里恒真。属于清理项，不影响性能。
+
 ---
 
 ## E. AI 能力

@@ -15,12 +15,17 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
-use raybend::develop::denoise::denoise_fast;
+use raybend::color::icc::srgb_icc;
+use raybend::color::working::WorkingImage;
+use raybend::develop::denoise::{NrMethod, denoise_fast};
+use raybend::develop::geometry::{CropRect, EditGeometry};
+use raybend::develop::working::WorkingReferenceImage;
 use raybend::develop::{AreaKind, AreaSpec, LayerStack};
 use raybend::develop::lens::{LensMap, warp_lens};
 use raybend::develop::{
     CurveSet, DevelopParams, DevelopPlans, DevelopStages, LinearImage, render_develop, render_rgb8,
 };
+use raybend::display::output::render_working_params;
 
 fn synthetic(width: u32, height: u32) -> LinearImage {
     let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
@@ -110,6 +115,74 @@ fn time_with(
     for _ in 0..runs {
         let start = Instant::now();
         let out = render_develop(source, params, curves, stages);
+        total += start.elapsed();
+        std::hint::black_box(&out);
+    }
+    let average = total / runs;
+    let pixels = u64::from(source.width) * u64::from(source.height);
+    #[allow(clippy::cast_precision_loss)]
+    let megapixels = pixels as f64 / 1_000_000.0;
+    #[allow(clippy::cast_precision_loss)]
+    let millis = average.as_secs_f64() * 1000.0;
+    println!(
+        "{label:<44} {:>7.2} MP   {millis:>8.1} ms   {:.1} ms/MP",
+        megapixels,
+        millis / megapixels
+    );
+}
+
+/// 与 [`synthetic`] **同一张渐变**，只是放进 V2 的 f32 工作域（线性 sRGB → Rec.2020）。
+///
+/// 两边用同一份源，才能把「legacy vs V2」的差异归到管线而不是输入。
+fn synthetic_working(width: u32, height: u32) -> WorkingReferenceImage {
+    let mut rgb = Vec::with_capacity((width as usize) * (height as usize));
+    for y in 0..height {
+        for x in 0..width {
+            #[allow(clippy::cast_precision_loss)]
+            let r = ((x as f32) / (width as f32)).clamp(0.0, 1.0);
+            #[allow(clippy::cast_precision_loss)]
+            let g = ((y as f32) / (height as f32)).clamp(0.0, 1.0);
+            let b = ((r + g) / 2.0).clamp(0.0, 1.0);
+            rgb.push([r, g, b]);
+        }
+    }
+    WorkingReferenceImage::from_working(
+        WorkingImage::from_linear_srgb(width, height, rgb).expect("形状对得上"),
+    )
+    .expect("工作参考图")
+}
+
+/// V2 配方出来的图 → 8bit sRGB（与 legacy 的 `render_develop` 同一个口径）。
+fn working_rgb8(image: &raybend::color::working::WorkingImage) -> Vec<u8> {
+    image
+        .to_rgb16_flat(&srgb_icc().expect("sRGB ICC"))
+        .expect("V2 转 8bit")
+        .into_iter()
+        .map(|value| ((u32::from(value) + 128) / 257) as u8)
+        .collect()
+}
+
+/// 量一趟 V2 离线配方（`render_working_params`）—— 口径与 legacy 的 [`time_with`] 一致。
+///
+/// 故意走**离线配方**而不是编辑器的快速路：快速路的影调表在 GPU 上，这里量的是
+/// 「一旦掉出快速路要付多少」，也就是排查里那几个掉出条件的真实代价。
+fn time_working(
+    label: &str,
+    source: &WorkingReferenceImage,
+    params: &DevelopParams,
+    curves: &CurveSet,
+    geometry: Option<EditGeometry>,
+) {
+    let run = || {
+        render_working_params(source, params, curves, NrMethod::Fast, None, None, geometry, 0, None)
+            .expect("V2 配方")
+    };
+    let _ = run();
+    let runs = 3;
+    let mut total = std::time::Duration::ZERO;
+    for _ in 0..runs {
+        let start = Instant::now();
+        let out = run();
         total += start.elapsed();
         std::hint::black_box(&out);
     }
@@ -294,6 +367,109 @@ fn main() {
         small.height,
         start.elapsed().as_secs_f64() * 1000.0
     );
+
+    /* ── 第四轮排查 M1：V2 与 legacy 的同参数对照 ─────────────────────
+     *
+     * 量的是「掉出 GPU 快速路要付多少」。五个场景对应排查里的五个问题：
+     * ① 默认参数下两条路的耗时与像素差（M2 的风险量）；
+     * ② 降噪（F3：V2 走 CPU，legacy 走 GPU 小波）；
+     * ③ 动态反差（F4：分析每帧全幅重算）；
+     * ④ 裁切（F2：一旦确认就永久掉出）；
+     * ⑤ 锐化（F2 / M7：本轮要搬上 GPU）。
+     */
+    println!("\n── V2（f32 工作域）与 legacy 同参数对照（第四轮排查 M1）──");
+    let working_full = synthetic_working(6000, 4000);
+    let tone_only = params(&[("exposure", 0.5), ("contrast", 40.0)]);
+    time_with(
+        "legacy · 6000×4000 · 曝光+反差",
+        &full,
+        &tone_only,
+        &curves,
+        &DevelopStages::default(),
+    );
+    time_working(
+        "V2 · 6000×4000 · 曝光+反差",
+        &working_full,
+        &tone_only,
+        &curves,
+        None,
+    );
+    {
+        let legacy = render_develop(&full, &tone_only, &curves, &DevelopStages::default());
+        let v2 = working_rgb8(
+            &render_working_params(
+                &working_full,
+                &tone_only,
+                &curves,
+                NrMethod::Fast,
+                None,
+                None,
+                None,
+                0,
+                None,
+            )
+            .expect("V2 配方"),
+        );
+        let max = legacy
+            .iter()
+            .zip(v2.iter())
+            .fold(0_i32, |max, (a, b)| max.max((i32::from(*a) - i32::from(*b)).abs()));
+        let mean = legacy
+            .iter()
+            .zip(v2.iter())
+            .map(|(a, b)| f64::from((i32::from(*a) - i32::from(*b)).abs()))
+            .sum::<f64>()
+            / (legacy.len().max(1) as f64);
+        println!(
+            "  ↑ 同参数同图：legacy vs V2 逐点差 max={max}/255 · 平均 {mean:.2}/255（这就是 M2 会变的画面）"
+        );
+    }
+
+    let nr_params = params(&[("lumaNr", 60.0), ("colorNr", 60.0)]);
+    time_working(
+        "V2 · 6000×4000 · 降噪（亮度+色度 60）",
+        &working_full,
+        &nr_params,
+        &curves,
+        None,
+    );
+
+    let dc_params = params(&[("exposure", 0.5), ("dynamicContrast", 60.0)]);
+    time_working(
+        "V2 · 6000×4000 · 动态反差 60",
+        &working_full,
+        &dc_params,
+        &curves,
+        None,
+    );
+
+    let crop = EditGeometry {
+        rotation: 0.0,
+        crop: Some(CropRect {
+            x: 0.1,
+            y: 0.1,
+            width: 0.8,
+            height: 0.8,
+        }),
+        crop_ratio: None,
+    };
+    time_working(
+        "V2 · 6000×4000 · 裁切 80%",
+        &working_full,
+        &tone_only,
+        &curves,
+        Some(crop),
+    );
+
+    let sharpen_params = params(&[("exposure", 0.5), ("sharpenAmount", 60.0), ("sharpenRadius", 50.0)]);
+    time_working(
+        "V2 · 6000×4000 · 锐化（60 / 半径 2.5px）",
+        &working_full,
+        &sharpen_params,
+        &curves,
+        None,
+    );
+    drop(working_full);
 
     if let Some(path) = path {
         let path = Path::new(&path);
