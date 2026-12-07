@@ -523,6 +523,18 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VsOut {
     return out;
 }
 
+/// **显影那一趟**（第四轮排查 M7）：只做 `adjust_global`（影调 + area + 创意 LUT），
+/// **不做 `screen_color`** —— 屏幕色彩 / 软打样属于视口那一趟。
+///
+/// 锐化必须在**显示编码域**做（`develop/sharpen.rs` 的模块头写明原因），而快速路里
+/// 显示编码发生在片元着色器里；所以锐化激活时先把「显影结果」按图像分辨率写进一张
+/// 离屏目标，再由 compute 做编码 → 模糊 → 加回细节 → 解码，最后视口那一趟照旧。
+@fragment
+fn fs_develop(in: VsOut) -> @location(0) vec4<f32> {
+    let texel = textureSample(image, image_sampler, in.uv);
+    return vec4<f32>(adjust_global(texel.rgb, image_config.y > 0.5), texel.a);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // 纹理是 sRGB 格式：采样时硬件自动转成线性，写回 surface 时再转回去

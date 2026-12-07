@@ -37,6 +37,7 @@ pub mod overlay;
 pub mod presentation;
 pub mod output_space;
 pub mod scene;
+pub mod sharpen_gpu;
 pub mod stats;
 pub mod supervisor;
 pub mod viewport;
