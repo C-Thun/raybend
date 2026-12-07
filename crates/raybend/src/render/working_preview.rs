@@ -22,6 +22,11 @@ pub struct PreparedWorkingFrame {
     /// `None` = 这张图的像素里没有待套的 LUT：要么没选，要么慢速路已在 CPU 烘焙过。
     /// 渲染线程照着它 `set_creative_lut`，不要拿「当前选中的 LUT」代替 —— 帧与选择可能差一拍。
     pub gpu_lut: Option<Arc<LutChain>>,
+    /// **交给渲染线程的锐化计划**（第四轮排查 M7）。
+    ///
+    /// `Some` = 锐化在 GPU 离屏那一趟做（`render::sharpen_gpu`），显影线程不烘；
+    /// `None` = 不锐化。渲染线程显存不足时降级（按不锐化出）并提示。
+    pub sharpen: Option<crate::develop::sharpen::SharpenPlan>,
 }
 
 struct TierCache {
@@ -148,8 +153,8 @@ impl WorkingPreview {
         });
         correction.manual = plans.lens.manual;
         // area 与全局影调共用同一条 GPU 快速路；CPU 只保留慢路与正确性参照。
+        // 锐化不再让整幅掉出快速路（第四轮排查 M7）：它交给渲染线程的离屏那一趟。
         let fast = nr_method != NrMethod::High
-            && plans.sharpen.is_identity()
             && plans.local_tone == 0.0
             && geometry.is_none_or(|value| value.is_identity());
         // 创意 LUT 不再退出快速路（2026-10-31）：它在着色器里与全局影调同一趟完成，
@@ -228,6 +233,7 @@ impl WorkingPreview {
                 image: Arc::clone(&tier.neutral.as_ref().expect("prepared").2),
                 tone: Some(description),
                 gpu_lut: lut.cloned(),
+                sharpen: Some(plans.sharpen).filter(|plan| !plan.is_identity()),
             })
         } else {
             // 动态反差要分析（贵）：分析只依赖「照片 + 线性链参数」，所以按 chain_key 缓存，
@@ -278,6 +284,7 @@ impl WorkingPreview {
                 tone: None,
                 // 慢速路已经把 LUT 烘进像素了，GPU 再套一次就是双重应用。
                 gpu_lut: None,
+                sharpen: None,
             })
         }
     }
@@ -479,17 +486,29 @@ mod tests {
             "快速路的帧必须带上这条链要用的 LUT"
         );
 
+        // 锐化自第四轮排查 M7 起**不再**掉出快速路：它交给渲染线程的离屏那一趟。
         let mut sharpened = DevelopParams::default();
         sharpened.set("sharpenAmount", 20.0).unwrap();
         sharpened.set("sharpenRadius", 30.0).unwrap();
-        let slow = preview
+        let with_sharpen = preview
             .render(0, &sharpened, &curves, NrMethod::Fast, None, Some(&chain), None, None)
             .unwrap();
-        assert!(slow.tone.is_none(), "锐化走 CPU 参考路径");
+        assert!(with_sharpen.tone.is_some(), "锐化要留在 GPU 快速路");
+        assert!(with_sharpen.sharpen.is_some(), "帧要把锐化计划交给渲染线程");
+        assert!(with_sharpen.gpu_lut.is_some(), "快速路的 LUT 仍由着色器套");
+
+        // 动态反差仍然掉出快速路：那条路上 LUT 必须由 CPU 烘进像素。
+        let mut local = DevelopParams::default();
+        local.set("dynamicContrast", 40.0).unwrap();
+        let slow = preview
+            .render(0, &local, &curves, NrMethod::Fast, None, Some(&chain), None, None)
+            .unwrap();
+        assert!(slow.tone.is_none(), "动态反差走 CPU 参考路径");
         assert!(
             slow.gpu_lut.is_none(),
             "CPU 已经烘过 LUT，帧里不能再带 gpu_lut"
         );
+        assert!(slow.sharpen.is_none(), "慢速路不交给渲染线程锐化");
     }
 
     #[test]
@@ -533,8 +552,19 @@ mod tests {
             super::super::image::RenderEncoding::LinearRec2020Half
         );
         assert!(adjusted.tone.is_some());
+        // 锐化留在快速路（M7）：源与影调表都复用，只多带一个锐化计划。
         params.set("sharpenAmount", 20.0).unwrap();
         params.set("sharpenRadius", 30.0).unwrap();
+        let sharpened = preview
+            .render(0, &params, &CurveSet::identity(), NrMethod::Fast, None, None, None, None)
+            .unwrap();
+        assert!(sharpened.tone.is_some(), "锐化不该让整幅掉出快速路");
+        assert!(Arc::ptr_eq(&adjusted.image, &sharpened.image), "锐化不换源");
+        assert!(sharpened.sharpen.is_some());
+        // 动态反差仍然掉出快速路，源要重算。
+        params.clear("sharpenAmount");
+        params.clear("sharpenRadius");
+        params.set("dynamicContrast", 40.0).unwrap();
         let spatial = preview
             .render(
                 0,

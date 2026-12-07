@@ -911,6 +911,14 @@ impl DevelopedPixels {
             Self::Working(frame) => Some((Arc::clone(&frame.image),frame.tone.clone(),frame.gpu_lut.clone())),
         }
     }
+
+    /// 这一帧交给渲染线程的**锐化计划**（第四轮排查 M7）；legacy 帧不锐化。
+    fn sharpen(&self) -> Option<raybend::develop::sharpen::SharpenPlan> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Working(frame) => frame.sharpen,
+        }
+    }
 }
 
 /// 渲染线程的共享状态 —— **前端轮询读的就是它**（序列化后直接回给前端）。
@@ -2781,10 +2789,12 @@ fn apply_command(
         RenderCommand::Developed(mut outcome) => {
             // Normalize legacy bytes once; retries keep the identical Arc and
             // never allocate another whole RGBA source while upload is pending.
-            if let Ok(image)=&mut outcome.result
-                && let Some((source,tone,gpu_lut))=image.pixels.render(image.width,image.height) {
-                    image.pixels=DevelopedPixels::Working(raybend::render::working_preview::PreparedWorkingFrame {image:source,tone,gpu_lut});
+            if let Ok(image)=&mut outcome.result {
+                let sharpen = image.pixels.sharpen();
+                if let Some((source,tone,gpu_lut))=image.pixels.render(image.width,image.height) {
+                    image.pixels=DevelopedPixels::Working(raybend::render::working_preview::PreparedWorkingFrame {image:source,tone,gpu_lut,sharpen});
                 }
+            }
             /*
              * **过渡帧不吃「最新任务号」闸门**（§3.1-3）：解码期间用户拖了一下拉杆
              * （`SetParams` 抬了 `latest_job`）不该让「先出图」的那一帧陪葬 ——
@@ -2878,6 +2888,7 @@ fn apply_command(
             let presentation_id = outcome.id;
             let presentation_rev = outcome.rev;
             let presentation_ok = outcome.result.is_ok();
+            let sharpen = outcome.result.as_ref().ok().and_then(|image| image.pixels.sharpen());
             let mut state = lock_state(shared);
             if let Some((id,image))=frame.reference {
                 context.set_shared_reference_image(id,image);
@@ -2910,6 +2921,14 @@ fn apply_command(
                     context.set_global_tone(tone);
                     // LUT 与影调同属「这一帧怎么算出来的」，必须在下一次上传/绘制之前装好。
                     context.set_creative_lut(gpu_lut);
+                    // 锐化交给 GPU 离屏那一趟（第四轮排查 M7）；显存不足时渲染器自己降级，
+                    // 这里把原因落进统一消息通道（§2.29），不许悄悄少算。
+                    context.set_sharpen(sharpen);
+                    if let Some(reason) = context.sharpen_error() {
+                        let mut state = lock_state(shared);
+                        state.note(format!("锐化降级：{reason}"));
+                        state.last_error = Some(format!("显存受限，锐化未生效：{reason}"));
+                    }
                     // 真帧：回到最近邻放大（1:1 看像素），顺序同上
                     context.set_soft_preview(false);
                     context.set_shared_image(render_image, source_size);
@@ -3291,6 +3310,7 @@ fn present_transition(
         if let Some((render_image, tone, gpu_lut)) = image.pixels.render(image.width, image.height) {
             context.set_global_tone(tone);
             context.set_creative_lut(gpu_lut);
+            context.set_sharpen(None);
             // 过渡帧：放大走线性采样（顺序要紧：先置开关，再上传重建绑定组）
             context.set_soft_preview(true);
             context.set_shared_image(render_image, source_size);

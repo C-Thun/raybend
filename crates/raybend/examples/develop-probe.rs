@@ -528,12 +528,41 @@ fn main() {
 
     let sharpen_params = params(&[("exposure", 0.5), ("sharpenAmount", 60.0), ("sharpenRadius", 50.0)]);
     time_working(
-        "V2 · 6000×4000 · 锐化（60 / 半径 2.5px）",
+        "V2 · 6000×4000 · 锐化（60 / 半径 2.5px）· CPU 烘焙",
         &working_full,
         &sharpen_params,
         &curves,
         None,
     );
+    /* 交互路径（第四轮排查 M7 之后）：锐化留在快速路，只多一趟离屏 + 两趟 compute。
+     * 这里量的是「拖别的滑杆」那一帧 —— 锐化计划没变，CPU 一行都不重算。 */
+    {
+        let mut preview = WorkingPreview::new(synthetic_working(6000, 4000));
+        let tone_only = params(&[("exposure", 0.5)]);
+        let plan = raybend::develop::sharpen::SharpenPlan::from_sliders(60.0, 50.0);
+        let run = |preview: &mut WorkingPreview, params: &DevelopParams| {
+            preview
+                .render(0, params, &curves, NrMethod::Fast, None, None, None, None)
+                .expect("交互路径")
+        };
+        run(&mut preview, &tone_only);
+        let mut total = std::time::Duration::ZERO;
+        for exposure in [0.3, 0.5, 0.7, 0.9] {
+            let mut p = tone_only.clone();
+            p.set("exposure", exposure).unwrap();
+            let start = Instant::now();
+            let out = run(&mut preview, &p);
+            total += start.elapsed();
+            std::hint::black_box(&out);
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let millis = total.as_secs_f64() * 1000.0 / 4.0;
+        let _ = plan;
+        println!(
+            "交互路径 · 6000×4000 · 开着锐化拖曝光（显影线程不再烘锐化）{millis:>8.1} ms   {:.1} ms/MP",
+            millis / 24.0
+        );
+    }
     drop(working_full);
 
     if let Some(path) = path {

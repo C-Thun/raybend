@@ -250,6 +250,77 @@ fn area_gpu_impl(
         .collect()
 }
 
+/// M7：锐化走 GPU 离屏路线后，与「CPU 烘焙锐化」那条路逐点对照。
+fn check_gpu_sharpen() {
+    println!("\n⑥ 锐化（GPU 离屏路线 vs CPU 烘焙）：");
+    let source = area_source();
+    let params = DevelopParams::from_values(
+        [("exposure".into(), 0.2), ("contrast".into(), 12.0)],
+        Some(5200.0),
+    )
+    .unwrap();
+    for (amount, radius) in [(60.0_f64, 0.0_f64), (100.0, 100.0), (35.0, 50.0)] {
+        let mut sharpened = params.clone();
+        sharpened.set("sharpenAmount", amount).unwrap();
+        sharpened.set("sharpenRadius", radius).unwrap();
+        let plan = raybend::develop::sharpen::SharpenPlan::from_sliders(amount, radius);
+
+        // CPU：把锐化烘进像素（现状那条路）。
+        let cpu_image = render_working_reference(
+            &source,
+            &WorkingTonePlan::new(&sharpened, &CurveSet::identity()),
+            &DevelopStages {
+                sharpen: Some(&plan),
+                ..Default::default()
+            },
+        )
+        .expect("CPU 锐化");
+        let cpu: Vec<u8> = cpu_image
+            .to_rgb16_flat(&srgb_icc().expect("sRGB ICC"))
+            .expect("CPU 转 8bit")
+            .into_iter()
+            .map(|value| ((u32::from(value) + 128) / 257) as u8)
+            .collect();
+
+        // GPU：快速路出影调表，锐化交给离屏那一趟。
+        let mut preview = WorkingPreview::new(source.clone());
+        let frame = preview
+            .render(0, &params, &CurveSet::identity(), NrMethod::Fast, None, None, None, None)
+            .expect("GPU 快速路");
+        let mut renderer = OffscreenRenderer::with_image(
+            None,
+            RenderImage::clone(&frame.image),
+            "sharpen-offscreen",
+        )
+        .expect("离屏渲染器");
+        renderer.set_global_tone(frame.tone.clone());
+        renderer.set_creative_lut(frame.gpu_lut.clone());
+        renderer.set_sharpen(Some(plan));
+        let (width, height) = (frame.image.width, frame.image.height);
+        let mut viewport = Viewport {
+            image_size: (width, height),
+            viewport_size: (width as f32, height as f32),
+            fit_mode: FitMode::Fit,
+            ..Default::default()
+        };
+        viewport.refit();
+        let gpu: Vec<u8> = renderer
+            .render(&viewport, (width, height))
+            .chunks(4)
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+            .collect();
+        let max = gpu.iter().zip(cpu.iter()).fold(0_i32, |max, (a, b)| {
+            max.max((i32::from(*a) - i32::from(*b)).abs())
+        });
+        let witness = gpu.iter().zip(cpu.iter()).enumerate().find_map(|(index, (a, b))| {
+            ((i32::from(*a) - i32::from(*b)).abs() == max).then_some((index, *a, *b))
+        });
+        println!("  锐化 {amount} / 半径滑杆 {radius} · max={max} · witness={witness:?}");
+        assert!(max <= 2, "锐化 GPU/CPU 最大差 {max}");
+        renderer.set_sharpen(None);
+    }
+}
+
 fn check_area_layers() {
     println!("\n⑤ area 层链（CPU / GPU 8bit 对照）：");
     let params = DevelopParams::from_values(
@@ -654,6 +725,7 @@ fn main() -> Result<(), String> {
     save_png(&out_dir.join("04-logical-size.png"), &downscaled, size.0, size.1)?;
     renderer.set_image(make_photo()); // 还原，别把状态留给后来的人
     check_area_layers();
+    check_gpu_sharpen();
 
     println!("\nPNG 已写入 {}", out_dir.display());
     if failures.is_empty() {

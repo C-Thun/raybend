@@ -141,8 +141,14 @@ pub struct GpuContext {
     /// 绑定组布局。**与设备绑定**：`recover()` 必须跟着重建（那次真机 panic 的根因）。
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    /// **显影那一趟**的管线（`fs_develop`，目标 RGBA16Float）—— 锐化激活时用（第四轮排查 M7）。
+    develop_pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
+    /// 显影那一趟自己的 uniform（恒等视口：图像像素 → 目标像素）。
+    develop_uniform: wgpu::Buffer,
+    /// 锐化的两趟 compute 与三张离屏纹理。
+    sharpen: super::sharpen_gpu::GpuSharpen,
     /// 参照自己的 uniform（与主图同布局、不同内容：矩阵与画布尺寸都不同）
     reference_uniform: wgpu::Buffer,
     texture: wgpu::Texture,
@@ -166,6 +172,12 @@ pub struct GpuContext {
     uploads: super::upload::ImageUploader,
     reference: Option<(u64, Arc<RenderImage>, wgpu::Texture)>,
     reference_bind_group: Option<wgpu::BindGroup>,
+    /// **锐化计划**（第四轮排查 M7）。`Some` 且纹理分配成功时走离屏路线；
+    /// 分配失败（显存不足）时置 `sharpen_error` 并**降级**（画面按不锐化出，调用方提示）。
+    sharpen_plan: Option<crate::develop::sharpen::SharpenPlan>,
+    sharpen_error: Option<String>,
+    /// 锐化结果在视口那一趟用的绑定组（影调关掉、LUT 关掉）。
+    sharpened_bind_group: Option<wgpu::BindGroup>,
     compare_fraction: Option<f32>,
     /// 对比态手势（拖分线 / 拖图；崔总 2026-10-08：对比态下也要能拖图）
     compare_gesture: CompareGesture,
@@ -297,6 +309,9 @@ impl GpuContext {
             layout: resources.layout,
             pipeline: resources.pipeline,
             bind_group: resources.bind_group,
+            develop_pipeline: resources.develop_pipeline,
+            develop_uniform: resources.develop_uniform,
+            sharpen: resources.sharpen,
             uniform: resources.uniform,
             reference_uniform: resources.reference_uniform,
             texture: resources.texture,
@@ -311,6 +326,9 @@ impl GpuContext {
             has_image,
             reference: None,
             reference_bind_group: None,
+            sharpen_plan: None,
+            sharpen_error: None,
+            sharpened_bind_group: None,
             compare_fraction: None,
             compare_gesture: CompareGesture::default(),
             overlay,
@@ -378,6 +396,54 @@ impl GpuContext {
 
     pub fn set_global_tone(&mut self, tone: Option<Arc<crate::develop::working::GpuToneDescription>>) {
         self.tone.set(&self.device, &self.queue, tone);
+    }
+
+    /// **锐化计划**（第四轮排查 M7）。
+    ///
+    /// 纹理按当前图像尺寸分配；**分配失败（显存不足）不 panic**，记下原因并降级 ——
+    /// 画面按「不锐化」出，调用方据此走统一消息通道提示（D9）。
+    pub fn set_sharpen(&mut self, plan: Option<crate::develop::sharpen::SharpenPlan>) {
+        self.sharpen_plan = plan.filter(super::sharpen_gpu::wants_gpu);
+        self.prepare_sharpen();
+    }
+
+    /// 按当前图像尺寸（重新）准备锐化资源；失败就降级并记下原因，**不 panic**（D9）。
+    fn prepare_sharpen(&mut self) {
+        self.sharpened_bind_group = None;
+        if self.sharpen_plan.is_none() {
+            self.sharpen_error = None;
+            return;
+        }
+        let (width, height) = (self.image.width, self.image.height);
+        match self.sharpen.resize(&self.device, width, height) {
+            Ok(()) => {
+                self.sharpen_error = None;
+                self.sharpened_bind_group = self.sharpen.output_texture().map(|texture| {
+                    make_bind_group(
+                        &self.device,
+                        &self.layout,
+                        texture,
+                        &self.sampler,
+                        &self.uniform,
+                        "raybend-sharpened",
+                        super::image::RenderEncoding::LinearRec2020Half,
+                        // 影调 / area / LUT 已经在离屏那一趟烘进像素了。
+                        false,
+                        self.creative_lut.disabled_resources(),
+                    )
+                });
+            }
+            Err(error) => {
+                self.sharpen_plan = None;
+                self.sharpen_error = Some(error);
+            }
+        }
+    }
+
+    /// 锐化降级的原因（显存不足等）；`None` = 没降级。
+    #[must_use]
+    pub fn sharpen_error(&self) -> Option<&str> {
+        self.sharpen_error.as_deref()
     }
 
     /// 换创意 LUT（`None` = 不套）。
@@ -474,6 +540,7 @@ impl GpuContext {
         self.image = image;
         self.set_source_size(source_size);
         self.upload_image(true);
+        self.prepare_sharpen();
     }
 
     /// **过渡帧开关**：下一次换图（`set_shared_image`）用线性放大采样。
@@ -902,6 +969,8 @@ impl GpuContext {
         self.screen_color = resources.screen_color;
         if source.is_some() { self.screen_color.set(&self.device, &self.queue, source); }
         self.screen_color.set_output_scale(&self.device,&self.queue,output_scale);
+        self.sharpen = resources.sharpen;
+        self.sharpened_bind_group = None;
         let source = self.tone.source.clone();
         self.tone = resources.tone;
         if source.is_some() { self.tone.set(&self.device, &self.queue, source); }
@@ -958,8 +1027,14 @@ struct DeviceResources {
     upload_error: Option<String>,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    /// **显影那一趟**的管线（`fs_develop`，目标 RGBA16Float）—— 锐化激活时用（第四轮排查 M7）。
+    develop_pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
+    /// 显影那一趟自己的 uniform（恒等视口：图像像素 → 目标像素）。
+    develop_uniform: wgpu::Buffer,
+    /// 锐化的两趟 compute 与三张离屏纹理。
+    sharpen: super::sharpen_gpu::GpuSharpen,
     /// 对比参照自己的 uniform（矩阵 + 画布尺寸与主图不同）：
     /// 主图照当前画面铺，参照帧按 [`Viewport::cover_size`] 等比 cover 铺。
     reference_uniform: wgpu::Buffer,
@@ -1024,8 +1099,20 @@ fn build_device_resources(
     let screen_color = super::color_transform::GpuScreenTransform::new(device, queue);
     let tone = super::tone::GpuTone::new(device, queue);
     let proof = super::proof::GpuProof::new(device, queue);
-    let pipeline = create_pipeline(device, &layout, &screen_color.layout, &tone.layout, &proof.layout, format, label_prefix);
+    let pipeline = create_pipeline(device, &layout, &screen_color.layout, &tone.layout, &proof.layout, format, label_prefix, "fs_main");
+    // 显影那一趟：同一份着色器、同一个布局，只换片元入口与目标格式（RGBA16Float）。
+    let develop_pipeline = create_pipeline(device, &layout, &screen_color.layout, &tone.layout, &proof.layout, wgpu::TextureFormat::Rgba16Float, label_prefix, "fs_develop");
+    let develop_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(&format!("{label_prefix}-develop-uniforms")),
+        size: 96,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let sharpen = super::sharpen_gpu::GpuSharpen::new(device);
     DeviceResources {
+        develop_pipeline,
+        develop_uniform,
+        sharpen,
         upload_error,
         overlay: super::overlay::OverlayRenderer::new(device, format),
         layout,
@@ -1265,6 +1352,7 @@ fn create_pipeline(
     proof_layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
     label_prefix: &str,
+    fragment_entry: &str,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("raybend-shader"),
@@ -1287,7 +1375,7 @@ fn create_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment_entry),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -1340,8 +1428,14 @@ pub struct OffscreenRenderer {
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    /// **显影那一趟**的管线（`fs_develop`，目标 RGBA16Float）—— 锐化激活时用（第四轮排查 M7）。
+    develop_pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
+    /// 显影那一趟自己的 uniform（恒等视口：图像像素 → 目标像素）。
+    develop_uniform: wgpu::Buffer,
+    /// 锐化的两趟 compute 与三张离屏纹理。
+    sharpen: super::sharpen_gpu::GpuSharpen,
     sampler: wgpu::Sampler,
     screen_color: super::color_transform::GpuScreenTransform,
     tone: super::tone::GpuTone,
@@ -1351,6 +1445,11 @@ pub struct OffscreenRenderer {
     image: Arc<RenderImage>,
     uploads: super::upload::ImageUploader,
     output_format:wgpu::TextureFormat,
+    /// **锐化计划**（第四轮排查 M7）；分配失败时降级并把原因记在 `sharpen_error`。
+    sharpen_plan: Option<crate::develop::sharpen::SharpenPlan>,
+    sharpen_error: Option<String>,
+    /// 锐化结果在视口那一趟用的绑定组（影调关掉、LUT 关掉）。
+    sharpened_bind_group: Option<wgpu::BindGroup>,
     /// 清屏色（默认透明；编辑器那条路设成洞口底色）。
     backdrop: wgpu::Color,
     /// 设备重建要用（`GpuContext::recover` 同一套：**适配器可以复用**，不必从头建 instance）
@@ -1363,7 +1462,7 @@ impl OffscreenRenderer {
     /// Exercise exactly the native scRGB shader/attachment pair without a window.
     pub fn set_sc_rgb_reference(&mut self,scale:Option<f32>) {
         self.output_format=if scale.is_some() {wgpu::TextureFormat::Rgba16Float}else{wgpu::TextureFormat::Rgba8UnormSrgb};
-        self.pipeline=create_pipeline(&self.device,&self.layout,&self.screen_color.layout,&self.tone.layout,&self.proof.layout,self.output_format,"offscreen-output");
+        self.pipeline=create_pipeline(&self.device,&self.layout,&self.screen_color.layout,&self.tone.layout,&self.proof.layout,self.output_format,"offscreen-output","fs_main");
         self.screen_color.set_output_scale(&self.device,&self.queue,scale);
     }
     /// Reuses one render target. Each duration includes command submission and
@@ -1430,6 +1529,9 @@ impl OffscreenRenderer {
             layout: resources.layout,
             pipeline: resources.pipeline,
             bind_group: resources.bind_group,
+            develop_pipeline: resources.develop_pipeline,
+            develop_uniform: resources.develop_uniform,
+            sharpen: resources.sharpen,
             uniform: resources.uniform,
             sampler: resources.sampler,
             screen_color: resources.screen_color,
@@ -1438,6 +1540,9 @@ impl OffscreenRenderer {
             proof: resources.proof,
             texture: resources.texture,
             image:Arc::new(image),
+            sharpen_plan: None,
+            sharpen_error: None,
+            sharpened_bind_group: None,
             uploads:Default::default(),
             output_format:wgpu::TextureFormat::Rgba8UnormSrgb,
             backdrop: wgpu::Color::TRANSPARENT,
@@ -1490,6 +1595,54 @@ impl OffscreenRenderer {
 
     pub fn set_global_tone(&mut self, tone: Option<Arc<crate::develop::working::GpuToneDescription>>) {
         self.tone.set(&self.device, &self.queue, tone);
+    }
+
+    /// **锐化计划**（第四轮排查 M7）。
+    ///
+    /// 纹理按当前图像尺寸分配；**分配失败（显存不足）不 panic**，记下原因并降级 ——
+    /// 画面按「不锐化」出，调用方据此走统一消息通道提示（D9）。
+    pub fn set_sharpen(&mut self, plan: Option<crate::develop::sharpen::SharpenPlan>) {
+        self.sharpen_plan = plan.filter(super::sharpen_gpu::wants_gpu);
+        self.prepare_sharpen();
+    }
+
+    /// 按当前图像尺寸（重新）准备锐化资源；失败就降级并记下原因，**不 panic**（D9）。
+    fn prepare_sharpen(&mut self) {
+        self.sharpened_bind_group = None;
+        if self.sharpen_plan.is_none() {
+            self.sharpen_error = None;
+            return;
+        }
+        let (width, height) = (self.image.width, self.image.height);
+        match self.sharpen.resize(&self.device, width, height) {
+            Ok(()) => {
+                self.sharpen_error = None;
+                self.sharpened_bind_group = self.sharpen.output_texture().map(|texture| {
+                    make_bind_group(
+                        &self.device,
+                        &self.layout,
+                        texture,
+                        &self.sampler,
+                        &self.uniform,
+                        "raybend-sharpened",
+                        super::image::RenderEncoding::LinearRec2020Half,
+                        // 影调 / area / LUT 已经在离屏那一趟烘进像素了。
+                        false,
+                        self.creative_lut.disabled_resources(),
+                    )
+                });
+            }
+            Err(error) => {
+                self.sharpen_plan = None;
+                self.sharpen_error = Some(error);
+            }
+        }
+    }
+
+    /// 锐化降级的原因（显存不足等）；`None` = 没降级。
+    #[must_use]
+    pub fn sharpen_error(&self) -> Option<&str> {
+        self.sharpen_error.as_deref()
     }
 
     /// 与 `GpuContext::set_creative_lut` 同一口径：`None` = 这张图的像素里本来就没 LUT。
@@ -1567,6 +1720,8 @@ impl OffscreenRenderer {
         self.screen_color = resources.screen_color;
         if source.is_some() { self.screen_color.set(&self.device, &self.queue, source); }
         self.screen_color.set_output_scale(&self.device,&self.queue,output_scale);
+        self.sharpen = resources.sharpen;
+        self.sharpened_bind_group = None;
         let source = self.tone.source.clone();
         self.tone = resources.tone;
         if source.is_some() { self.tone.set(&self.device, &self.queue, source); }
@@ -1602,6 +1757,80 @@ impl OffscreenRenderer {
     }
 
     fn draw_into(&self,encoder:&mut wgpu::CommandEncoder,view:&wgpu::TextureView,viewport:&Viewport) {
+        // 锐化激活且纹理就位：先离屏显影 → 两趟 compute → 视口那一趟采样锐化结果。
+        // 不激活时这段一行都不走，逐位不变（第四轮排查 M7）。
+        let sharpened = self.sharpen_plan.and_then(|plan| {
+            let source_view = self.sharpen.source_view()?;
+            let output = self.sharpen.output_texture()?;
+            let group = self.sharpened_bind_group.as_ref()?;
+            Some((plan, source_view, output, group))
+        });
+        if let Some((plan, source_view, output, group)) = sharpened {
+            // ① 离屏显影：恒等视口（图像像素 → 目标像素），影调 / area / LUT 全套。
+            let (width, height) = (self.image.width, self.image.height);
+            let mut identity = Viewport {
+                image_size: (width, height),
+                viewport_size: (width as f32, height as f32),
+                fit_mode: super::viewport::FitMode::OneToOne,
+                ..Default::default()
+            };
+            identity.refit();
+            write_uniform(&self.queue, &self.develop_uniform, &identity.matrix(), (width as f32, height as f32), self.image.encoding);
+            let develop_group = make_bind_group(
+                &self.device, &self.layout, &self.texture, &self.sampler, &self.develop_uniform,
+                "raybend-develop", self.image.encoding, true, self.creative_lut.resources(),
+            );
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("develop-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &source_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.develop_pipeline);
+                pass.set_bind_group(1, &self.screen_color.bind_group, &[]);
+                pass.set_bind_group(2, &self.tone.resources.bind_group, &[]);
+                pass.set_bind_group(3, &self.proof.bind_group, &[]);
+                pass.set_bind_group(0, &develop_group, &[]);
+                pass.draw(0..4, 0..1);
+            }
+            // ② 两趟 compute。
+            self.sharpen.run(&self.device, &self.queue, encoder, &plan);
+            // ③ 视口那一趟：采样锐化结果（影调与 LUT 都已经在像素里）。
+            let _ = output;
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("sharpened-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(self.backdrop), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                if let Some((x, y, w, h)) = viewport.scissor() {
+                    pass.set_scissor_rect(x, y, w, h);
+                    pass.set_pipeline(&self.pipeline);
+                    pass.set_bind_group(1, &self.screen_color.bind_group, &[]);
+                    pass.set_bind_group(2, &self.tone.resources.bind_group, &[]);
+                    pass.set_bind_group(3, &self.proof.bind_group, &[]);
+                    pass.set_bind_group(0, group, &[]);
+                    pass.draw(0..4, 0..1);
+                }
+            }
+            return;
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("offscreen-pass"),

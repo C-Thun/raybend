@@ -23,11 +23,12 @@
 
 | 条件 | 现在（2026-10-31 之前） | 本次改动后 |
 | --- | --- | --- |
-| `nr_method == High` | ❌ 掉出（走 `high_preview` 那条独立路） | ❌ 仍掉出 |
+| `nr_method == High` | ❌ 掉出（走 `high_preview` 那条独立路） | ❌ 仍掉出（编辑器两条调用都传 `Fast`，这条判据在编辑器里恒真） |
 | `sharpen` 非恒等 | ❌ 掉出 | ❌ 仍掉出 |
 | `dynamicContrast > 0`（局部色调） | ❌ 掉出 | ❌ 仍掉出 |
 | `geometry` 非恒等（裁切/旋转） | ❌ 掉出 | ❌ 仍掉出 |
 | **启用了 LUT** | ❌ 掉出 | ✅ **进入快速路（本次改动）** |
+| **锐化** | ❌ 掉出 | ✅ **进入快速路（2026-12-03；锐化交给渲染线程的离屏那一趟）** |
 | **存在有效 area 层** | ❌ 掉出 | ✅ **进入快速路（2026-11-28；空/停用/恒等层也不再误关）** |
 
 镜头校正与降噪 Fast **不在判据里**：它们被折进一次性算好的「neutral 源」（`tier.neutral` 缓存），
@@ -45,7 +46,7 @@
 | 降噪 Fast（wavelet） | `develop/denoise.rs` + `render/wavelet.rs` | **GPU**（headless compute，失败回落 CPU） | `render/wavelet.wgsl` | 分块 512、halo 30，与整图等价 |
 | 降噪 High（BM3D） | `develop/bm3d.rs` | **CPU** | — | 后台任务，不逐帧；优先队列已解决卡首帧 |
 | 镜头校正（畸变/TCA/暗角） | `develop/lens.rs::warp_rgb` | **CPU** | — | 一次重采样，折进 neutral 源；**下一个该搬的候选** |
-| 锐化 | `develop/sharpen.rs::sharpen_display` | **CPU** | — | 显示域 u16，掉出快速路；小半径卷积适合 compute |
+| 锐化 | `develop/sharpen.rs::sharpen_display`（CPU 参照）+ `render/sharpen_gpu.rs`（GPU） | **GPU**（2026-12-03；CPU 保留为对照与降级） | `render/sharpen_gpu.rs` + `sharpen.wgsl` + `spike.wgsl::fs_develop` | 显示域；激活时走离屏路线：显影一趟 → 两趟 compute → 视口采样锐化结果。三张图像分辨率纹理（source 8 + blurred 4 + output 8 = 20 B/像素，24MP 约 480 MB），显存不足时**降级**并提示（D9） |
 | 动态反差（局部色调） | `develop/local_tone.rs` | **CPU** | — | 需要引导滤波/多尺度，掉出快速路 |
 | 几何（裁切/旋转） | `develop/geometry.rs::apply_rgb` | **CPU** | — | 掉出快速路；视口旋转只影响工具覆盖层 |
 | 创意 LUT | `develop/lut.rs` | **GPU**（2026-10-31 起；CPU 仍是导出路） | `render/creative_lut.rs` + `spike.wgsl::apply_creative_lut` | 编码域三线性 + 超域残差，见 `.agents/implementations/2026-10-31_lut-on-gpu.md` |
@@ -107,6 +108,18 @@
   规格 `specs/editor-stall-and-area-performance.md`；实施证据见
   `.agents/implementations/2026-11-28_0411_editor-stall-and-area-performance.md`。
   复审补齐逐层 Arc 复用、R/G/B 独立曲线查表与缓存/singleflight 取消交接。
+- **2026-12-03（第四轮排查）**：
+  * **锐化上 GPU**（`render/sharpen_gpu.rs` + `sharpen.wgsl`）：快速路判据去掉 `sharpen.is_identity()`，
+    锐化激活时走「离屏显影（`spike.wgsl::fs_develop`，RGBA16F）→ 两趟 compute（编码 → 亮度横向箱式模糊 →
+    纵向模糊 + 加回细节 + 软限幅 → 解码）→ 视口采样锐化结果」。离屏对照与 CPU 最大差 **1/255**；
+    实测 24MP「开着锐化拖曝光」在显影线程上 **813 ms → 1.8 ms**。
+  * **动态反差分析缓存**：`WorkingPreview` 的 `TierCache` 按 `Resolved::chain_key()` 缓存分析结果、
+    并在长边 1/4 的分析图上算；只拖强度时 24MP **3047 ms → 741 ms**。
+  * **几何并行**：`geometry::apply_rgb` 按行切块，与单线程逐位相同；24MP 裁切 **803 ms → 367 ms**。
+  * **绑定组不每帧重建**（`GpuTone::set`）与**参照帧按需计算**（`job.want_reference`）。
+  * **小波着色器像素缓冲统一为 `vec4f`**（u16 与 V2 无界 f32 共用一份）；新增 `try_denoise_f32`。
+    ⚠️ 实测 GPU 小波与 CPU 保边降噪**不是同一个算法**（域内最大差 11.9/255、平均 2.3/255），
+    所以 V2 的降噪**没有**改走 GPU 小波 —— 那等于换观感，要拍板并抬 `PIPELINE_VERSION`。
 - **2026-11-28（双柄）**：控制点拆成 `core`（100% 范围）+ `delta`（过渡差值）两个手柄；
   uniform 第 3 个 vec4 的 `z` / `w` 改存两个**插值位置**，`area_weight` 只做 `mix`，
   着色器不再自己算 `(tolerance−100)/900`。管线版本 v22（权重口径变了）。

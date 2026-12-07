@@ -31,17 +31,17 @@ fn signed_decode3(c: vec3f) -> vec3f {
     let hi = sign(c) * pow((v + vec3f(0.055)) / 1.055, vec3f(2.4));
     return select(lo, hi, v > vec3f(0.04045));
 }
-fn from_rec2020(c: vec3f) -> vec3f {
-    return vec3f(
-        dot(c, vec3f(1.6605, -0.1246, -0.0182)),
-        dot(c, vec3f(-0.5876, 1.1329, -0.1006)),
-        dot(c, vec3f(-0.0728, -0.0083, 1.1187)));
+// ⚠️ 与 `spike.wgsl::from_rec2020` / `to_rec2020` **同一组常量、同一写法**（行向量点乘）。
+// 改一处必须改两处；`editor-offscreen` 的「锐化 GPU vs CPU」对照会抓住漂移。
+fn from_rec2020(rgb: vec3f) -> vec3f {
+    return vec3f(dot(vec3f(1.660491, -0.5876411, -0.07284986), rgb),
+        dot(vec3f(-0.1245505, 1.1328999, -0.00834942), rgb),
+        dot(vec3f(-0.01815076, -0.1005789, 1.1187297), rgb));
 }
-fn to_rec2020(c: vec3f) -> vec3f {
-    return vec3f(
-        dot(c, vec3f(0.6274, 0.0691, 0.0164)),
-        dot(c, vec3f(0.3293, 0.9195, 0.0880)),
-        dot(c, vec3f(0.0433, 0.0113, 0.8956)));
+fn to_rec2020(rgb: vec3f) -> vec3f {
+    return vec3f(dot(vec3f(0.627404, 0.329282, 0.0433136), rgb),
+        dot(vec3f(0.069097, 0.91954, 0.0113612), rgb),
+        dot(vec3f(0.0163916, 0.0880132, 0.895595), rgb));
 }
 fn at(q: vec2i) -> vec2i {
     return clamp(q, vec2i(0), vec2i(i32(p.width) - 1, i32(p.height) - 1));
