@@ -357,7 +357,7 @@ pub fn render_working_reference(
         .denoise
         .filter(|plan| !plan.is_identity())
         .map(|plan| match stages.nr_method {
-            super::denoise::NrMethod::Fast => super::denoise::denoise_rgb(view, plan),
+            super::denoise::NrMethod::Fast => super::denoise::denoise_rgb_f32(view, plan, stages.denoise_backend),
             super::denoise::NrMethod::High => super::bm3d::denoise_high_rgb(
                 view,
                 plan,

@@ -302,7 +302,7 @@ pub(crate) fn render_profile_pixels<R: Runtime>(
                 raybend::thumbnail::render::EncodeFormat::Avif,
                 decode_priority,
             ),
-            &crate::color_profiles::defaults(app).map_err(|e| raybend::Error::Unsupported(e))?,
+            &crate::color_profiles::defaults(app).map_err(raybend::Error::Unsupported)?,
             |id, role| crate::color_profiles::resolve(app, id, role))
     })
 }

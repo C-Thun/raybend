@@ -130,6 +130,7 @@ import {
   type PresetSnapshot,
 } from "../../lib/presets.ts";
 import { maskPointRange, maskWeightPayload } from "../../lib/mask-debug.ts";
+import { denoiseDebugPayload } from "../../lib/denoise-debug.ts";
 import {
   clampCoreValue,
   clampDeltaValue,
@@ -883,6 +884,8 @@ export function createEditorStore(deps: EditorStoreDeps = {}): EditorStore {
       defaultIndex: defaultIndex(),
       // 开发期：容差映射的临时覆盖（生产构建里这个模块不会被引用，恒为 null）
       maskDebug: maskWeightPayload(),
+      // 开发期：快速档降噪实现的对比开关（同上，生产构建里恒为 null）
+      denoiseDebug: denoiseDebugPayload(),
       // 拖动中：Rust 侧只做限流合并（不换图、不换分辨率 —— 没有档位）
       interactive: paramDragging(),
       // 镜头 / 降噪方式：它们是编辑栈的一级（会改变像素），跟着载荷一起发

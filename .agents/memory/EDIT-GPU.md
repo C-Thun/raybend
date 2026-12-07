@@ -44,7 +44,8 @@
 | **area 层链（全图 / 控制点 / 默认层排序）** | `develop/pipeline.rs::LayerChain` + `render/area.rs` | **GPU**（2026-11-28；CPU 保留 f32 参照与慢路） | `spike.wgsl::adjust_area` + `render/area.rs` | group(2) 内最多 `MAX_AREAS + 1` 层；表用 RGBA32F + `textureLoad` 插值；按语义层复用 Arc，只重建/上传变化层 |
 | 显示 ICC / 软打样 / EDR | `color/display*.rs`、`render/color_transform.rs` | **GPU** | `spike.wgsl::screen_color` | 三套：矩阵/TRC 快路、采样 CLUT、原生 mBA CLUT（手动三线性） |
 | 降噪 Fast（wavelet） | `develop/denoise.rs` + `render/wavelet.rs` | **GPU**（headless compute，失败回落 CPU） | `render/wavelet.wgsl` | 分块 512、halo 30，与整图等价 |
-| 降噪 High（BM3D） | `develop/bm3d.rs` | **CPU** | — | 后台任务，不逐帧；优先队列已解决卡首帧 |
+| 降噪 Fast（保边） | `develop/denoise.rs::denoise_rgb` | **CPU** | — | **产品默认**（`DenoiseBackend::Edge`）。与上一行**不是同一个算法**（域内最大差 11.9/255）；两套可用调试面板切换对比（`dev/DenoiseDebugDialog`） |
+| 降噪 High（BM3D） | `develop/bm3d.rs` | **CPU** | — | **界面入口已撤下**（2026-12-09：24MP 36.2 s、效果无明显优势）；代码与 `NrMethod::High` 保留，存量数据照旧渲染（签名不许变） |
 | 镜头校正（畸变/TCA/暗角） | `develop/lens.rs::warp_rgb` | **CPU** | — | 一次重采样，折进 neutral 源；**下一个该搬的候选** |
 | 锐化 | `develop/sharpen.rs::sharpen_display`（CPU 参照）+ `render/sharpen_gpu.rs`（GPU） | **GPU**（2026-12-03；CPU 保留为对照与降级） | `render/sharpen_gpu.rs` + `sharpen.wgsl` + `spike.wgsl::fs_develop` | 显示域；激活时走离屏路线：显影一趟 → 两趟 compute → 视口采样锐化结果。三张图像分辨率纹理（source 8 + blurred 4 + output 8 = 20 B/像素，24MP 约 480 MB），显存不足时**降级**并提示（D9） |
 | 动态反差（局部色调） | `develop/local_tone.rs` | **CPU** | — | 需要引导滤波/多尺度，掉出快速路 |

@@ -1618,7 +1618,7 @@ pub(crate) fn render_layered_working_f32(
         .denoise
         .filter(|plan| !plan.is_identity())
         .map(|plan| match stages.nr_method {
-            super::denoise::NrMethod::Fast => super::denoise::denoise_rgb(view, plan),
+            super::denoise::NrMethod::Fast => super::denoise::denoise_rgb_f32(view, plan, stages.denoise_backend),
             super::denoise::NrMethod::High => super::bm3d::denoise_high_rgb(
                 view,
                 plan,
@@ -1970,6 +1970,9 @@ pub struct DevelopStages<'a> {
     pub weight: PointWeightConfig,
     /// 交互会话的协作式取消；导出/定稿为 `None`，永远完整执行。
     pub cancel: Option<&'a (dyn Fn() -> bool + Sync)>,
+    /// **快速档降噪用哪套实现**（第四轮排查）。产品里恒为默认的 `Edge`；
+    /// `Wavelet` 只从调试面板进入，用于同图对比（见 `develop::denoise::DenoiseBackend`）。
+    pub denoise_backend: super::denoise::DenoiseBackend,
 }
 
 impl DevelopStages<'_> {

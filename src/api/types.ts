@@ -913,6 +913,11 @@ export interface DevelopParamsPayload {
    * 生产构建不会发它（那条分支被摇掉）；`null` / 缺省 = 用 Rust 侧的固化常量。
    */
   maskDebug?: import("../lib/mask-debug.ts").MaskRuntimeConfig | null;
+  /**
+   * **开发期**：快速档降噪用哪套实现（`dev/DenoiseDebugDialog`）。
+   * 生产构建不会发它；`null` / 缺省 = 产品默认（保边 CPU）。
+   */
+  denoiseDebug?: import("../lib/denoise-debug.ts").DenoiseBackend | null;
 }
 
 /** 降噪方式（编辑栈的一级；`"high"` = BM3D 高质量档，后台任务）。 */

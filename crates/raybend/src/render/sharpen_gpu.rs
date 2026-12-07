@@ -141,6 +141,12 @@ impl GpuSharpen {
         if width == 0 || height == 0 {
             return Err("锐化目标尺寸为零".into());
         }
+        // 超过设备上限时 wgpu 的 `create_texture` 会直接触发校验 panic ——
+        // 这里是「显存/设备受限」的兜底口，必须返回 `Err` 让调用方降级（崔总 2026-12-09）。
+        let max = device.limits().max_texture_dimension_2d;
+        if width > max || height > max {
+            return Err(format!("图像尺寸 {width}×{height} 超过设备上限 {max}"));
+        }
         if self.size == (width, height) && self.source.is_some() {
             return Ok(());
         }

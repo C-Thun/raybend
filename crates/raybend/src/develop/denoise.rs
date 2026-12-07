@@ -171,7 +171,36 @@ pub fn denoise_rgb<T: super::sample::RgbSample>(source: super::sample::RgbView<'
     denoise_rgb_with_threads(source, plan, threads)
 }
 
-/// **V2 工作域（f32）改走 GPU 小波的开关** —— 目前**没有接上**，见下面的实测。
+/// **快速档降噪用哪套实现**（第四轮排查，崔总 2026-12-09）。
+///
+/// 产品里只有 [`Self::Edge`]（默认）；[`Self::Wavelet`] **只从调试面板进得来**
+/// （`develop/DenoiseDebugDialog`，`cfg!(debug_assertions)` 门禁），用途是同图对比。
+///
+/// 两者**不是同一个算法**：`Wavelet` 是四尺度 B3-spline à trous + firm threshold（GPU），
+/// `Edge` 是低分辨率分析平面 + 保边收缩（CPU）。域内带噪图最大差 11.9/255、平均 2.3/255
+/// （`render/wavelet` 的 `f32_gpu_matches_cpu_and_keeps_out_of_range_values`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DenoiseBackend {
+    /// 低分辨率分析 + 保边收缩（CPU）。**产品默认**。
+    #[default]
+    Edge,
+    /// 四尺度小波（GPU 优先，设备不可用回退 CPU）。只从调试面板进入。
+    Wavelet,
+}
+
+impl DenoiseBackend {
+    /// IPC 载荷里的字面量。
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "edge" => Some(Self::Edge),
+            "wavelet" => Some(Self::Wavelet),
+            _ => None,
+        }
+    }
+}
+
+/// **V2 工作域（f32）的降噪实现选择** —— 目前**没有接上**，见下面的实测。
 ///
 /// 第四轮排查 M3 原计划让 V2 的降噪也走 GPU 小波。实测发现两者**不是同一个算法**：
 /// `render::wavelet` 是四尺度 B3-spline à trous + firm threshold，
@@ -182,9 +211,15 @@ pub fn denoise_rgb<T: super::sample::RgbSample>(source: super::sample::RgbView<'
 /// 并按 §13.2 抬 `PIPELINE_VERSION`。f32 入口（`try_denoise_f32`）与测试都已就位，
 /// 拍板后把 `working.rs` / `pipeline.rs` 的那一行换成这个函数即可。
 #[must_use]
-pub fn denoise_rgb_f32(source: super::sample::RgbView<'_, f32>, plan: &DenoisePlan) -> Vec<f32> {
-    if !plan.is_identity()
-        && let Some(image) = crate::render::wavelet::try_denoise_f32(source.width, source.height, source.rgb, plan)
+pub fn denoise_rgb_f32(
+    source: super::sample::RgbView<'_, f32>,
+    plan: &DenoisePlan,
+    backend: DenoiseBackend,
+) -> Vec<f32> {
+    if backend == DenoiseBackend::Wavelet
+        && !plan.is_identity()
+        && let Some(image) =
+            crate::render::wavelet::try_denoise_f32(source.width, source.height, source.rgb, plan)
     {
         return image;
     }
@@ -897,4 +932,39 @@ mod tests {
             assert!(a.abs_diff(*b) <= 1, "{a} vs {b}");
         }
     }
+
+    /// 第四轮排查 B：**快速档两套实现的开关**。
+    ///
+    /// * 默认必须是保边（产品行为不许被调试开关改变）；
+    /// * 开关在两套之间二选一，字面量与 IPC 载荷一致；
+    /// * 小图（小于 GPU 小波的启用阈值）两条路必须**逐位相同** —— 那正是「回退 CPU」的判据。
+    #[test]
+    fn denoise_backend_switches_between_the_two_fast_implementations() {
+        assert_eq!(DenoiseBackend::default(), DenoiseBackend::Edge);
+        assert_eq!(DenoiseBackend::parse("edge"), Some(DenoiseBackend::Edge));
+        assert_eq!(DenoiseBackend::parse("wavelet"), Some(DenoiseBackend::Wavelet));
+        assert_eq!(DenoiseBackend::parse("high"), None, "BM3D 不是快速档的实现");
+        assert_eq!(DenoiseBackend::parse(""), None);
+
+        // 小于 64×64 的图不走 GPU 小波 ⇒ 两条路逐位相同（回退口径）。
+        let (w, h) = (32_u32, 24_u32);
+        let rgb: Vec<f32> = (0..(w as usize * h as usize * 3))
+            .map(|i| 0.2 + (i % 37) as f32 / 100.0)
+            .collect();
+        let view = super::super::sample::RgbView { width: w, height: h, rgb: &rgb };
+        let plan = DenoisePlan {
+            luma: 0.6,
+            chroma: 0.5,
+        };
+        let edge = denoise_rgb_f32(view, &plan, DenoiseBackend::Edge);
+        let wavelet = denoise_rgb_f32(view, &plan, DenoiseBackend::Wavelet);
+        assert_eq!(edge, wavelet, "小图上两套必须回退成同一个结果");
+        // 默认档必须与产品行为一致（= 保边那条路）。
+        assert_eq!(denoise_rgb_f32(view, &plan, DenoiseBackend::default()), edge);
+        // 恒等计划：两条路都原样返回。
+        let idle = DenoisePlan::default();
+        assert_eq!(denoise_rgb_f32(view, &idle, DenoiseBackend::Edge), rgb);
+        assert_eq!(denoise_rgb_f32(view, &idle, DenoiseBackend::Wavelet), rgb);
+    }
+
 }

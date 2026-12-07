@@ -35,6 +35,7 @@ import {
   IconMoon,
   IconSquare,
   IconSun,
+  IconWand,
   IconX,
 } from "@tabler/icons-solidjs";
 import { For, Show, Suspense, createEffect, createMemo, createSignal, lazy, onCleanup, onMount, type JSX } from "solid-js";
@@ -95,6 +96,12 @@ const WheelDebugDialog = import.meta.env.DEV
   ? lazy(() => import("../dev/WheelDebugDialog.tsx"))
   : () => null;
 
+/* 快速档降噪实现的对比面板（同一套摇摆条件；崔总 2026-12-09 要看两套算法的差别）。 */
+const DenoiseDebugDialog = import.meta.env.DEV
+  || import.meta.env.VITE_DEBUG_PANEL === "1"
+  ? lazy(() => import("../dev/DenoiseDebugDialog.tsx"))
+  : () => null;
+
 export function TitleBar(props: TitleBarProps) {
   /** 更新指示器的提示文案：下载中报百分比（拿不到总长就不报），就绪时报版本号 */
   function indicatorLabel(current: {
@@ -115,6 +122,8 @@ export function TitleBar(props: TitleBarProps) {
   const [debugOpen, setDebugOpen] = createSignal(false);
   /** 色盘手感的调试面板（同上；只在调试构建里出现） */
   const [wheelDebugOpen, setWheelDebugOpen] = createSignal(false);
+  /** 快速档降噪实现的对比面板（同上；只在调试构建里出现） */
+  const [denoiseDebugOpen, setDenoiseDebugOpen] = createSignal(false);
 
   createEffect(() => props.store.pinMenus(openMenu() !== null));
   onCleanup(() => props.store.pinMenus(false));
@@ -314,10 +323,19 @@ export function TitleBar(props: TitleBarProps) {
             >
               <IconColorSwatch size={14} aria-hidden="true" />
             </IconButton>
+            <IconButton
+              label={t("debug.denoise.button")}
+              tip={t("debug.denoise.button")}
+              selected={denoiseDebugOpen()}
+              onClick={() => setDenoiseDebugOpen(true)}
+            >
+              <IconWand size={14} aria-hidden="true" />
+            </IconButton>
           </div>
           <Suspense>
             <MaskDebugDialog open={debugOpen()} onOpenChange={setDebugOpen} />
             <WheelDebugDialog open={wheelDebugOpen()} onOpenChange={setWheelDebugOpen} />
+            <DenoiseDebugDialog open={denoiseDebugOpen()} onOpenChange={setDenoiseDebugOpen} />
           </Suspense>
         </Show>
 

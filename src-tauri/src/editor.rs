@@ -498,6 +498,7 @@ enum RenderCommand {
     /// `interactive` = 手指还按着（人类 2026-09-24）：拖动中只算预览档，
     SetParams {
         color: Option<Arc<working_editor::Input>>,
+        denoise_backend: raybend::develop::denoise::DenoiseBackend,
         nr_method: NrMethod,
         params: DevelopParams,
         curves: CurveSet,
@@ -614,6 +615,10 @@ pub struct DevelopParamsDto {
     /// **开发期**：控制点权重的临时覆盖（`None` = 固化常量）。
     #[serde(default)]
     pub mask_debug: Option<PointWeightDto>,
+    /// **开发期**：快速档降噪用哪套实现（`edge` / `wavelet`；`None` = 产品默认）。
+    /// 只让开发面板做同图对比用，生产构建里忽略（与 `mask_debug` 同一道门禁）。
+    #[serde(default)]
+    pub denoise_debug: Option<String>,
 }
 
 impl DevelopParamsDto {
@@ -629,6 +634,7 @@ impl DevelopParamsDto {
             CurveSet,
             Option<Arc<raybend::develop::LayerStack>>,
             raybend::develop::PointWeightConfig,
+            raybend::develop::denoise::DenoiseBackend,
         ),
         String,
     > {
@@ -667,6 +673,15 @@ impl DevelopParamsDto {
             // DEV 构建才允许 `dev/MaskDebugDialog` 临时改手感。
             if cfg!(debug_assertions) {
                 self.mask_debug.map_or_else(Default::default, Into::into)
+            } else {
+                Default::default()
+            },
+            // 只有 DEV 构建认得这个开关；生产构建恒为产品默认（保边 CPU）。
+            if cfg!(debug_assertions) {
+                self.denoise_debug
+                    .as_deref()
+                    .and_then(raybend::develop::denoise::DenoiseBackend::parse)
+                    .unwrap_or_default()
             } else {
                 Default::default()
             },
@@ -805,6 +820,8 @@ struct DevelopJob {
     areas: Option<Arc<raybend::develop::LayerStack>>,
     /// 控制点容差 → 权重的映射（调试面板可覆盖）
     weight: raybend::develop::PointWeightConfig,
+    /// 快速档降噪用哪套实现（只有调试面板会改成 `Wavelet`）。
+    denoise_backend: raybend::develop::denoise::DenoiseBackend,
     geometry: Option<EditGeometry>,
     prefer_sooc: bool,
     /// **过渡帧计划**（进编辑先出图）：只在真的要解码那一下用一次；
@@ -1682,7 +1699,7 @@ pub async fn editor_set_params<R: Runtime>(
                 params.lens_enabled,
             )
         });
-    let (parsed, curves, areas, weight) = params.into_parts()?;
+    let (parsed, curves, areas, weight, denoise_backend) = params.into_parts()?;
     // catalog 读取和 lensfun 解析不能占住 Tauri 的同步命令线程。拖动期间
     // 相同的镜头选择命中缓存；等待解析的旧参数由请求序号丢弃。
     let lens = if let Some(key) = key {
@@ -1714,6 +1731,7 @@ pub async fn editor_set_params<R: Runtime>(
                     curves,
                     areas,
                     weight,
+                    denoise_backend,
                     interactive,
                     lens: lens.map(Box::new),
                     lut,
@@ -2139,6 +2157,8 @@ struct SessionParams {
     areas: Option<Arc<raybend::develop::LayerStack>>,
     /// 控制点容差 → 权重的映射（开发期调试面板可覆盖；默认 = 固化常量）。
     weight: raybend::develop::PointWeightConfig,
+    /// 快速档降噪用哪套实现（只有调试面板会改成 `Wavelet`）。
+    denoise_backend: raybend::develop::denoise::DenoiseBackend,
     /// 已解析的镜头校正（配置文件那一半；`None` = 不用配置文件）。
     /// **手动微调不在这里** —— 它每次从 `params` 里合并（那样拖动才是实时的）。
     lens: Option<raybend::develop::lens::LensCorrection>,
@@ -2213,6 +2233,7 @@ impl Default for SessionParams {
             curves: CurveSet::identity(),
             areas: None,
             weight: raybend::develop::PointWeightConfig::default(),
+            denoise_backend: raybend::develop::denoise::DenoiseBackend::default(),
             lens: None,
             lut: None,
             interactive: false,
@@ -2592,6 +2613,7 @@ fn apply_command(
                         curves: session.curves.clone(),
                         areas: session.areas.clone(),
                         weight: session.weight,
+            denoise_backend: session.denoise_backend,
                         geometry: if session.tool.is_some() {
                             None
                         } else {
@@ -2663,6 +2685,7 @@ fn apply_command(
             curves,
             areas,
             weight,
+            denoise_backend,
             interactive,
             lens,
             lut,
@@ -2673,6 +2696,7 @@ fn apply_command(
             session.color = color.or_else(|| session.color_default.clone());
             session.nr_method = nr_method;
             session.params = params;
+            session.denoise_backend = denoise_backend;
             session.curves = curves;
             session.areas = areas;
             session.weight = weight;
@@ -2707,6 +2731,7 @@ fn apply_command(
                     curves: session.curves.clone(),
                     areas: session.areas.clone(),
                     weight: session.weight,
+            denoise_backend: session.denoise_backend,
                     geometry: if session.tool.is_some() {
                         None
                     } else {
@@ -2748,6 +2773,7 @@ fn apply_command(
                 curves: session.curves.clone(),
                 areas: session.areas.clone(),
                 weight: session.weight,
+            denoise_backend: session.denoise_backend,
                 geometry: if session.tool.is_some() {
                     None
                 } else {
@@ -2925,9 +2951,11 @@ fn apply_command(
                     // 这里把原因落进统一消息通道（§2.29），不许悄悄少算。
                     context.set_sharpen(sharpen);
                     if let Some(reason) = context.sharpen_error() {
-                        let mut state = lock_state(shared);
-                        state.note(format!("锐化降级：{reason}"));
-                        state.last_error = Some(format!("显存受限，锐化未生效：{reason}"));
+                        // **降级不是错误**（崔总 2026-12-09）：只进诊断历史，**不许**写
+                        // `last_error` —— 那会让洞口显示「渲染出错」并盖掉载入状态机，
+                        // 而画面其实是好的（只是少了锐化）。这是 C 的兜底口径：
+                        // 不崩、能看，体验上「不比改 GPU 之前差」。
+                        lock_state(shared).note(format!("锐化降级（显存不足）：{reason}"));
                     }
                     // 真帧：回到最近邻放大（1:1 看像素），顺序同上
                     context.set_soft_preview(false);
@@ -3043,6 +3071,7 @@ fn apply_command(
                             curves: session.curves.clone(),
                             areas: session.areas.clone(),
                             weight: session.weight,
+            denoise_backend: session.denoise_backend,
                             geometry: if session.tool.is_some() {
                                 None
                             } else {
@@ -3354,6 +3383,7 @@ fn queue_geometry_job(
         curves: session.curves.clone(),
         areas: session.areas.clone(),
         weight: session.weight,
+        denoise_backend: session.denoise_backend,
         geometry: if session.tool.is_some() {
             None
         } else {
@@ -4033,6 +4063,7 @@ fn run_develop_job(
         lut: job.lut.as_deref(),
         areas: job.areas.as_deref(),
         weight: job.weight,
+        denoise_backend: job.denoise_backend,
         cancel: Some(&|| job.meta.cancelled()),
     };
     let started = std::time::Instant::now();
@@ -4399,7 +4430,7 @@ mod tests {
             "defaultIndex": 0
         });
         let dto: DevelopParamsDto = serde_json::from_value(payload).expect("载荷形状合法");
-        let (params, curves, areas, _weight) = dto.into_parts().expect("层栈可解析");
+        let (params, curves, areas, _weight, _backend) = dto.into_parts().expect("层栈可解析");
         assert!(areas.is_some(), "有额外层时必须建出层栈");
         let stages = raybend::develop::DevelopStages {
             areas: areas.as_deref(),
@@ -4592,6 +4623,7 @@ mod tests {
             lut: None,
             areas: None,
             weight: raybend::develop::PointWeightConfig::default(),
+            denoise_backend: raybend::develop::denoise::DenoiseBackend::default(),
             geometry: None,
             prefer_sooc: true,
             want_reference: true,

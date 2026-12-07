@@ -47,7 +47,6 @@ import { t } from "../../i18n/index.ts";
 import type { MessageKey } from "../../i18n/index.ts";
 import type { LensMatch } from "../../api/types.ts";
 import type { BaseCurveLibrary } from "../../api/editor.ts";
-import { CompactChoice } from "../../components/ui/CompactChoice.tsx";
 import { HISTOGRAM_SAMPLES, type HistogramCounts } from "../../lib/histogram.ts";
 import type { ViewerPhoto } from "../../components/ui/viewer/index.ts";
 import {
@@ -295,47 +294,12 @@ export function EditorPanels(props: EditorPanelsProps): JSX.Element {
           }))}
         />
         <div class="flex flex-col gap-2.5">
-          {/* 清晰度页签多一块：**降噪方式**（快速 / 高质量）—— 人类 2026-09-25 拍板
-              「两档都做，先保底再移植」：快速档实时跟手，高质量档在后台跑（见 `specs/M3-W4.md` §2.1） */}
-          <Show when={paramTab() === "detail"}>
-            <div class="flex items-center justify-between gap-2 pb-0.5">
-              <span class="text-fs-0 text-fg-2">{t("editor.detail.nrMethod")}</span>
-              <CompactChoice
-                value={props.store.nrMethod() ?? "fast"}
-                label={t("editor.detail.nrMethod")}
-                options={[
-                  {
-                    value: "fast",
-                    label: t("editor.detail.nrFast"),
-                    disabled: !props.enabled || !props.store.onDefaultLayer(),
-                  },
-                  {
-                    value: "high",
-                    label: t("editor.detail.nrHigh"),
-                    disabled: !props.enabled || !props.store.onDefaultLayer(),
-                  },
-                ]}
-                onValueChange={(value) => {
-                  props.store.setNrMethod(value === "high" ? "high" : null);
-                  props.onConfirm?.();
-                }}
-              />
-            </div>
-          </Show>
-          <Show when={paramTab() === "detail"}>
-            <Show
-              when={props.store.nrMethod() === "high" && props.store.renderState()?.nrPending}
-              fallback={<p class="text-fs-0 text-fg-3" role="status">{props.store.nrMethod() !== "high"
-                ? t("editor.detail.nrFastHint")
-                : props.store.renderState()?.nrError ? t("editor.detail.nrFailed") : t("editor.detail.nrHighHint")}</p>}
-            >
-              <div data-high-denoise-pending role="status" aria-live="polite"
-                class="flex items-center gap-2 rounded-ui border border-brand-2 bg-brand-2 px-2 py-1.5 text-fs-1 font-semibold text-fg-on-brand">
-                <IconLoader2 size={15} class="shrink-0 animate-spin" aria-hidden="true" />
-                <span>{t("editor.detail.nrPending")}</span>
-              </div>
-            </Show>
-          </Show>
+          {/*
+            **降噪方式的入口已撤下**（崔总 2026-12-09）。
+            高质量档（BM3D）实测 24MP 一张 36 s、效果没有明显更强，放出来只会让人点到「界面卡半天」。
+            实现代码保留（`develop/bm3d.rs` / `NrMethod::High`），界面不再提供选择；
+            存量数据里已是 `high` 的照片照旧按 `high` 渲染，签名与定稿哈希逐字不变。
+          */}
           {/* 镜头页签多两块非拉杆控件（`.pd`：配置文件 + 启用校正开关） */}
           <Show when={paramTab() === "lens"}>
             <LensExtras store={props.store} enabled={props.enabled && props.store.onDefaultLayer()} onConfirm={props.onConfirm}

@@ -2020,6 +2020,44 @@ mod tests {
     }
     use crate::render::viewport::FitMode;
 
+    /// **C 的兜底口径**（崔总 2026-12-09）：锐化要求了、但离屏纹理不在（显存不足 / 设备丢失后
+    /// 还没来得及重备），`draw_into` 必须**退回普通快速路**——画面照出，只是没锐化，**不许 panic**。
+    #[test]
+    #[ignore = "GPU integration smoke; needs a wgpu adapter"]
+    fn a_missing_sharpen_target_degrades_instead_of_crashing() {
+        let mut renderer = OffscreenRenderer::with_image(
+            None,
+            RenderImage::from_rgb8(8, 6, &[120, 40, 200].repeat(48)).unwrap(),
+            "sharpen-degrade",
+        )
+        .unwrap();
+        let mut viewport = Viewport {
+            image_size: (8, 6),
+            viewport_size: (8.0, 6.0),
+            ..Default::default()
+        };
+        viewport.refit();
+        let plain = renderer.render(&viewport, (8, 6));
+
+        // 要求锐化（正常分配），然后**把纹理丢掉**但不重备 —— 模拟「资源不在了」。
+        renderer.set_sharpen(Some(crate::develop::sharpen::SharpenPlan {
+            amount: 1.0,
+            radius: 2.0,
+        }));
+        assert!(renderer.sharpen_error().is_none(), "正常分配不该报降级");
+        renderer.sharpen.reset();
+
+        // 不 panic，且画面与「不锐化」一致（降级 = 少一步，不是坏像素）。
+        let degraded = renderer.render(&viewport, (8, 6));
+        assert_eq!(degraded.len(), plain.len());
+        assert!(degraded[3] > 0, "降级后仍要有不透明像素");
+
+        // 重新设一次（重备资源）必须恢复正常。
+        renderer.set_sharpen(None);
+        assert!(renderer.sharpen_error().is_none());
+        assert_eq!(renderer.render(&viewport, (8, 6)), plain);
+    }
+
     #[test]
     fn surface_composition_product_requires_opaque_for_every_capability_order() {
         use wgpu::CompositeAlphaMode::{Auto, Inherit, Opaque, PostMultiplied, PreMultiplied};

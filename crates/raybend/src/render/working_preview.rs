@@ -52,6 +52,8 @@ struct TierCache {
     local_tone: Option<([f32; 6], Arc<LocalToneState>)>,
 }
 pub struct WorkingPreview {
+    /// **快速档降噪用哪套实现**（第四轮排查；只有调试面板会改成 `Wavelet`）。
+    denoise_backend: crate::develop::denoise::DenoiseBackend,
     full: TierCache,
     preview: Option<(u32, TierCache)>,
     reference: Option<(
@@ -67,6 +69,7 @@ impl WorkingPreview {
     }
     pub fn from_shared(source: Arc<WorkingReferenceImage>) -> Self {
         Self {
+            denoise_backend: crate::develop::denoise::DenoiseBackend::default(),
             full: TierCache {
                 source,
                 neutral: None,
@@ -78,6 +81,27 @@ impl WorkingPreview {
             reference: None,
         }
     }
+    /// **切换快速档降噪的实现**（第四轮排查的对比开关）。
+    ///
+    /// neutral 源是「镜头 + 降噪」烘出来的，换了实现就得重算，所以两个档一起丢。
+    /// 相同值调用是空操作（拖动时每帧都会调）。
+    pub fn set_denoise_backend(&mut self, backend: crate::develop::denoise::DenoiseBackend) {
+        if self.denoise_backend == backend {
+            return;
+        }
+        self.denoise_backend = backend;
+        self.full.neutral = None;
+        if let Some((_, tier)) = self.preview.as_mut() {
+            tier.neutral = None;
+        }
+    }
+
+    /// 当前给 neutral 源用的降噪实现。
+    #[must_use]
+    pub fn denoise_backend(&self) -> crate::develop::denoise::DenoiseBackend {
+        self.denoise_backend
+    }
+
     pub fn tier_source(&mut self, edge: u32) -> Arc<WorkingReferenceImage> {
         self.prepare_tier(edge);
         Arc::clone(if edge == 0 {
@@ -174,7 +198,13 @@ impl WorkingPreview {
                     let neutral = crate::develop::working::render_working_reference(
                         &tier.source,
                         &WorkingTonePlan::new(&DevelopParams::default(), &CurveSet::identity()),
-                        &DevelopStages { lens:Some(&map),denoise:Some(&plans.denoise),cancel,..Default::default() },
+                        &DevelopStages {
+                            lens: Some(&map),
+                            denoise: Some(&plans.denoise),
+                            denoise_backend: self.denoise_backend,
+                            cancel,
+                            ..Default::default()
+                        },
                     ).map_err(|e| crate::Error::Unsupported(e.to_string()))?;
                     RenderImage::from_working(&neutral)
                 }.ok_or_else(|| crate::Error::Unsupported("工作图超出 GPU 浮点纹理范围".into()))?;
@@ -380,6 +410,38 @@ mod tests {
         // Direct source packing must match shared reference math, including signed range.
         let expected=crate::develop::working::render_working_reference(&preview.full.source,&WorkingTonePlan::new(&DevelopParams::default(),&curves),&DevelopStages::default()).unwrap();
         assert_eq!(packed.bytes,RenderImage::from_working(&expected).unwrap().pixels);
+    }
+
+    /// B：切换快速档降噪实现必须丢掉按旧实现算出来的 neutral 源，否则「切了没变化」。
+    #[test]
+    fn switching_the_denoise_backend_drops_the_prepared_neutral_source() {
+        let image = crate::color::working::WorkingImage::new(4, 3, vec![[0.3, 0.4, 0.5]; 12]).unwrap();
+        let mut preview = WorkingPreview::new(WorkingReferenceImage::from_working(image).unwrap());
+        let mut params = DevelopParams::default();
+        params.set("lumaNr", 40.0).unwrap();
+        let curves = CurveSet::identity();
+        // 先跑出一份 neutral 源（降噪开着 ⇒ 会烘出来）。
+        preview
+            .render(0, &params, &curves, NrMethod::Fast, None, None, None, None)
+            .unwrap();
+        assert!(preview.full.neutral.is_some(), "降噪开着应当有 neutral 源");
+        let first = Arc::clone(&preview.full.neutral.as_ref().unwrap().2);
+
+        // 同值调用：空操作，源不许被丢。
+        preview.set_denoise_backend(crate::develop::denoise::DenoiseBackend::Edge);
+        assert!(preview.full.neutral.is_some(), "同值调用不该丢缓存");
+
+        // 换实现：源必须丢（下次渲染按新实现重烘）。
+        preview.set_denoise_backend(crate::develop::denoise::DenoiseBackend::Wavelet);
+        assert!(preview.full.neutral.is_none(), "换实现必须丢掉旧 neutral 源");
+        assert_eq!(preview.denoise_backend(), crate::develop::denoise::DenoiseBackend::Wavelet);
+
+        // 重跑一遍会重新烘出一份（内容可以相同，但必须是重新算过的）。
+        preview
+            .render(0, &params, &curves, NrMethod::Fast, None, None, None, None)
+            .unwrap();
+        assert!(preview.full.neutral.is_some(), "重跑后要重新有源");
+        let _ = first;
     }
 
     /// M4：动态反差的分析只依赖「照片 + 线性链参数」，**与强度无关**。

@@ -657,6 +657,15 @@
 > 每条写清「现在在哪、为什么贵、该往哪个方向走」。本轮**做**的项（降噪 f32 上 GPU、动态反差分析缓存与 1/4 图、
 > 几何并行、绑定组不每帧重建、参照帧按需、V2 变成默认、锐化上 GPU）不在这里。
 
+* **高质量档（BM3D）入口已撤下（崔总 2026-12-09 定），算法寻求留待远期** ——
+  实测 24MP 一张 **36.2 s**（FUTURE D3 的记录）、崔总实机评价「效果并没有显得很强、基本没法用」，
+  所以**界面入口已删除**（`panels.tsx` 不再提供「快速 / 高质量」选择）。
+  * **代码保留**：`develop/bm3d.rs`（739 行）、`NrMethod::High`、后台任务与相关测试都在。
+    理由：`DevelopStack::signature()` 把 `nr_method` 写进签名（`store/develop.rs:876`），
+    删变体会让存量 `high` 照片的哈希变化、旧定稿被判「配置版本不一致」。留代码 = 零迁移风险。
+  * **存量数据不动**：库里已是 `high` 的照片照旧按 `high` 渲染（签名逐字不变）。
+  * **未来要做的是「更高级的降噪算法」**，不是把 BM3D 搬上 GPU：块匹配 + 协同变换在 CPU 上
+    36 s、搬 GPU 也难到秒级以内，且崔总对画质提升的评价是否定的。低优先级。
 * **降噪两条算法并存，V2 走哪条要拍板**（2026-12-03 实测，第四轮 M3 未能交付）——
   `render/wavelet`（GPU 四尺度 B3-spline à trous + firm threshold，u16 入口 `denoise_fast` 优先走它）
   与 `develop/denoise::denoise_rgb`（CPU 低分辨率分析平面 + 保边收缩，V2 的 f32 neutral 源走它）
@@ -666,6 +675,10 @@
   ② 把 CPU 保边算法搬上 compute（保持画面，工作量大，另立项）；
   ③ 保持现状。**f32 入口与测试已就位**（`try_denoise_f32` / `denoise_rgb_f32`），
   拍板后改 `working.rs` / `pipeline.rs` 那一行即可。
+  **2026-12-09 进展**：已加**调试面板对比开关**（`dev/DenoiseDebugDialog`，titlebar 第三个调试按钮；
+  `lib/denoise-debug.ts` + 载荷 `denoiseDebug` + `DevelopStages::denoise_backend`），
+  崔总可在真机同图上切换两套、用眼睛定案。产品默认仍是保边（`DenoiseBackend::Edge`），
+  切换只从调试面板进得来（`cfg!(debug_assertions)` + `DEV_BUILD` 双门禁）。
 * **动态反差（局部色调）搬上 GPU** —— 现在是 CPU 全幅（`develop/local_tone.rs`），只要 `dynamicContrast > 0`
   就让整幅掉出快速路。本轮只补「分析结果缓存 + 1/4 分析图」，**没有**把引导滤波搬上 compute。
   方向：引导滤波（`GuidedModel::analyze`）搬 compute，分解出的低分辨率系数留在 GPU，`apply` 那一趟也在 GPU。
