@@ -26,6 +26,7 @@ deduplicate by `id` (two branches may both append, and both sides are kept).
 | `item` | `uat_item` | one acceptance item: title, 2-3 sentence summary, test steps, evidence records |
 | `link` | `uat_item` | new evidence attached to an existing item (the N:M bridge) |
 | `check` / `uncheck` | the browser page | the operator's acceptance decision, written immediately |
+| `reject` / `unreject` / `send` | the browser page | a send-back with its remediation note, its withdrawal, and the Continue that delivered the notes |
 | `amend` / `merge` / `drop` | `uat_item` | revise an item, merge duplicates, retire abandoned work |
 
 ## Rules
@@ -34,8 +35,12 @@ deduplicate by `id` (two branches may both append, and both sides are kept).
    an acceptance unit. Items are created by clustering on the UAT side, never by
    an implementation session — parallel sessions cannot see each other, so
    item identity must have a single writer.
-2. **No submit.** Checking an item writes a `check` event immediately. Closing
-   the page changes nothing. Unchecking is the same event stream in reverse.
+2. **Decisions are immediate; Continue only delivers.** Checking or sending
+   back an item writes its event at once — closing the page changes nothing.
+   `Continue` delivers the rejected notes to the agent, records a `send` event
+   and leaves the phase; it is a delivery step, not an approval gate. `Close &
+   exit` leaves without sending anything, and undelivered notes stay in the
+   ledger for the next run.
 3. **New evidence reopens an item.** When a `link` (or a new record in an item)
    is newer than the item's last `check`, the item counts as unchecked again.
    "Checked" therefore means "checked against the current evidence set".
@@ -49,5 +54,6 @@ deduplicate by `id` (two branches may both append, and both sides are kept).
 - `/ask-uat` — cluster pending change records into acceptance items, then open
   the page
 - `/ask-uat open` — reopen the page without a model turn
-- `/ask-uat off` — stop the page server
+- `/ask-uat off` — stop the page server (the page's `Close & exit` does the
+  same, without sending anything)
 - `/ask-init refresh` — refresh framework-owned files (this contract included)

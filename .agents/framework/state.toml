@@ -1,7 +1,7 @@
 version = 1
-tool = "1.0.0"
+tool = "1.4.0"
 created = "2026-11-15T04:21:15+08:00"
-updated = "2026-11-15T04:21:15+08:00"
+updated = "2026-12-06T00:30:33+08:00"
 profile = "core"
 modules = [ "specs", "design", "docs", "legal" ]
 roots = []
@@ -20,9 +20,9 @@ template_sha256 = "8d094edcd4da361db83cdcaef7dbaf16671e11a3bd3190175794446ff778c
 
 [[managed]]
 path = ".agents/uat/README.md"
-sha256 = "ff044d8aac2a57f7c7f5da0eb37c40017b0f631913408abd07e6f441c60e0161"
+sha256 = "117076cbf42972f50970e8b1aef8ba2fcb6cd3146917e4db7de104ed45199ccf"
 template = "uat-readme"
-template_sha256 = "ff044d8aac2a57f7c7f5da0eb37c40017b0f631913408abd07e6f441c60e0161"
+template_sha256 = "117076cbf42972f50970e8b1aef8ba2fcb6cd3146917e4db7de104ed45199ccf"
 
 [[managed]]
 path = ".agents/framework/.gitignore"
