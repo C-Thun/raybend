@@ -148,7 +148,23 @@ pub fn denoise_fast(source: &LinearImage, plan: &DenoisePlan) -> LinearImage {
     denoise_with_threads(source, plan, threads)
 }
 
-/// **只走 CPU 保边算法**（不试 GPU 小波）—— 探针与对照用。
+/// **u16 legacy 路径的实现选择**（第四轮排查 B）。
+///
+/// `Auto` 保持 legacy 原行为（`denoise_fast`，GPU 优先）；`Edge` 明确只走 CPU 保边；
+/// `Wavelet` 同样走 `denoise_fast`。只有调试面板能覆盖 `Auto`。
+#[must_use]
+pub fn denoise_fast_with_backend(
+    source: &LinearImage,
+    plan: &DenoisePlan,
+    backend: DenoiseBackend,
+) -> LinearImage {
+    match backend {
+        DenoiseBackend::Auto | DenoiseBackend::Wavelet => denoise_fast(source, plan),
+        DenoiseBackend::Edge => denoise_cpu_only(source, plan),
+    }
+}
+
+/// **只走 CPU 保边算法**（不试 GPU 小波）—— 探针、对照与调试面板的强制保边路径。
 ///
 /// `denoise_fast` 优先走 GPU 小波，两者是**两个不同的算法**（见 `develop-probe` 的实测）。
 #[must_use]
@@ -173,18 +189,22 @@ pub fn denoise_rgb<T: super::sample::RgbSample>(source: super::sample::RgbView<'
 
 /// **快速档降噪用哪套实现**（第四轮排查，崔总 2026-12-09）。
 ///
-/// 产品里只有 [`Self::Edge`]（默认）；[`Self::Wavelet`] **只从调试面板进得来**
-/// （`develop/DenoiseDebugDialog`，`cfg!(debug_assertions)` 门禁），用途是同图对比。
+/// [`Self::Auto`] 是产品与离线路径的缺省：**保持各路径原有行为**——
+/// V2 的 f32 工作域走保边 CPU，legacy 的 u16 路径走原有 GPU 小波优先。
+/// [`Self::Edge`] / [`Self::Wavelet`] 是调试面板的**强制覆盖**，用途是同图对比；
+/// 生产构建里覆盖不可达（`cfg!(debug_assertions)` 门禁）。
 ///
 /// 两者**不是同一个算法**：`Wavelet` 是四尺度 B3-spline à trous + firm threshold（GPU），
 /// `Edge` 是低分辨率分析平面 + 保边收缩（CPU）。域内带噪图最大差 11.9/255、平均 2.3/255
 /// （`render/wavelet` 的 `f32_gpu_matches_cpu_and_keeps_out_of_range_values`）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DenoiseBackend {
-    /// 低分辨率分析 + 保边收缩（CPU）。**产品默认**。
+    /// 保持当前路径的既有默认（f32 = 保边；u16 = 小波优先）。
     #[default]
+    Auto,
+    /// 强制低分辨率分析 + 保边收缩（CPU）。只从调试面板进入。
     Edge,
-    /// 四尺度小波（GPU 优先，设备不可用回退 CPU）。只从调试面板进入。
+    /// 强制四尺度小波（GPU 优先，设备不可用回退 CPU）。只从调试面板进入。
     Wavelet,
 }
 
@@ -200,16 +220,15 @@ impl DenoiseBackend {
     }
 }
 
-/// **V2 工作域（f32）的降噪实现选择** —— 目前**没有接上**，见下面的实测。
+/// **V2 工作域（f32）的降噪实现选择** —— 通过调试面板接入，见下面的实测。
 ///
 /// 第四轮排查 M3 原计划让 V2 的降噪也走 GPU 小波。实测发现两者**不是同一个算法**：
 /// `render::wavelet` 是四尺度 B3-spline à trous + firm threshold，
 /// `denoise_rgb` 是低分辨率分析平面 + 保边收缩。域内带噪图上最大差 **11.9/255**、
 /// 平均 2.3/255（`render::wavelet` 的 `f32_gpu_matches_cpu_and_keeps_out_of_range_values`）。
 ///
-/// 差到这个量级是**换观感**，不是提速，所以本轮不接；把 V2 切过去需要崔总拍板，
-/// 并按 §13.2 抬 `PIPELINE_VERSION`。f32 入口（`try_denoise_f32`）与测试都已就位，
-/// 拍板后把 `working.rs` / `pipeline.rs` 的那一行换成这个函数即可。
+/// 差到这个量级是**换观感**，不是提速，所以产品默认不迁移；是否切换由崔总用调试面板
+/// 对比后拍板，并按 §13.2 抬 `PIPELINE_VERSION`。f32 入口（`try_denoise_f32`）与测试都已就位。
 #[must_use]
 pub fn denoise_rgb_f32(
     source: super::sample::RgbView<'_, f32>,
@@ -935,12 +954,12 @@ mod tests {
 
     /// 第四轮排查 B：**快速档两套实现的开关**。
     ///
-    /// * 默认必须是保边（产品行为不许被调试开关改变）；
+    /// * 缺省必须保持各路径原行为，不能被调试开关改变；
     /// * 开关在两套之间二选一，字面量与 IPC 载荷一致；
     /// * 小图（小于 GPU 小波的启用阈值）两条路必须**逐位相同** —— 那正是「回退 CPU」的判据。
     #[test]
     fn denoise_backend_switches_between_the_two_fast_implementations() {
-        assert_eq!(DenoiseBackend::default(), DenoiseBackend::Edge);
+        assert_eq!(DenoiseBackend::default(), DenoiseBackend::Auto);
         assert_eq!(DenoiseBackend::parse("edge"), Some(DenoiseBackend::Edge));
         assert_eq!(DenoiseBackend::parse("wavelet"), Some(DenoiseBackend::Wavelet));
         assert_eq!(DenoiseBackend::parse("high"), None, "BM3D 不是快速档的实现");
@@ -965,6 +984,33 @@ mod tests {
         let idle = DenoisePlan::default();
         assert_eq!(denoise_rgb_f32(view, &idle, DenoiseBackend::Edge), rgb);
         assert_eq!(denoise_rgb_f32(view, &idle, DenoiseBackend::Wavelet), rgb);
+    }
+
+    /// legacy（u16）也要读同一个开关，不能只在 f32 路径上生效。
+    #[test]
+    fn legacy_denoise_honours_the_backend_switch() {
+        let (w, h) = (80_u32, 72_u32);
+        let source = LinearImage::new(
+            w,
+            h,
+            (0..(w as usize * h as usize * 3))
+                .map(|i| ((i * 7919) % 60_000) as u16)
+                .collect(),
+        )
+        .unwrap();
+        let plan = DenoisePlan {
+            luma: 0.5,
+            chroma: 0.4,
+        };
+        let edge = denoise_fast_with_backend(&source, &plan, DenoiseBackend::Edge);
+        let wavelet = denoise_fast_with_backend(&source, &plan, DenoiseBackend::Wavelet);
+        assert_eq!(edge, denoise_cpu_only(&source, &plan), "Edge 必须只走 CPU 保边");
+        assert_eq!(wavelet, denoise_fast(&source, &plan), "Wavelet 必须走原有快速入口");
+        assert_eq!(
+            denoise_fast_with_backend(&source, &plan, DenoiseBackend::default()),
+            wavelet,
+            "legacy 缺省必须保持原来的 GPU 小波优先行为"
+        );
     }
 
 }

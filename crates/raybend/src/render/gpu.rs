@@ -2047,10 +2047,9 @@ mod tests {
         assert!(renderer.sharpen_error().is_none(), "正常分配不该报降级");
         renderer.sharpen.reset();
 
-        // 不 panic，且画面与「不锐化」一致（降级 = 少一步，不是坏像素）。
+        // 不 panic，而且必须**逐位等于不锐化**（降级 = 少一步，不是坏像素）。
         let degraded = renderer.render(&viewport, (8, 6));
-        assert_eq!(degraded.len(), plain.len());
-        assert!(degraded[3] > 0, "降级后仍要有不透明像素");
+        assert_eq!(degraded, plain, "资源缺失时必须退回普通快速路");
 
         // 重新设一次（重备资源）必须恢复正常。
         renderer.set_sharpen(None);

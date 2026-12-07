@@ -677,7 +677,8 @@
   拍板后改 `working.rs` / `pipeline.rs` 那一行即可。
   **2026-12-09 进展**：已加**调试面板对比开关**（`dev/DenoiseDebugDialog`，titlebar 第三个调试按钮；
   `lib/denoise-debug.ts` + 载荷 `denoiseDebug` + `DevelopStages::denoise_backend`），
-  崔总可在真机同图上切换两套、用眼睛定案。产品默认仍是保边（`DenoiseBackend::Edge`），
+  崔总可在真机同图上切换两套、用眼睛定案。**缺省保持各路径原行为**（`DenoiseBackend::Auto`：
+  V2 仍走保边、legacy 仍走 GPU 小波优先），调试面板可强制保边或小波，
   切换只从调试面板进得来（`cfg!(debug_assertions)` + `DEV_BUILD` 双门禁）。
 * **动态反差（局部色调）搬上 GPU** —— 现在是 CPU 全幅（`develop/local_tone.rs`），只要 `dynamicContrast > 0`
   就让整幅掉出快速路。本轮只补「分析结果缓存 + 1/4 分析图」，**没有**把引导滤波搬上 compute。

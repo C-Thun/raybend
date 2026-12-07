@@ -15,7 +15,7 @@
 //! 不激活锐化时**完全不走**这条路，逐位不变。
 //!
 //! **显存**：三张图像分辨率的纹理（source 8 + blurred 4 + output 8 = 20 字节/像素，
-//! 24MP 约 480 MB），只在锐化激活时分配。分配失败由调用方降级回 CPU 锐化（D9），这里不 panic。
+//! 24MP 约 480 MB），只在锐化激活时分配。分配失败由调用方降级为不锐化（D9），这里不 panic。
 
 use crate::develop::sharpen::SharpenPlan;
 use std::sync::Arc;
@@ -133,7 +133,7 @@ impl GpuSharpen {
         }
     }
 
-    /// 按图像尺寸（重新）分配三张纹理。**分配失败返回 `Err`，调用方降级回 CPU 锐化。**
+    /// 按图像尺寸（重新）分配三张纹理。**分配失败返回 `Err`，调用方降级为不锐化。**
     ///
     /// # Errors
     /// 尺寸为零 / 超过设备上限 / 显存不足。
@@ -453,6 +453,11 @@ mod tests {
         let (device, _queue) = device();
         let mut sharpen = GpuSharpen::new(&device);
         assert!(sharpen.resize(&device, 0, 4).is_err(), "零尺寸要报错而不是 panic");
+        let max = device.limits().max_texture_dimension_2d;
+        assert!(
+            sharpen.resize(&device, max.saturating_add(1), 4).is_err(),
+            "超过设备上限要返回 Err 让调用方降级，不能交给 wgpu 校验 panic"
+        );
         sharpen.resize(&device, 8, 6).expect("分配");
         let first = sharpen.source.is_some();
         sharpen.resize(&device, 8, 6).expect("同尺寸不重分配");

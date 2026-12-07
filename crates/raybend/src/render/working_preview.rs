@@ -420,7 +420,8 @@ mod tests {
         let mut params = DevelopParams::default();
         params.set("lumaNr", 40.0).unwrap();
         let curves = CurveSet::identity();
-        // 先跑出一份 neutral 源（降噪开着 ⇒ 会烘出来）。
+        // 先明确选保边，跑出一份 neutral 源（降噪开着 ⇒ 会烘出来）。
+        preview.set_denoise_backend(crate::develop::denoise::DenoiseBackend::Edge);
         preview
             .render(0, &params, &curves, NrMethod::Fast, None, None, None, None)
             .unwrap();

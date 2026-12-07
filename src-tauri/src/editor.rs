@@ -2613,7 +2613,7 @@ fn apply_command(
                         curves: session.curves.clone(),
                         areas: session.areas.clone(),
                         weight: session.weight,
-            denoise_backend: session.denoise_backend,
+                        denoise_backend: session.denoise_backend,
                         geometry: if session.tool.is_some() {
                             None
                         } else {
@@ -2731,7 +2731,7 @@ fn apply_command(
                     curves: session.curves.clone(),
                     areas: session.areas.clone(),
                     weight: session.weight,
-            denoise_backend: session.denoise_backend,
+                    denoise_backend: session.denoise_backend,
                     geometry: if session.tool.is_some() {
                         None
                     } else {
@@ -2773,7 +2773,7 @@ fn apply_command(
                 curves: session.curves.clone(),
                 areas: session.areas.clone(),
                 weight: session.weight,
-            denoise_backend: session.denoise_backend,
+                denoise_backend: session.denoise_backend,
                 geometry: if session.tool.is_some() {
                     None
                 } else {
@@ -3071,7 +3071,7 @@ fn apply_command(
                             curves: session.curves.clone(),
                             areas: session.areas.clone(),
                             weight: session.weight,
-            denoise_backend: session.denoise_backend,
+                            denoise_backend: session.denoise_backend,
                             geometry: if session.tool.is_some() {
                                 None
                             } else {

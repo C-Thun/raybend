@@ -2051,7 +2051,9 @@ pub fn render_develop16(
         .denoise
         .filter(|plan| !plan.is_identity())
         .map(|plan| match stages.nr_method {
-            super::denoise::NrMethod::Fast => super::denoise::denoise_fast(source, plan),
+            super::denoise::NrMethod::Fast => {
+                super::denoise::denoise_fast_with_backend(source, plan, stages.denoise_backend)
+            }
             super::denoise::NrMethod::High => {
                 super::bm3d::denoise_high(source, plan, &std::sync::atomic::AtomicBool::new(false))
                     .expect("not cancelled")

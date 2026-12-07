@@ -179,6 +179,9 @@ pub(super) fn run(
             decode_ms = Some(begin.elapsed().as_secs_f64() * 1000.0);
         }
         let source = cached.as_mut().expect("decoded");
+        // 调试面板的实现切换必须真正作用到 V2 预览：换实现会丢掉按旧实现烘的 neutral 源。
+        // 没有这一步，载荷虽然一路传到 job，画面却始终还是默认那套（本轮审查发现）。
+        source.preview.set_denoise_backend(job.denoise_backend);
         // 解码结果已入缓存：取消只放弃这一次显影，不丢弃刚解好的源。
         if job.meta.cancelled() {
             return Err("显影已取消".into());
@@ -430,6 +433,56 @@ mod tests {
         assert!(!neutral.nr_pending);
         assert!(neutral.histogram.is_some());
     }
+    /// B：调试开关必须真正到达 V2 预览；切换后要按新实现重建 neutral 源。
+    #[test]
+    fn denoise_backend_reaches_v2_and_rebuilds_the_neutral_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("降噪切换.png");
+        image::RgbImage::from_fn(8, 6, |x, y| {
+            image::Rgb([(x * 17) as u8, (y * 29) as u8, 140])
+        })
+        .save(&path)
+        .unwrap();
+        let wanted = Some(path.to_string_lossy().into_owned());
+        let mut job = super::super::tests::job(12, 1, Some(path.to_str().unwrap()));
+        job.color = Some(Arc::new(Input {
+            state: PhotoColorState::new_pipeline(SourceColor::AssumedSrgb),
+            profile: None,
+        }));
+        job.params.set("lumaNr", 40.0).unwrap();
+        job.denoise_backend = raybend::develop::denoise::DenoiseBackend::Wavelet;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut cached = None;
+        let mut high = raybend::develop::denoise_job::WorkingHighDenoise::new(|| {});
+
+        let first = run(&mut cached, &wanted, &job, None, 8192, &tx, &mut high).unwrap();
+        assert!(first.result.is_ok());
+        assert_eq!(
+            cached.as_ref().unwrap().preview.denoise_backend(),
+            raybend::develop::denoise::DenoiseBackend::Wavelet,
+            "job 选择的实现必须落到 WorkingPreview"
+        );
+        let DevelopedPixels::Working(first) = first.result.unwrap().pixels else {
+            panic!("应为 V2 帧");
+        };
+
+        // 切回默认实现：状态要变，而且旧 neutral 源不能继续复用。
+        job.photo = None;
+        job.denoise_backend = raybend::develop::denoise::DenoiseBackend::Edge;
+        let second = run(&mut cached, &wanted, &job, None, 8192, &tx, &mut high).unwrap();
+        assert_eq!(
+            cached.as_ref().unwrap().preview.denoise_backend(),
+            raybend::develop::denoise::DenoiseBackend::Edge
+        );
+        let DevelopedPixels::Working(second) = second.result.unwrap().pixels else {
+            panic!("应为 V2 帧");
+        };
+        assert!(
+            !Arc::ptr_eq(&first.image, &second.image),
+            "切换实现后必须重新烘 neutral 源，不能继续拿旧图"
+        );
+    }
+
     /// M6：不开对比就不算参照帧（镜头非恒等时那是一次全幅 CPU 渲染）。
     #[test]
     fn the_reference_frame_is_only_computed_when_compare_was_requested() {
