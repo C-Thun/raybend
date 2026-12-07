@@ -425,6 +425,30 @@ fn main() {
         );
     }
 
+    /* 两条降噪算法并存（第四轮排查 M3 的实测）：
+     * `denoise_fast`（u16）优先走 **GPU 四尺度 B3-spline 小波**；
+     * `denoise_rgb`（V2 的 f32）走的是 **CPU 低分辨率分析 + 保边收缩**。
+     * 它们不是同一个算法 —— 下面量一下同图同参数的差。
+     */
+    {
+        let plan = DevelopPlans::from_params(full.width, full.height, &params(&[("lumaNr", 60.0), ("colorNr", 60.0)])).denoise;
+        let gpu = denoise_fast(&full, &plan);
+        let cpu = raybend::develop::denoise::denoise_cpu_only(&full, &plan);
+        let mut max = 0_u32;
+        let mut sum = 0_u64;
+        for (a, b) in gpu.rgb.iter().zip(cpu.rgb.iter()) {
+            let d = u32::from(a.abs_diff(*b));
+            max = max.max(d);
+            sum += u64::from(d);
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let mean = sum as f64 / gpu.rgb.len().max(1) as f64;
+        println!(
+            "  ↑ 降噪两条算法（GPU 小波 vs CPU 保边）同图同参数：max={max}/65535（{:.1}/255）· 平均 {mean:.1}/65535",
+            f64::from(max) / 257.0
+        );
+    }
+
     let nr_params = params(&[("lumaNr", 60.0), ("colorNr", 60.0)]);
     time_working(
         "V2 · 6000×4000 · 降噪（亮度+色度 60）",

@@ -148,6 +148,15 @@ pub fn denoise_fast(source: &LinearImage, plan: &DenoisePlan) -> LinearImage {
     denoise_with_threads(source, plan, threads)
 }
 
+/// **只走 CPU 保边算法**（不试 GPU 小波）—— 探针与对照用。
+///
+/// `denoise_fast` 优先走 GPU 小波，两者是**两个不同的算法**（见 `develop-probe` 的实测）。
+#[must_use]
+pub fn denoise_cpu_only(source: &LinearImage, plan: &DenoisePlan) -> LinearImage {
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(16);
+    denoise_with_threads(source, plan, threads)
+}
+
 /// 线程数可注入，让回归测试在单核机器上也实际覆盖分块路径。
 fn denoise_with_threads(source: &LinearImage, plan: &DenoisePlan, threads: usize) -> LinearImage {
     let Some(view) = super::sample::RgbView::new(source.width, source.height, &source.rgb) else {
@@ -160,6 +169,26 @@ fn denoise_with_threads(source: &LinearImage, plan: &DenoisePlan, threads: usize
 pub fn denoise_rgb<T: super::sample::RgbSample>(source: super::sample::RgbView<'_, T>, plan: &DenoisePlan) -> Vec<T> {
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(16);
     denoise_rgb_with_threads(source, plan, threads)
+}
+
+/// **V2 工作域（f32）改走 GPU 小波的开关** —— 目前**没有接上**，见下面的实测。
+///
+/// 第四轮排查 M3 原计划让 V2 的降噪也走 GPU 小波。实测发现两者**不是同一个算法**：
+/// `render::wavelet` 是四尺度 B3-spline à trous + firm threshold，
+/// `denoise_rgb` 是低分辨率分析平面 + 保边收缩。域内带噪图上最大差 **11.9/255**、
+/// 平均 2.3/255（`render::wavelet` 的 `f32_gpu_matches_cpu_and_keeps_out_of_range_values`）。
+///
+/// 差到这个量级是**换观感**，不是提速，所以本轮不接；把 V2 切过去需要崔总拍板，
+/// 并按 §13.2 抬 `PIPELINE_VERSION`。f32 入口（`try_denoise_f32`）与测试都已就位，
+/// 拍板后把 `working.rs` / `pipeline.rs` 的那一行换成这个函数即可。
+#[must_use]
+pub fn denoise_rgb_f32(source: super::sample::RgbView<'_, f32>, plan: &DenoisePlan) -> Vec<f32> {
+    if !plan.is_identity()
+        && let Some(image) = crate::render::wavelet::try_denoise_f32(source.width, source.height, source.rgb, plan)
+    {
+        return image;
+    }
+    denoise_rgb(source, plan)
 }
 
 fn denoise_rgb_with_threads<T: super::sample::RgbSample>(source: super::sample::RgbView<'_, T>, plan: &DenoisePlan, threads: usize) -> Vec<T> {

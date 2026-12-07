@@ -657,6 +657,15 @@
 > 每条写清「现在在哪、为什么贵、该往哪个方向走」。本轮**做**的项（降噪 f32 上 GPU、动态反差分析缓存与 1/4 图、
 > 几何并行、绑定组不每帧重建、参照帧按需、V2 变成默认、锐化上 GPU）不在这里。
 
+* **降噪两条算法并存，V2 走哪条要拍板**（2026-12-03 实测，第四轮 M3 未能交付）——
+  `render/wavelet`（GPU 四尺度 B3-spline à trous + firm threshold，u16 入口 `denoise_fast` 优先走它）
+  与 `develop/denoise::denoise_rgb`（CPU 低分辨率分析平面 + 保边收缩，V2 的 f32 neutral 源走它）
+  **不是同一个算法**。域内带噪图上最大差 **11.9/255**、平均 2.3/255（实测，见
+  `render::wavelet::tests::f32_gpu_matches_cpu_and_keeps_out_of_range_values`）。
+  三条路：① 接受画面变化，V2 改走 GPU 小波（要抬 `PIPELINE_VERSION`）；
+  ② 把 CPU 保边算法搬上 compute（保持画面，工作量大，另立项）；
+  ③ 保持现状。**f32 入口与测试已就位**（`try_denoise_f32` / `denoise_rgb_f32`），
+  拍板后改 `working.rs` / `pipeline.rs` 那一行即可。
 * **动态反差（局部色调）搬上 GPU** —— 现在是 CPU 全幅（`develop/local_tone.rs`），只要 `dynamicContrast > 0`
   就让整幅掉出快速路。本轮只补「分析结果缓存 + 1/4 分析图」，**没有**把引导滤波搬上 compute。
   方向：引导滤波（`GuidedModel::analyze`）搬 compute，分解出的低分辨率系数留在 GPU，`apply` 那一趟也在 GPU。
