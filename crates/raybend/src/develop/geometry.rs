@@ -390,24 +390,52 @@ pub fn apply_rgb<T: super::sample::RgbSample>(
         .checked_mul(3)?;
     let mut result = vec![T::default(); capacity];
     let (sin, cos) = sin_cos_degrees(geometry.rotation);
-    for y in 0..out_h {
-        let frame_y = (crop.y + crop.height * (y as f32 + 0.5) / out_h as f32 - 0.5) * h as f32;
-        for x in 0..out_w {
-            let frame_x = (crop.x + crop.width * (x as f32 + 0.5) / out_w as f32 - 0.5) * w as f32;
-            let sx = frame_x * cos + frame_y * sin + w as f32 * 0.5 - 0.5;
-            let sy = -frame_x * sin + frame_y * cos + h as f32 * 0.5 - 0.5;
-            let (sx, sy) = (sx.clamp(0.0, (w - 1) as f32), sy.clamp(0.0, (h - 1) as f32));
-            let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
-            let (x1, y1) = ((x0 + 1).min(w as usize - 1), (y0 + 1).min(h as usize - 1));
-            let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
-            let target = (y as usize * out_w as usize + x as usize) * 3;
-            for channel in 0..3 {
-                let at = |px: usize, py: usize| rgb[(py * w as usize + px) * 3 + channel].value();
-                let top = at(x0, y0) * (1.0 - fx) + at(x1, y0) * fx;
-                let bottom = at(x0, y1) * (1.0 - fx) + at(x1, y1) * fx;
-                result[target + channel] = T::encode(top * (1.0 - fy) + bottom * fy);
+    // 一行一行地重采样：每一行只读源、只写自己那一段，互不干扰，
+    // 所以可以按行切块并行（与 `lens::warp_rgb` / `sharpen_display` 同一套做法）。
+    // 数学与单线程版**逐位相同** —— 切块只改谁来算，不改怎么算。
+    let rows = |line: &mut [T], first_row: usize| {
+        let width = out_w as usize;
+        for (local, row) in line.as_chunks_mut::<3>().0.chunks_mut(width).enumerate() {
+            let y = first_row + local;
+            let frame_y = (crop.y + crop.height * (y as f32 + 0.5) / out_h as f32 - 0.5) * h as f32;
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let frame_x = (crop.x + crop.width * (x as f32 + 0.5) / out_w as f32 - 0.5) * w as f32;
+                let sx = frame_x * cos + frame_y * sin + w as f32 * 0.5 - 0.5;
+                let sy = -frame_x * sin + frame_y * cos + h as f32 * 0.5 - 0.5;
+                let (sx, sy) = (sx.clamp(0.0, (w - 1) as f32), sy.clamp(0.0, (h - 1) as f32));
+                let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
+                let (x1, y1) = ((x0 + 1).min(w as usize - 1), (y0 + 1).min(h as usize - 1));
+                let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
+                for channel in 0..3 {
+                    let at = |px: usize, py: usize| rgb[(py * w as usize + px) * 3 + channel].value();
+                    let top = at(x0, y0) * (1.0 - fx) + at(x1, y0) * fx;
+                    let bottom = at(x0, y1) * (1.0 - fx) + at(x1, y1) * fx;
+                    pixel[channel] = T::encode(top * (1.0 - fy) + bottom * fy);
+                }
             }
         }
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(16);
+    if threads <= 1 || out_h < 32 {
+        rows(&mut result, 0);
+    } else {
+        let rows_per_chunk = (out_h as usize).div_ceil(threads);
+        let chunk_len = rows_per_chunk * out_w as usize * 3;
+        let mut first_row = 0usize;
+        let mut remaining = result.as_mut_slice();
+        std::thread::scope(|scope| {
+            while !remaining.is_empty() {
+                let take = remaining.len().min(chunk_len);
+                let (chunk, rest) = remaining.split_at_mut(take);
+                remaining = rest;
+                let start = first_row;
+                first_row += take / (out_w as usize * 3);
+                let rows = &rows;
+                scope.spawn(move || rows(chunk, start));
+            }
+        });
     }
     Some((out_w, out_h, result))
 }
@@ -576,4 +604,63 @@ mod tests {
         );
         assert!(apply_rgb8((4, 1), &rgb[..11], EditGeometry::default()).is_none());
     }
+
+    /// M5：并行版必须与单线程版**逐位相同**（切块只改谁来算，不改怎么算）。
+    #[test]
+    fn parallel_geometry_matches_the_single_threaded_reference() {
+        /// 单线程参照：与生产实现同一套数学，只是不切块。
+        fn reference<T: super::super::sample::RgbSample>(
+            source: (u32, u32),
+            rgb: &[T],
+            geometry: EditGeometry,
+        ) -> (u32, u32, Vec<T>) {
+            let (w, h) = source;
+            let crop = geometry.output_rect(source);
+            let out_w = (crop.width * w as f32).round().max(1.0) as u32;
+            let out_h = (crop.height * h as f32).round().max(1.0) as u32;
+            let mut result = vec![T::default(); (out_w * out_h * 3) as usize];
+            let (sin, cos) = sin_cos_degrees(geometry.rotation);
+            for y in 0..out_h {
+                let frame_y = (crop.y + crop.height * (y as f32 + 0.5) / out_h as f32 - 0.5) * h as f32;
+                for x in 0..out_w {
+                    let frame_x = (crop.x + crop.width * (x as f32 + 0.5) / out_w as f32 - 0.5) * w as f32;
+                    let sx = frame_x * cos + frame_y * sin + w as f32 * 0.5 - 0.5;
+                    let sy = -frame_x * sin + frame_y * cos + h as f32 * 0.5 - 0.5;
+                    let (sx, sy) = (sx.clamp(0.0, (w - 1) as f32), sy.clamp(0.0, (h - 1) as f32));
+                    let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
+                    let (x1, y1) = ((x0 + 1).min(w as usize - 1), (y0 + 1).min(h as usize - 1));
+                    let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
+                    let target = (y as usize * out_w as usize + x as usize) * 3;
+                    for channel in 0..3 {
+                        let at = |px: usize, py: usize| rgb[(py * w as usize + px) * 3 + channel].value();
+                        let top = at(x0, y0) * (1.0 - fx) + at(x1, y0) * fx;
+                        let bottom = at(x0, y1) * (1.0 - fx) + at(x1, y1) * fx;
+                        result[target + channel] = T::encode(top * (1.0 - fy) + bottom * fy);
+                    }
+                }
+            }
+            (out_w, out_h, result)
+        }
+
+        // 覆盖：够大（走多线程）、1×N / N×1（切块边界）、奇数尺寸、单行输出。
+        for (w, h) in [(97u32, 61u32), (1, 61), (61, 1), (33, 33), (200, 3)] {
+            let rgb: Vec<f32> = (0..(w as usize * h as usize * 3))
+                .map(|i| (i % 251) as f32 / 250.0)
+                .collect();
+            for rotation in [0.0_f32, 12.5, -90.0, 179.0] {
+                let geometry = EditGeometry {
+                    rotation,
+                    crop: Some(CropRect { x: 0.05, y: 0.05, width: 0.9, height: 0.9 }),
+                    crop_ratio: None,
+                };
+                let Some((out_w, out_h, actual)) = apply_rgb((w, h), &rgb, geometry) else {
+                    continue;
+                };
+                let (ref_w, ref_h, expected) = reference((w, h), &rgb, geometry);
+                assert_eq!((out_w, out_h), (ref_w, ref_h), "{w}×{h} @{rotation}");
+                assert_eq!(actual, expected, "{w}×{h} @{rotation}：并行与单线程必须逐位相同");
+            }
+        }
+    }
+
 }

@@ -511,6 +511,20 @@ fn main() {
         &curves,
         Some(crop),
     );
+    {
+        // 几何那一趟单独量（第四轮排查 M5：改成按行切块并行）。
+        let rgb = working_full.view().rgb.to_vec();
+        let start = Instant::now();
+        let out = raybend::develop::geometry::apply_rgb(
+            (working_full.width, working_full.height),
+            &rgb,
+            crop,
+        )
+        .expect("几何");
+        let millis = start.elapsed().as_secs_f64() * 1000.0;
+        std::hint::black_box(&out);
+        println!("  ↑（单独）apply_rgb 裁切 80%：{millis:.1} ms");
+    }
 
     let sharpen_params = params(&[("exposure", 0.5), ("sharpenAmount", 60.0), ("sharpenRadius", 50.0)]);
     time_working(
