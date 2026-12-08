@@ -321,8 +321,8 @@ fn check_gpu_sharpen() {
     }
 }
 
-fn check_sharpen_reuse_baseline() {
-    println!("\n⑦ 锐化重复工作基线（修改前计数，仅测量）：");
+fn check_sharpen_reuse() {
+    println!("\n⑦ 锐化复用（主窗口共用路径的计数与像素）：");
     let mut preview = WorkingPreview::new(area_source());
     let params = DevelopParams::default();
     let frame = preview
@@ -331,7 +331,7 @@ fn check_sharpen_reuse_baseline() {
     let mut renderer = OffscreenRenderer::with_image(
         None,
         RenderImage::clone(&frame.image),
-        "sharpen-reuse-baseline",
+        "sharpen-reuse",
     )
     .expect("锐化计数渲染器");
     renderer.set_global_tone(frame.tone.clone());
@@ -348,21 +348,35 @@ fn check_sharpen_reuse_baseline() {
     };
     viewport.refit();
 
+    let warm = renderer.render(&viewport, (width, height));
     renderer.take_sharpen_stats();
+    let repeated = renderer.render(&viewport, (width, height));
+    assert_eq!(warm, repeated, "相同帧复用必须逐位一致");
     renderer.render(&viewport, (width, height));
-    renderer.render(&viewport, (width, height));
-    println!("  同帧重绘两次：{:?}", renderer.take_sharpen_stats());
+    let stats = renderer.take_sharpen_stats();
+    println!("  热态同帧重绘两次：{stats:?}");
+    assert_eq!((stats.develop_passes, stats.sharpen_runs), (0, 0));
 
     viewport.pan_by((1.0, 1.0));
     renderer.render(&viewport, (width, height));
-    println!("  纯视口变化一次：{:?}", renderer.take_sharpen_stats());
+    let stats = renderer.take_sharpen_stats();
+    println!("  纯视口变化一次：{stats:?}");
+    assert_eq!((stats.develop_passes, stats.sharpen_runs), (0, 0));
 
     renderer.set_sharpen(Some(raybend::develop::sharpen::SharpenPlan {
         amount: 0.8,
         radius: 2.0,
     }));
     renderer.render(&viewport, (width, height));
-    println!("  仅锐化参数变化一次：{:?}", renderer.take_sharpen_stats());
+    let stats = renderer.take_sharpen_stats();
+    println!("  仅锐化参数变化一次：{stats:?}");
+    assert_eq!((stats.develop_passes, stats.sharpen_runs), (0, 1));
+
+    renderer.set_global_tone(None);
+    renderer.render(&viewport, (width, height));
+    let stats = renderer.take_sharpen_stats();
+    println!("  影调变化一次：{stats:?}");
+    assert_eq!((stats.develop_passes, stats.sharpen_runs), (1, 1));
 }
 
 fn check_area_layers() {
@@ -770,7 +784,7 @@ fn main() -> Result<(), String> {
     renderer.set_image(make_photo()); // 还原，别把状态留给后来的人
     check_area_layers();
     check_gpu_sharpen();
-    check_sharpen_reuse_baseline();
+    check_sharpen_reuse();
 
     println!("\nPNG 已写入 {}", out_dir.display());
     if failures.is_empty() {

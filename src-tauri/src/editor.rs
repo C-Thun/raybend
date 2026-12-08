@@ -2947,6 +2947,9 @@ fn apply_command(
                     context.set_global_tone(tone);
                     // LUT 与影调同属「这一帧怎么算出来的」，必须在下一次上传/绘制之前装好。
                     context.set_creative_lut(gpu_lut);
+                    // 先装当前图，再按当前图尺寸准备锐化，避免换照片时按旧尺寸空分配。
+                    context.set_soft_preview(false);
+                    context.set_shared_image(render_image, source_size);
                     // 锐化交给 GPU 离屏那一趟（第四轮排查 M7）；显存不足时渲染器自己降级，
                     // 这里把原因落进统一消息通道（§2.29），不许悄悄少算。
                     context.set_sharpen(sharpen);
@@ -2957,9 +2960,6 @@ fn apply_command(
                         // 不崩、能看，体验上「不比改 GPU 之前差」。
                         lock_state(shared).note(format!("锐化降级（显存不足）：{reason}"));
                     }
-                    // 真帧：回到最近邻放大（1:1 看像素），顺序同上
-                    context.set_soft_preview(false);
-                    context.set_shared_image(render_image, source_size);
                     if let Some(tool) = session.tool {
                         context.viewport_mut().rotation = tool.geometry.rotation;
                         if previous_size != source_size {

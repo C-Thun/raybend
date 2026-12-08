@@ -178,6 +178,7 @@ pub struct GpuContext {
     sharpen_error: Option<String>,
     /// 锐化结果在视口那一趟用的绑定组（影调关掉、LUT 关掉）。
     sharpened_bind_group: Option<wgpu::BindGroup>,
+    sharpen_cache: SharpenFrameCache,
     compare_fraction: Option<f32>,
     /// 对比态手势（拖分线 / 拖图；崔总 2026-10-08：对比态下也要能拖图）
     compare_gesture: CompareGesture,
@@ -329,6 +330,7 @@ impl GpuContext {
             sharpen_plan: None,
             sharpen_error: None,
             sharpened_bind_group: None,
+            sharpen_cache: SharpenFrameCache::default(),
             compare_fraction: None,
             compare_gesture: CompareGesture::default(),
             overlay,
@@ -409,35 +411,28 @@ impl GpuContext {
 
     /// 按当前图像尺寸（重新）准备锐化资源；失败就降级并记下原因，**不 panic**（D9）。
     fn prepare_sharpen(&mut self) {
-        self.sharpened_bind_group = None;
-        if self.sharpen_plan.is_none() {
-            self.sharpen_error = None;
-            return;
-        }
-        let (width, height) = (self.image.width, self.image.height);
-        match self.sharpen.resize(&self.device, width, height) {
-            Ok(()) => {
-                self.sharpen_error = None;
-                self.sharpened_bind_group = self.sharpen.output_texture().map(|texture| {
-                    make_bind_group(
-                        &self.device,
-                        &self.layout,
-                        texture,
-                        &self.sampler,
-                        &self.uniform,
-                        "raybend-sharpened",
-                        super::image::RenderEncoding::LinearRec2020Half,
-                        // 影调 / area / LUT 已经在离屏那一趟烘进像素了。
-                        false,
-                        self.creative_lut.disabled_resources(),
-                    )
-                });
-            }
-            Err(error) => {
-                self.sharpen_plan = None;
-                self.sharpen_error = Some(error);
-            }
-        }
+        prepare_sharpen_resources(
+            &mut self.sharpen_cache,
+            &mut self.sharpen,
+            &mut self.sharpen_plan,
+            &mut self.sharpen_error,
+            &mut self.sharpened_bind_group,
+            &self.device,
+            &self.image,
+            |texture| {
+                make_bind_group(
+                    &self.device,
+                    &self.layout,
+                    texture,
+                    &self.sampler,
+                    &self.uniform,
+                    "raybend-sharpened",
+                    super::image::RenderEncoding::LinearRec2020Half,
+                    false,
+                    self.creative_lut.disabled_resources(),
+                )
+            },
+        );
     }
 
     /// 锐化降级的原因（显存不足等）；`None` = 没降级。
@@ -796,6 +791,36 @@ impl GpuContext {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some(&format!("{}-frame", self.label)),
                 });
+            let use_sharpen = self.sharpen_plan.is_some()
+                && self.sharpen.is_ready()
+                && self.sharpened_bind_group.is_some();
+            if let Some(plan) = self.sharpen_plan.filter(|_| use_sharpen) {
+                record_sharpen_develop(
+                    &mut self.sharpen_cache,
+                    &self.sharpen,
+                    plan,
+                    SharpenDevelopResources {
+                        device: &self.device,
+                        queue: &self.queue,
+                        layout: &self.layout,
+                        pipeline: &self.develop_pipeline,
+                        develop_uniform: &self.develop_uniform,
+                        texture: &self.texture,
+                        sampler: &self.sampler,
+                        image: &self.image,
+                        tone: &self.tone,
+                        screen_color: &self.screen_color.bind_group,
+                        proof: &self.proof.bind_group,
+                        lut: &self.creative_lut,
+                    },
+                    &mut encoder,
+                );
+            }
+            let main_bind_group = if use_sharpen {
+                self.sharpened_bind_group.as_ref().expect("sharpened bind group")
+            } else {
+                &self.bind_group
+            };
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(&format!("{}-pass", self.label)),
@@ -850,12 +875,12 @@ impl GpuContext {
                         }
                         if right.2 > 0 {
                             pass.set_scissor_rect(right.0, right.1, right.2, right.3);
-                            pass.set_bind_group(0, &self.bind_group, &[]);
+                            pass.set_bind_group(0, main_bind_group, &[]);
                             pass.draw(0..4, 0..1);
                         }
                     } else {
                         pass.set_scissor_rect(x, y, w, h);
-                        pass.set_bind_group(0, &self.bind_group, &[]);
+                        pass.set_bind_group(0, main_bind_group, &[]);
                         pass.draw(0..4, 0..1);
                     }
                     pass.set_scissor_rect(x, y, w, h);
@@ -954,6 +979,8 @@ impl GpuContext {
         self.overlay = resources.overlay;
         self.layout = resources.layout;
         self.pipeline = resources.pipeline;
+        self.develop_pipeline = resources.develop_pipeline;
+        self.develop_uniform = resources.develop_uniform;
         self.bind_group = resources.bind_group;
         self.uniform = resources.uniform;
         self.reference_uniform = resources.reference_uniform;
@@ -971,6 +998,7 @@ impl GpuContext {
         self.screen_color.set_output_scale(&self.device,&self.queue,output_scale);
         self.sharpen = resources.sharpen;
         self.sharpened_bind_group = None;
+        self.sharpen_cache.reset();
         let source = self.tone.source.clone();
         self.tone = resources.tone;
         if source.is_some() { self.tone.set(&self.device, &self.queue, source); }
@@ -1428,6 +1456,189 @@ fn pick_format(caps: &wgpu::SurfaceCapabilities) -> wgpu::TextureFormat {
 pub struct SharpenDrawStats {
     pub develop_passes: u64,
     pub sharpen_runs: u64,
+    pub resize_attempts: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct DevelopKey {
+    image: usize,
+    tone: usize,
+    lut: usize,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct SharpenKey {
+    develop: DevelopKey,
+    plan: crate::develop::sharpen::SharpenPlan,
+}
+
+#[derive(Default)]
+struct SharpenFrameCache {
+    develop_key: Option<DevelopKey>,
+    sharpen_key: Option<SharpenKey>,
+    develop_group_key: Option<(usize, usize)>,
+    develop_group: Option<wgpu::BindGroup>,
+    failure: Option<(usize, (u32, u32), String)>,
+    stats: std::cell::Cell<SharpenDrawStats>,
+}
+
+impl SharpenFrameCache {
+    fn invalidate(&mut self) {
+        self.develop_key = None;
+        self.sharpen_key = None;
+        self.develop_group_key = None;
+        self.develop_group = None;
+    }
+
+    fn reset(&mut self) {
+        self.invalidate();
+        self.failure = None;
+    }
+}
+
+/// 两个渲染器共用的锐化资源准备：失败去重、尺寸重建失效、关闭立即释放。
+fn prepare_sharpen_resources(
+    cache: &mut SharpenFrameCache,
+    sharpen: &mut super::sharpen_gpu::GpuSharpen,
+    plan: &mut Option<crate::develop::sharpen::SharpenPlan>,
+    error: &mut Option<String>,
+    output_group: &mut Option<wgpu::BindGroup>,
+    device: &wgpu::Device,
+    image: &Arc<RenderImage>,
+    make_output_group: impl FnOnce(&wgpu::Texture) -> wgpu::BindGroup,
+) {
+    *output_group = None;
+    let Some(_) = plan else {
+        sharpen.reset();
+        cache.reset();
+        *error = None;
+        return;
+    };
+    let identity = (Arc::as_ptr(image) as usize, (image.width, image.height));
+    if let Some((_, _, reason)) = cache.failure.as_ref().filter(|(source, size, _)| {
+        *source == identity.0 && *size == identity.1
+    }) {
+        *plan = None;
+        *error = Some(reason.clone());
+        return;
+    }
+    let (width, height) = (image.width, image.height);
+    let mut stats = cache.stats.get();
+    stats.resize_attempts += 1;
+    cache.stats.set(stats);
+    match sharpen.resize(device, width, height) {
+        Ok(reallocated) => {
+            if reallocated {
+                cache.invalidate();
+            }
+            cache.failure = None;
+            *error = None;
+            *output_group = sharpen.output_texture().map(make_output_group);
+        }
+        Err(reason) => {
+            sharpen.reset();
+            cache.invalidate();
+            *plan = None;
+            *error = Some(reason.clone());
+            cache.failure = Some((identity.0, identity.1, reason));
+        }
+    }
+}
+
+struct SharpenDevelopResources<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    layout: &'a wgpu::BindGroupLayout,
+    pipeline: &'a wgpu::RenderPipeline,
+    develop_uniform: &'a wgpu::Buffer,
+    texture: &'a wgpu::Texture,
+    sampler: &'a wgpu::Sampler,
+    image: &'a Arc<RenderImage>,
+    tone: &'a super::tone::GpuTone,
+    screen_color: &'a wgpu::BindGroup,
+    proof: &'a wgpu::BindGroup,
+    lut: &'a super::creative_lut::GpuLut,
+}
+
+/// 主窗口与离屏测试共用的锐化前导路径：只记录真正失效的那一段。
+fn record_sharpen_develop(
+    cache: &mut SharpenFrameCache,
+    sharpen: &super::sharpen_gpu::GpuSharpen,
+    plan: crate::develop::sharpen::SharpenPlan,
+    resources: SharpenDevelopResources<'_>,
+    encoder: &mut wgpu::CommandEncoder,
+) {
+    let develop = DevelopKey {
+        image: Arc::as_ptr(resources.image) as usize,
+        tone: resources.tone.source.as_ref().map_or(0, |value| Arc::as_ptr(value) as usize),
+        lut: resources.lut.source.as_ref().map_or(0, |value| Arc::as_ptr(value) as usize),
+        width: resources.image.width,
+        height: resources.image.height,
+    };
+    let key = SharpenKey { develop: develop.clone(), plan };
+    if cache.sharpen_key.as_ref() == Some(&key) {
+        return;
+    }
+
+    if cache.develop_key.as_ref() != Some(&develop) {
+        let (width, height) = (develop.width, develop.height);
+        let mut identity = Viewport {
+            image_size: (width, height),
+            viewport_size: (width as f32, height as f32),
+            fit_mode: super::viewport::FitMode::OneToOne,
+            ..Default::default()
+        };
+        identity.refit();
+        write_uniform(resources.queue, resources.develop_uniform, &identity.matrix(), (width as f32, height as f32), resources.image.encoding);
+        let group_key = (develop.image, develop.lut);
+        if cache.develop_group_key != Some(group_key) || cache.develop_group.is_none() {
+            cache.develop_group = Some(make_bind_group(
+                resources.device,
+                resources.layout,
+                resources.texture,
+                resources.sampler,
+                resources.develop_uniform,
+                "raybend-develop",
+                resources.image.encoding,
+                true,
+                resources.lut.resources(),
+            ));
+            cache.develop_group_key = Some(group_key);
+        }
+        let source_view = sharpen.source_view().expect("caller checked sharpen resources");
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("develop-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &source_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(resources.pipeline);
+        pass.set_bind_group(1, resources.screen_color, &[]);
+        pass.set_bind_group(2, &resources.tone.resources.bind_group, &[]);
+        pass.set_bind_group(3, resources.proof, &[]);
+        pass.set_bind_group(0, cache.develop_group.as_ref().expect("develop group"), &[]);
+        pass.draw(0..4, 0..1);
+        drop(pass);
+        let mut stats = cache.stats.get();
+        stats.develop_passes += 1;
+        cache.stats.set(stats);
+        cache.develop_key = Some(develop);
+    }
+
+    sharpen.run(resources.queue, encoder, &plan);
+    let mut stats = cache.stats.get();
+    stats.sharpen_runs += 1;
+    cache.stats.set(stats);
+    cache.sharpen_key = Some(key);
 }
 
 pub struct OffscreenRenderer {
@@ -1457,7 +1668,7 @@ pub struct OffscreenRenderer {
     sharpen_error: Option<String>,
     /// 锐化结果在视口那一趟用的绑定组（影调关掉、LUT 关掉）。
     sharpened_bind_group: Option<wgpu::BindGroup>,
-    sharpen_stats: std::cell::Cell<SharpenDrawStats>,
+    sharpen_cache: SharpenFrameCache,
     /// 清屏色（默认透明；编辑器那条路设成洞口底色）。
     backdrop: wgpu::Color,
     /// 设备重建要用（`GpuContext::recover` 同一套：**适配器可以复用**，不必从头建 instance）
@@ -1475,7 +1686,7 @@ impl OffscreenRenderer {
     }
     /// 取走并清零锐化执行计数；测试 / 探针专用。
     pub fn take_sharpen_stats(&self) -> SharpenDrawStats {
-        self.sharpen_stats.take()
+        self.sharpen_cache.stats.take()
     }
 
     /// Reuses one render target. Each duration includes command submission and
@@ -1556,7 +1767,7 @@ impl OffscreenRenderer {
             sharpen_plan: None,
             sharpen_error: None,
             sharpened_bind_group: None,
-            sharpen_stats: std::cell::Cell::new(SharpenDrawStats::default()),
+            sharpen_cache: SharpenFrameCache::default(),
             uploads:Default::default(),
             output_format:wgpu::TextureFormat::Rgba8UnormSrgb,
             backdrop: wgpu::Color::TRANSPARENT,
@@ -1622,35 +1833,28 @@ impl OffscreenRenderer {
 
     /// 按当前图像尺寸（重新）准备锐化资源；失败就降级并记下原因，**不 panic**（D9）。
     fn prepare_sharpen(&mut self) {
-        self.sharpened_bind_group = None;
-        if self.sharpen_plan.is_none() {
-            self.sharpen_error = None;
-            return;
-        }
-        let (width, height) = (self.image.width, self.image.height);
-        match self.sharpen.resize(&self.device, width, height) {
-            Ok(()) => {
-                self.sharpen_error = None;
-                self.sharpened_bind_group = self.sharpen.output_texture().map(|texture| {
-                    make_bind_group(
-                        &self.device,
-                        &self.layout,
-                        texture,
-                        &self.sampler,
-                        &self.uniform,
-                        "raybend-sharpened",
-                        super::image::RenderEncoding::LinearRec2020Half,
-                        // 影调 / area / LUT 已经在离屏那一趟烘进像素了。
-                        false,
-                        self.creative_lut.disabled_resources(),
-                    )
-                });
-            }
-            Err(error) => {
-                self.sharpen_plan = None;
-                self.sharpen_error = Some(error);
-            }
-        }
+        prepare_sharpen_resources(
+            &mut self.sharpen_cache,
+            &mut self.sharpen,
+            &mut self.sharpen_plan,
+            &mut self.sharpen_error,
+            &mut self.sharpened_bind_group,
+            &self.device,
+            &self.image,
+            |texture| {
+                make_bind_group(
+                    &self.device,
+                    &self.layout,
+                    texture,
+                    &self.sampler,
+                    &self.uniform,
+                    "raybend-sharpened",
+                    super::image::RenderEncoding::LinearRec2020Half,
+                    false,
+                    self.creative_lut.disabled_resources(),
+                )
+            },
+        );
     }
 
     /// 锐化降级的原因（显存不足等）；`None` = 没降级。
@@ -1721,6 +1925,8 @@ impl OffscreenRenderer {
         if let Some(error)=resources.upload_error {return Err(GpuError::Device(error));}
         self.layout = resources.layout;
         self.pipeline = resources.pipeline;
+        self.develop_pipeline = resources.develop_pipeline;
+        self.develop_uniform = resources.develop_uniform;
         self.bind_group = resources.bind_group;
         self.uniform = resources.uniform;
         self.texture = resources.texture;
@@ -1736,6 +1942,7 @@ impl OffscreenRenderer {
         self.screen_color.set_output_scale(&self.device,&self.queue,output_scale);
         self.sharpen = resources.sharpen;
         self.sharpened_bind_group = None;
+        self.sharpen_cache.reset();
         let source = self.tone.source.clone();
         self.tone = resources.tone;
         if source.is_some() { self.tone.set(&self.device, &self.queue, source); }
@@ -1770,59 +1977,35 @@ impl OffscreenRenderer {
         }
     }
 
-    fn draw_into(&self,encoder:&mut wgpu::CommandEncoder,view:&wgpu::TextureView,viewport:&Viewport) {
-        // 锐化激活且纹理就位：先离屏显影 → 两趟 compute → 视口那一趟采样锐化结果。
-        // 不激活时这段一行都不走，逐位不变（第四轮排查 M7）。
-        let sharpened = self.sharpen_plan.and_then(|plan| {
-            let source_view = self.sharpen.source_view()?;
-            let output = self.sharpen.output_texture()?;
-            let group = self.sharpened_bind_group.as_ref()?;
-            Some((plan, source_view, output, group))
-        });
-        if let Some((plan, source_view, output, group)) = sharpened {
-            // ① 离屏显影：恒等视口（图像像素 → 目标像素），影调 / area / LUT 全套。
-            let mut stats = self.sharpen_stats.get();
-            stats.develop_passes += 1;
-            stats.sharpen_runs += 1;
-            self.sharpen_stats.set(stats);
-            let (width, height) = (self.image.width, self.image.height);
-            let mut identity = Viewport {
-                image_size: (width, height),
-                viewport_size: (width as f32, height as f32),
-                fit_mode: super::viewport::FitMode::OneToOne,
-                ..Default::default()
-            };
-            identity.refit();
-            write_uniform(&self.queue, &self.develop_uniform, &identity.matrix(), (width as f32, height as f32), self.image.encoding);
-            let develop_group = make_bind_group(
-                &self.device, &self.layout, &self.texture, &self.sampler, &self.develop_uniform,
-                "raybend-develop", self.image.encoding, true, self.creative_lut.resources(),
+    fn draw_into(&mut self,encoder:&mut wgpu::CommandEncoder,view:&wgpu::TextureView,viewport:&Viewport) {
+        let use_sharpen = self.sharpen_plan.is_some()
+            && self.sharpen.is_ready()
+            && self.sharpened_bind_group.is_some();
+        if let Some(plan) = self.sharpen_plan.filter(|_| use_sharpen) {
+            record_sharpen_develop(
+                &mut self.sharpen_cache,
+                &self.sharpen,
+                plan,
+                SharpenDevelopResources {
+                    device: &self.device,
+                    queue: &self.queue,
+                    layout: &self.layout,
+                    pipeline: &self.develop_pipeline,
+                    develop_uniform: &self.develop_uniform,
+                    texture: &self.texture,
+                    sampler: &self.sampler,
+                    image: &self.image,
+                    tone: &self.tone,
+                    screen_color: &self.screen_color.bind_group,
+                    proof: &self.proof.bind_group,
+                    lut: &self.creative_lut,
+                },
+                encoder,
             );
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("develop-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &source_view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.develop_pipeline);
-                pass.set_bind_group(1, &self.screen_color.bind_group, &[]);
-                pass.set_bind_group(2, &self.tone.resources.bind_group, &[]);
-                pass.set_bind_group(3, &self.proof.bind_group, &[]);
-                pass.set_bind_group(0, &develop_group, &[]);
-                pass.draw(0..4, 0..1);
-            }
-            // ② 两趟 compute。
-            self.sharpen.run(&self.device, &self.queue, encoder, &plan);
-            // ③ 视口那一趟：采样锐化结果（影调与 LUT 都已经在像素里）。
-            let _ = output;
+        }
+        if use_sharpen {
+            let group = self.sharpened_bind_group.as_ref().expect("sharpened bind group");
+            // 视口那一趟：采样锐化结果（影调与 LUT 都已经在像素里）。
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("sharpened-pass"),
@@ -2036,6 +2219,75 @@ mod tests {
         renderer.commit_prepared_image(first).unwrap();
         assert_eq!(&renderer.render(&viewport,(16,16))[..4],&[220,10,30,255]);
     }
+    #[test]
+    #[ignore = "GPU integration smoke; needs a wgpu adapter"]
+    fn sharpen_cache_skips_unchanged_work_and_recovers_with_the_device() {
+        let mut renderer = OffscreenRenderer::with_image(
+            None,
+            RenderImage::from_rgb8(8, 6, &[120, 40, 200].repeat(48)).unwrap(),
+            "sharpen-cache",
+        )
+        .unwrap();
+        let mut viewport = Viewport {
+            image_size: (8, 6),
+            viewport_size: (8.0, 6.0),
+            ..Default::default()
+        };
+        viewport.refit();
+        let plan = crate::develop::sharpen::SharpenPlan { amount: 0.7, radius: 2.0 };
+        renderer.set_sharpen(Some(plan));
+        let first = renderer.render(&viewport, (8, 6));
+        assert_eq!(renderer.take_sharpen_stats().develop_passes, 1);
+
+        renderer.take_sharpen_stats();
+        assert_eq!(renderer.render(&viewport, (8, 6)), first);
+        let cached = renderer.take_sharpen_stats();
+        assert_eq!((cached.develop_passes, cached.sharpen_runs), (0, 0));
+
+        renderer.set_sharpen(Some(crate::develop::sharpen::SharpenPlan { amount: 0.9, ..plan }));
+        renderer.render(&viewport, (8, 6));
+        let changed = renderer.take_sharpen_stats();
+        assert_eq!((changed.develop_passes, changed.sharpen_runs), (0, 1));
+
+        renderer.set_sharpen(None);
+        assert!(!renderer.sharpen.is_ready(), "关闭锐化必须释放全幅纹理");
+        renderer.set_sharpen(Some(plan));
+        let before_recovery = renderer.render(&viewport, (8, 6));
+        renderer.take_sharpen_stats();
+        renderer.simulate_device_loss();
+        renderer.recover().unwrap();
+        renderer.set_sharpen(Some(plan));
+        assert_eq!(renderer.render(&viewport, (8, 6)), before_recovery);
+        let recovered = renderer.take_sharpen_stats();
+        assert_eq!((recovered.develop_passes, recovered.sharpen_runs), (1, 1));
+    }
+
+    #[test]
+    #[ignore = "GPU integration smoke; needs a wgpu adapter"]
+    fn a_failed_sharpen_allocation_is_not_retried_for_the_same_source() {
+        let mut renderer = OffscreenRenderer::with_image(
+            None,
+            RenderImage::from_rgb8(8, 6, &[120, 40, 200].repeat(48)).unwrap(),
+            "sharpen-failure-cache",
+        )
+        .unwrap();
+        let max = renderer.device.limits().max_texture_dimension_2d;
+        let mut oversized = RenderImage::solid(8, 6, [120, 40, 200, 255]);
+        oversized.width = max.saturating_add(1);
+        renderer.image = Arc::new(oversized);
+        let plan = crate::develop::sharpen::SharpenPlan { amount: 0.7, radius: 2.0 };
+
+        renderer.set_sharpen(Some(plan));
+        assert!(renderer.sharpen_error().is_some());
+        assert_eq!(renderer.take_sharpen_stats().resize_attempts, 1);
+        renderer.set_sharpen(Some(plan));
+        assert_eq!(renderer.take_sharpen_stats().resize_attempts, 0, "同一源图不得反复分配");
+
+        renderer.set_sharpen(None);
+        renderer.set_sharpen(Some(plan));
+        assert_eq!(renderer.take_sharpen_stats().resize_attempts, 1, "关闭重开后允许重试");
+    }
+
     use crate::render::viewport::FitMode;
 
     /// **C 的兜底口径**（崔总 2026-12-09）：锐化要求了、但离屏纹理不在（显存不足 / 设备丢失后

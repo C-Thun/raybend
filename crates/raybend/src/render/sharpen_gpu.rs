@@ -42,6 +42,8 @@ pub struct GpuSharpen {
     /// 显影结果（线性 Rec.2020）与锐化结果（线性 Rec.2020）。
     source: Option<wgpu::Texture>,
     output: Option<wgpu::Texture>,
+    horizontal_group: Option<wgpu::BindGroup>,
+    finish_group: Option<wgpu::BindGroup>,
     size: (u32, u32),
 }
 
@@ -129,15 +131,18 @@ impl GpuSharpen {
             blurred: None,
             source: None,
             output: None,
+            horizontal_group: None,
+            finish_group: None,
             size: (0, 0),
         }
     }
 
     /// 按图像尺寸（重新）分配三张纹理。**分配失败返回 `Err`，调用方降级为不锐化。**
+    /// 返回 `true` 表示纹理与绑定组真的重建过，调用方必须作废旧像素缓存。
     ///
     /// # Errors
     /// 尺寸为零 / 超过设备上限 / 显存不足。
-    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Result<(), String> {
+    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Result<bool, String> {
         if width == 0 || height == 0 {
             return Err("锐化目标尺寸为零".into());
         }
@@ -148,7 +153,7 @@ impl GpuSharpen {
             return Err(format!("图像尺寸 {width}×{height} 超过设备上限 {max}"));
         }
         if self.size == (width, height) && self.source.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         let extent = wgpu::Extent3d {
             width,
@@ -187,7 +192,18 @@ impl GpuSharpen {
             wgpu::TextureUsages::COPY_SRC,
         ));
         self.size = (width, height);
-        Ok(())
+        self.rebuild_bind_groups(device);
+        Ok(true)
+    }
+
+    /// 三张纹理与两趟 compute 的绑定组都就位。
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.source.is_some()
+            && self.blurred.is_some()
+            && self.output.is_some()
+            && self.horizontal_group.is_some()
+            && self.finish_group.is_some()
     }
 
     /// 显影那一趟的渲染目标（`fs_develop` 写它）。
@@ -204,18 +220,48 @@ impl GpuSharpen {
         self.output.as_ref()
     }
 
+    /// 纹理变化时重建一次绑定组；`run` 只更新 uniform，不再创建 texture view / bind group。
+    fn rebuild_bind_groups(&mut self, device: &wgpu::Device) {
+        let (Some(source), Some(blurred), Some(output)) = (&self.source, &self.blurred, &self.output)
+        else {
+            self.horizontal_group = None;
+            self.finish_group = None;
+            return;
+        };
+        let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
+        let blurred_view = blurred.create_view(&wgpu::TextureViewDescriptor::default());
+        let output_view = output.create_view(&wgpu::TextureViewDescriptor::default());
+        self.horizontal_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("raybend-sharpen-horizontal-bind-group"),
+            layout: &self.horizontal_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&source_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&blurred_view) },
+            ],
+        }));
+        self.finish_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("raybend-sharpen-finish-bind-group"),
+            layout: &self.finish_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&source_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&blurred_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&output_view) },
+            ],
+        }));
+    }
+
     /// 两趟 compute：横向模糊 → 纵向模糊 + 加回细节。
     pub fn run(
         &self,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         plan: &SharpenPlan,
     ) {
-        let (Some(source), Some(blurred), Some(output)) = (&self.source, &self.blurred, &self.output)
-        else {
+        if !self.is_ready() {
             return;
-        };
+        }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let radius = plan.radius.round().clamp(1.0, 8.0) as u32;
         let gain = plan.amount.clamp(0.0, 1.0) * GAIN_MAX;
@@ -227,58 +273,17 @@ impl GpuSharpen {
         queue.write_buffer(&self.uniform, 0, &data);
         let _ = DETAIL_LIMIT; // 常量在着色器里；这里留一份给读代码的人对账。
 
-        let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
-        let blurred_view = blurred.create_view(&wgpu::TextureViewDescriptor::default());
-        let output_view = output.create_view(&wgpu::TextureViewDescriptor::default());
-        let horizontal_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("raybend-sharpen-horizontal-bind-group"),
-            layout: &self.horizontal_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&source_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&blurred_view),
-                },
-            ],
-        });
-        let finish_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("raybend-sharpen-finish-bind-group"),
-            layout: &self.finish_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&source_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&blurred_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&output_view),
-                },
-            ],
-        });
+        let horizontal_group = self.horizontal_group.as_ref().expect("ready horizontal group");
+        let finish_group = self.finish_group.as_ref().expect("ready finish group");
         let (groups_x, groups_y) = (self.size.0.div_ceil(8), self.size.1.div_ceil(8));
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("raybend-sharpen"),
             timestamp_writes: None,
         });
-        pass.set_bind_group(0, &horizontal_group, &[]);
+        pass.set_bind_group(0, horizontal_group, &[]);
         pass.set_pipeline(&self.horizontal);
         pass.dispatch_workgroups(groups_x, groups_y, 1);
-        pass.set_bind_group(0, &finish_group, &[]);
+        pass.set_bind_group(0, finish_group, &[]);
         pass.set_pipeline(&self.finish);
         pass.dispatch_workgroups(groups_x, groups_y, 1);
     }
@@ -288,6 +293,8 @@ impl GpuSharpen {
         self.source = None;
         self.blurred = None;
         self.output = None;
+        self.horizontal_group = None;
+        self.finish_group = None;
         self.size = (0, 0);
     }
 }
@@ -497,7 +504,7 @@ mod tests {
                 .collect();
             fill_source_for_test(&sharpen, &queue, w, h, &working);
             let mut encoder = device.create_command_encoder(&Default::default());
-            sharpen.run(&device, &queue, &mut encoder, &plan);
+            sharpen.run(&queue, &mut encoder, &plan);
             queue.submit(Some(encoder.finish()));
             let actual_working = read_output_for_test(&sharpen, &device, &queue).expect("读回");
             let actual: Vec<f32> = actual_working
