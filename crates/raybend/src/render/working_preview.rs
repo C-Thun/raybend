@@ -39,6 +39,15 @@ pub struct WorkingPreviewStats {
     pub slow_spatial_renders: u64,
 }
 
+#[derive(Clone, PartialEq)]
+struct ToneCacheKey {
+    resolved: Resolved,
+    curves: CurveSet,
+    areas: Option<crate::develop::LayerStack>,
+    has_lut: bool,
+    local_tone_active: bool,
+}
+
 struct TierCache {
     source: Arc<WorkingReferenceImage>,
     neutral: Option<(
@@ -46,13 +55,7 @@ struct TierCache {
         crate::develop::denoise::DenoisePlan,
         Arc<RenderImage>,
     )>,
-    tone: Option<(
-        DevelopParams,
-        CurveSet,
-        Option<crate::develop::LayerStack>,
-        bool,
-        Arc<crate::develop::working::GpuToneDescription>,
-    )>,
+    tone: Option<(ToneCacheKey, Arc<crate::develop::working::GpuToneDescription>)>,
     /// 动态反差的**分析图**（长边 1/4）—— 只依赖照片，参数变了不用重缩。
     analysis: Option<Arc<WorkingReferenceImage>>,
     /// 动态反差的**分析结果** + 它是用哪组线性链参数算出来的（`Resolved::chain_key`）。
@@ -234,31 +237,31 @@ impl WorkingPreview {
                 tier.neutral = Some((correction, plans.denoise, Arc::new(image)));
             }
             let has_lut = lut.is_some_and(|chain| !chain.is_empty());
+            let key = ToneCacheKey {
+                resolved: Resolved::new(params),
+                curves: curves.clone(),
+                areas: areas.cloned(),
+                has_lut,
+                local_tone_active: plans.local_tone > 0.0,
+            };
             if cancel.is_some_and(|cancel| cancel()) {
                 return Err(crate::Error::Unsupported("显影已取消".into()));
             }
             let description = match &tier.tone {
-                Some((cached_params, cached_curves, cached_areas, cached_lut, cached))
-                    if cached_params == params
-                        && cached_curves == curves
-                        && cached_areas.as_ref() == areas
-                        && *cached_lut == has_lut =>
-                {
-                    Arc::clone(cached)
+                Some((cached, cached_description)) if cached == &key => {
+                    Arc::clone(cached_description)
                 }
                 _ => {
                     self.stats.tone_rebuilds += 1;
-                    let previous = tier.tone.as_ref().and_then(
-                        |(old_params, old_curves, old_areas, old_has_lut, old)| {
-                            Some((
-                                old.areas.as_deref()?,
-                                old_params,
-                                old_curves,
-                                old_areas.as_ref()?,
-                                *old_has_lut,
-                            ))
-                        },
-                    );
+                    let previous = tier.tone.as_ref().and_then(|(old_key, old)| {
+                        Some((
+                            old.areas.as_deref()?,
+                            &old_key.resolved,
+                            &old_key.curves,
+                            old_key.areas.as_ref()?,
+                            old_key.has_lut,
+                        ))
+                    });
                     let mut description = WorkingTonePlan::new(params, curves).gpu_description();
                     description.areas = areas
                         .filter(|stack| !stack.is_degenerate())
@@ -273,13 +276,7 @@ impl WorkingPreview {
                             ))
                         });
                     let description = Arc::new(description);
-                    tier.tone = Some((
-                        params.clone(),
-                        curves.clone(),
-                        areas.cloned(),
-                        has_lut,
-                        Arc::clone(&description),
-                    ));
+                    tier.tone = Some((key, Arc::clone(&description)));
                     description
                 }
             };
@@ -549,6 +546,27 @@ mod tests {
         let first = preview.render(0, &params, &curves, NrMethod::Fast, None, None, None, None).unwrap();
         let second = preview.render(0, &params, &curves, NrMethod::Fast, None, None, None, None).unwrap();
         assert!(Arc::ptr_eq(&first.tone.unwrap(), &second.tone.unwrap()));
+    }
+
+    #[test]
+    fn unrelated_spatial_and_sharpen_parameters_reuse_the_tone_description() {
+        let image = crate::color::working::WorkingImage::new(2, 2, vec![[0.2, 0.4, 0.8]; 4]).unwrap();
+        let mut preview = WorkingPreview::new(WorkingReferenceImage::from_working(image).unwrap());
+        let curves = CurveSet::identity();
+        let mut params = DevelopParams::default();
+        let first = preview.render(0, &params, &curves, NrMethod::Fast, None, None, None, None).unwrap();
+        let expected = first.tone.unwrap();
+        for (id, value) in [("sharpenAmount", 40.0), ("sharpenRadius", 60.0), ("lumaNr", 20.0), ("distortion", 10.0)] {
+            params.set(id, value).unwrap();
+            let next = preview.render(0, &params, &curves, NrMethod::Fast, None, None, None, None).unwrap();
+            assert!(Arc::ptr_eq(&expected, &next.tone.unwrap()), "{id} 不该重建影调表");
+        }
+        assert_eq!(preview.stats().tone_rebuilds, 1);
+
+        params.set("exposure", 0.5).unwrap();
+        let exposure = preview.render(0, &params, &curves, NrMethod::Fast, None, None, None, None).unwrap();
+        assert!(!Arc::ptr_eq(&expected, &exposure.tone.unwrap()), "曝光必须换影调表");
+        assert_eq!(preview.stats().tone_rebuilds, 2);
     }
 
     #[test]

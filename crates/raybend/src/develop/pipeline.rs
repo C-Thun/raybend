@@ -239,7 +239,7 @@ impl LinearImage {
 ///
 /// 公开是给**参考路径**（[`map_pixel_exact_with`]）与测试用的：
 /// 快路径自己也会 `Resolved::new` 一次，两边看的是同一份解析结果。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Resolved {
     /// 白平衡 × 曝光的**通道增益**（线性域直接乘）。
     gains: [f32; 3],
@@ -1188,11 +1188,12 @@ pub(crate) fn gpu_area_layers(
     stack: &LayerStack,
     config: PointWeightConfig,
     lut: Option<&super::lut::LutChain>,
-    previous: Option<(&GpuAreaDescription, &DevelopParams, &CurveSet, &LayerStack, bool)>,
+    previous: Option<(&GpuAreaDescription, &Resolved, &CurveSet, &LayerStack, bool)>,
 ) -> GpuAreaDescription {
     let has_lut = lut.is_some_and(|chain| !chain.is_empty());
-    let mut previous_default = previous.and_then(|(description, old_params, old_curves, old_stack, old_has_lut)| {
-        (old_params == params && old_curves == curves && old_has_lut == has_lut)
+    let resolved = Resolved::new(params);
+    let mut previous_default = previous.and_then(|(description, old_resolved, old_curves, old_stack, old_has_lut)| {
+        (old_resolved == &resolved && old_curves == curves && old_has_lut == has_lut)
             .then(|| description.layers.get(old_stack.default_index))
             .flatten()
             .filter(|layer| layer.is_default)
@@ -3220,6 +3221,7 @@ mod tests {
     #[test]
     fn gpu_area_tables_reuse_only_unchanged_semantic_layers() {
         let global = params(&[("exposure", 0.2), ("contrast", 10.0)]);
+        let global_resolved = Resolved::new(&global);
         let curves = CurveSet::identity();
         let old_stack = layer_stack(
             vec![
@@ -3250,7 +3252,7 @@ mod tests {
             &changed_stack,
             PointWeightConfig::default(),
             None,
-            Some((&old, &global, &curves, &old_stack, false)),
+            Some((&old, &global_resolved, &curves, &old_stack, false)),
         );
         let full_rebuild = gpu_area_layers(
             &global,
@@ -3289,13 +3291,14 @@ mod tests {
 
         // 改全局参数只重建默认层；移动默认层的位置也不该重建任何表。
         let new_global = params(&[("exposure", 0.8), ("contrast", 10.0)]);
+        let new_global_resolved = Resolved::new(&new_global);
         let global_changed = gpu_area_layers(
             &new_global,
             &curves,
             &changed_stack,
             PointWeightConfig::default(),
             None,
-            Some((&changed, &global, &curves, &changed_stack, false)),
+            Some((&changed, &global_resolved, &curves, &changed_stack, false)),
         );
         assert!(!Arc::ptr_eq(
             &changed.layers[changed_stack.default_index],
@@ -3309,7 +3312,7 @@ mod tests {
             &moved_stack,
             PointWeightConfig::default(),
             None,
-            Some((&global_changed, &new_global, &curves, &changed_stack, false)),
+            Some((&global_changed, &new_global_resolved, &curves, &changed_stack, false)),
         );
         assert!(Arc::ptr_eq(
             &global_changed.layers[changed_stack.default_index],
