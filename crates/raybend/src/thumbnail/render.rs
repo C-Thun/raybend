@@ -187,7 +187,7 @@ pub fn encode_avif_with_metadata(rgb: &[u8], width:u32,height:u32,quality:u8,exi
 // v21: V2 area 层链改为 f32 工作域求值，不再经过 16bit / 0..1 中转。
 // v22: 控制点拆成两个手柄（core = 100% 范围，delta = 过渡差值），权重口径随之改变。
 // v23: 未固化色彩的照片也走 V2（渲染时合成生效色彩状态，不落库）—— 旧的 legacy 渲染缓存必须作废。
-pub const PIPELINE_VERSION: u32 = 23;
+pub const PIPELINE_VERSION: u32 = 24;
 
 /// 缩略图尺度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]

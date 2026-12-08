@@ -441,6 +441,17 @@ impl GpuContext {
         self.sharpen_error.as_deref()
     }
 
+    pub fn set_local_tone(
+        &mut self,
+        source: Option<(Arc<crate::develop::local_tone::LocalToneState>, f32)>,
+    ) -> Result<(), String> {
+        self.tone.set_local_tone(&self.device, &self.queue, source)
+    }
+
+    pub fn take_local_tone_stats(&mut self) -> super::local_tone::GpuLocalToneStats {
+        self.tone.take_local_stats()
+    }
+
     /// 换创意 LUT（`None` = 不套）。
     ///
     /// **只有「像素里还没有 LUT」的帧才能传 `Some`**：CPU 烘焙过 LUT 的帧传 `None`，
@@ -1000,8 +1011,14 @@ impl GpuContext {
         self.sharpened_bind_group = None;
         self.sharpen_cache.reset();
         let source = self.tone.source.clone();
+        let local_source = self.tone.local_source();
         self.tone = resources.tone;
         if source.is_some() { self.tone.set(&self.device, &self.queue, source); }
+        if let Some(local) = local_source
+            && let Err(error) = self.tone.set_local_tone(&self.device, &self.queue, Some(local))
+        {
+            self.upload_error = Some(error);
+        }
         let lut_source = self.creative_lut.source.clone();
         self.creative_lut = resources.creative_lut;
         if lut_source.is_some() {
@@ -1464,6 +1481,7 @@ struct DevelopKey {
     image: usize,
     tone: usize,
     lut: usize,
+    local: (usize, u32),
     width: u32,
     height: u32,
 }
@@ -1574,6 +1592,7 @@ fn record_sharpen_develop(
         image: Arc::as_ptr(resources.image) as usize,
         tone: resources.tone.source.as_ref().map_or(0, |value| Arc::as_ptr(value) as usize),
         lut: resources.lut.source.as_ref().map_or(0, |value| Arc::as_ptr(value) as usize),
+        local: resources.tone.local_key(),
         width: resources.image.width,
         height: resources.image.height,
     };
@@ -1863,6 +1882,17 @@ impl OffscreenRenderer {
         self.sharpen_error.as_deref()
     }
 
+    pub fn set_local_tone(
+        &mut self,
+        source: Option<(Arc<crate::develop::local_tone::LocalToneState>, f32)>,
+    ) -> Result<(), String> {
+        self.tone.set_local_tone(&self.device, &self.queue, source)
+    }
+
+    pub fn take_local_tone_stats(&mut self) -> super::local_tone::GpuLocalToneStats {
+        self.tone.take_local_stats()
+    }
+
     /// 与 `GpuContext::set_creative_lut` 同一口径：`None` = 这张图的像素里本来就没 LUT。
     pub fn set_creative_lut(&mut self, lut: Option<Arc<crate::develop::lut::LutChain>>) {
         if !self.creative_lut.set(&self.device, &self.queue, lut) {
@@ -1944,8 +1974,12 @@ impl OffscreenRenderer {
         self.sharpened_bind_group = None;
         self.sharpen_cache.reset();
         let source = self.tone.source.clone();
+        let local_source = self.tone.local_source();
         self.tone = resources.tone;
         if source.is_some() { self.tone.set(&self.device, &self.queue, source); }
+        if let Some(local) = local_source {
+            self.tone.set_local_tone(&self.device, &self.queue, Some(local)).map_err(GpuError::Device)?;
+        }
         let lut_source = self.creative_lut.source.clone();
         self.creative_lut = resources.creative_lut;
         if lut_source.is_some() {

@@ -157,6 +157,27 @@ impl Gate {
 /// 存的是**低分辨率系数**（`a`/`b`）而不是全分辨率图 —— 全分辨率上重新算一次
 /// `a·L + b` 只要两次乘加，而存全分辨率的 base/detail 要多几百 MB
 /// （24MP 单通道 f32 就是 96MB，三层就是 288MB）。这也是「能实时」的关键。
+/// GPU apply 所需的只读数据：五个低分辨率平面仍由 CPU 分析，标量仍由 `resolve` 解析。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LocalToneGpuScalars {
+    pub mid: f32,
+    pub alpha: f32,
+    pub base_limit: f32,
+    pub fine_gain: f32,
+    pub coarse_gain: f32,
+    pub fine_limit: f32,
+    pub coarse_limit: f32,
+    pub min_linear: f32,
+    pub min_ratio: f32,
+    pub max_ratio: f32,
+}
+
+#[derive(Debug)]
+pub(crate) struct LocalToneGpuDescription<'a> {
+    pub planes: [&'a super::filters::Plane; 5],
+    pub scalars: LocalToneGpuScalars,
+}
+
 #[derive(Debug, Clone)]
 pub struct LocalToneState {
     fine: GuidedModel,
@@ -182,6 +203,26 @@ struct Resolved {
 }
 
 impl LocalToneState {
+    /// 给渲染层的只读描述；平面顺序固定为 fine.a / fine.b / coarse.a / coarse.b / gate。
+    pub(crate) fn gpu_description(&self, strength: f32) -> LocalToneGpuDescription<'_> {
+        let resolved = self.resolve(strength.clamp(0.0, 1.0));
+        LocalToneGpuDescription {
+            planes: [&self.fine.a, &self.fine.b, &self.coarse.a, &self.coarse.b, &self.gate],
+            scalars: LocalToneGpuScalars {
+                mid: resolved.mid,
+                alpha: resolved.alpha,
+                base_limit: resolved.base_limit,
+                fine_gain: resolved.fine_gain,
+                coarse_gain: resolved.coarse_gain,
+                fine_limit: resolved.fine_limit,
+                coarse_limit: resolved.coarse_limit,
+                min_linear: MIN_LINEAR,
+                min_ratio: MIN_RATIO,
+                max_ratio: MAX_RATIO,
+            },
+        }
+    }
+
     /// **分析**（贵，但只依赖图像与尺度）：在一张**已经过线性链**（WB / 曝光 / 反差 /
     /// 高光 / 黑区）的图像上估出 base/detail 分解与门控。
     ///

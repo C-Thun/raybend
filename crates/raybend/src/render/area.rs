@@ -76,12 +76,14 @@ impl AreaResources {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         tone: &super::color_transform::TransformResources,
+        local: &super::local_tone::GpuLocalTone,
     ) -> wgpu::BindGroup {
         let linear = self.linear.create_view(&Default::default());
         let display = self.display.create_view(&Default::default());
         let baseline = self.baseline.create_view(&Default::default());
         let extended_linear = self.extended_linear.create_view(&Default::default());
         let extended_display = self.extended_display.create_view(&Default::default());
+        let local_planes = local.texture_view();
         let tone_texture = tone.texture.create_view(&Default::default());
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("raybend-tone-area-bind-group"),
@@ -95,6 +97,8 @@ impl AreaResources {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&baseline) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&extended_linear) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&extended_display) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&local_planes) },
+                wgpu::BindGroupEntry { binding: 9, resource: local.uniform().as_entire_binding() },
             ],
         })
     }
@@ -145,6 +149,26 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             count: None,
         });
     }
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 8,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    });
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 9,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    });
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("raybend-tone-area-layout"),
         entries: &entries,
@@ -244,6 +268,7 @@ fn write_uniform(bytes: &mut [u8], index: usize, layer: &GpuAreaLayer) {
     for (channel, gain) in layer.gains.into_iter().enumerate() {
         put_f32(bytes, base + 96 + channel * 4, gain);
     }
+    put_f32(bytes, base + 108, flag(layer.local_tone));
 }
 
 fn write_weight(bytes: &mut [u8], offset: usize, config: &PointWeightConfig) {

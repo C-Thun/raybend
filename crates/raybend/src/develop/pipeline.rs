@@ -1168,6 +1168,8 @@ pub(crate) struct GpuAreaLayer {
     pub extended_display_table: Option<[Vec<f32>; 3]>,
     pub chroma: Option<(f32, f32)>,
     pub gains: [f32; 3],
+    /// 默认层在线性半链之后、显示半链之前应用动态反差。
+    pub local_tone: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1291,7 +1293,30 @@ fn gpu_area_layer(layer: PreparedArea<'_>, is_default: bool) -> GpuAreaLayer {
             layer.resolved.vibrance,
         )),
         gains: layer.resolved.gains,
+        local_tone: false,
     }
+}
+
+/// 全局 V2 工作域的动态反差默认层：复用 area 的线性 / 显示分界，
+/// 但不采用 area 默认层的高光基线，域外曲线与 `WorkingTonePlan` 一致。
+pub(crate) fn gpu_global_local_tone_layer(
+    params: &DevelopParams,
+    curves: &CurveSet,
+    lut: Option<&super::lut::LutChain>,
+) -> GpuAreaDescription {
+    let mut prepared = PreparedArea::prepare(
+        Resolved::new(params),
+        curves,
+        AreaWeight::Full,
+        1.0,
+        lut.filter(|chain| !chain.is_empty()),
+        None,
+    );
+    prepared.extended_display = true;
+    prepared.baseline = None;
+    let mut layer = gpu_area_layer(prepared, true);
+    layer.local_tone = true;
+    GpuAreaDescription { layers: vec![Arc::new(layer)], default_index: 0 }
 }
 
 impl AreaWeight {

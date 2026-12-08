@@ -66,6 +66,15 @@ struct AreaConfig {
 @group(2) @binding(6) var area_extended_linear: texture_2d_array<f32>;
 @group(2) @binding(7) var area_extended_display: texture_2d_array<f32>;
 
+struct LocalToneConfig {
+    first: vec4<f32>,
+    second: vec4<f32>,
+    third: vec4<f32>,
+    reserved: vec4<f32>,
+};
+@group(2) @binding(8) var local_planes: texture_2d_array<f32>;
+@group(2) @binding(9) var<uniform> local_tone: LocalToneConfig;
+
 struct ProofConfig {
     forward0: vec4<f32>, forward1: vec4<f32>, forward2: vec4<f32>,
     backward0: vec4<f32>, backward1: vec4<f32>, backward2: vec4<f32>, params: vec4<f32>,
@@ -126,7 +135,7 @@ fn decode_encoded(value:f32)->f32 {
     if abs(value)>4.0 {return signed_decode(value);}
     return tone_lookup((value+4.0)/8.0,2,0u);
 }
-fn adjust_global(working: vec3<f32>, tone_on: bool) -> vec3<f32> {
+fn adjust_global(working: vec3<f32>, tone_on: bool, uv: vec2<f32>) -> vec3<f32> {
     // `tone.params.x` = 影调资源存在（`GpuTone::set(Some)`），`tone_on` = **这一帧**该不该套影调
     // （参照帧的图像配置把它关掉）。两个都关且没有 LUT 时**原样返回**：
     // 不坐一次 from/to Rec2020 的往返（那会改动末位）。
@@ -136,7 +145,7 @@ fn adjust_global(working: vec3<f32>, tone_on: bool) -> vec3<f32> {
     var rgb = from_rec2020(working);
     if area_active {
         // area 链在默认层的位置内嵌 LUT；不能再在外层重复应用。
-        rgb = adjust_area(rgb);
+        rgb = adjust_area(rgb, uv);
         return to_rec2020(rgb);
     }
     if tone_active { rgb = adjust_srgb(rgb); }
@@ -368,7 +377,68 @@ fn apply_display_area(layer: i32, linear: vec3<f32>) -> AreaMapped {
     }
     return AreaMapped(out, 1.0);
 }
-fn adjust_area(rgb_in: vec3<f32>) -> vec3<f32> {
+fn local_plane_sample(uv: vec2<f32>, layer: i32) -> f32 {
+    let dimensions = textureDimensions(local_planes);
+    let gx = max(uv.x * f32(dimensions.x) - 0.5, 0.0);
+    let gy = max(uv.y * f32(dimensions.y) - 0.5, 0.0);
+    let x0 = clamp(i32(floor(gx)), 0, i32(dimensions.x) - 1);
+    let y0 = clamp(i32(floor(gy)), 0, i32(dimensions.y) - 1);
+    let x1 = min(x0 + 1, i32(dimensions.x) - 1);
+    let y1 = min(y0 + 1, i32(dimensions.y) - 1);
+    let fx = clamp(gx - floor(gx), 0.0, 1.0);
+    let fy = clamp(gy - floor(gy), 0.0, 1.0);
+    let top = mix(
+        textureLoad(local_planes, vec2<i32>(x0, y0), layer, 0).r,
+        textureLoad(local_planes, vec2<i32>(x1, y0), layer, 0).r,
+        fx,
+    );
+    let bottom = mix(
+        textureLoad(local_planes, vec2<i32>(x0, y1), layer, 0).r,
+        textureLoad(local_planes, vec2<i32>(x1, y1), layer, 0).r,
+        fx,
+    );
+    return mix(top, bottom, fy);
+}
+
+fn local_soft_saturate(value: f32, limit: f32) -> f32 {
+    let magnitude = abs(value);
+    if magnitude <= limit { return value; }
+    let excess = magnitude - limit;
+    let capped = limit + excess / (1.0 + excess / limit);
+    return select(capped, -capped, value < 0.0);
+}
+
+fn local_added_detail(detail: f32, gain: f32, limit: f32) -> f32 {
+    if !(gain > 0.0) { return 0.0; }
+    return local_soft_saturate(gain * detail, limit);
+}
+
+fn local_tone_ratio(rgb: vec3<f32>, uv: vec2<f32>) -> f32 {
+    let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let l = log2(max(luma, local_tone.third.x));
+    let fine_a = local_plane_sample(uv, 0);
+    let fine_b = local_plane_sample(uv, 1);
+    let coarse_a = local_plane_sample(uv, 2);
+    let coarse_b = local_plane_sample(uv, 3);
+    let gate = local_plane_sample(uv, 4);
+    let base_fine = fine_a * l + fine_b;
+    let base_coarse = coarse_a * base_fine + coarse_b;
+    let detail_fine = l - base_fine;
+    let detail_coarse = base_fine - base_coarse;
+    let delta = base_coarse - local_tone.first.x;
+    let raw = local_tone.first.x + delta / (1.0 + local_tone.first.y * abs(delta));
+    let compressed = base_coarse + local_soft_saturate(raw - base_coarse, local_tone.first.z);
+    let mapped = compressed
+        + detail_coarse
+        + gate * local_added_detail(detail_coarse, local_tone.second.x, local_tone.second.z)
+        + detail_fine
+        + gate * local_added_detail(detail_fine, local_tone.first.w, local_tone.second.y);
+    let ratio = clamp(exp2(mapped - l), local_tone.third.y, local_tone.third.z);
+    if !(ratio >= 0.0) { return 1.0; }
+    return ratio;
+}
+
+fn adjust_area(rgb_in: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     var current = rgb_in;
     var display = vec3<f32>(0.0);
     var has_display = false;
@@ -384,6 +454,12 @@ fn adjust_area(rgb_in: vec3<f32>) -> vec3<f32> {
                 area_linear_value(i, prev.g, 1u),
                 area_linear_value(i, prev.b, 2u),
             );
+        }
+        if area.layers[i * 7].z > 0.5
+            && area.layers[i * 7 + 6].w > 0.5
+            && local_tone.second.w > 0.5
+        {
+            linear = linear * local_tone_ratio(linear, uv);
         }
         let mapped = apply_display_area(i, linear);
         if mapped.has > 0.5 {
@@ -532,7 +608,7 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VsOut {
 @fragment
 fn fs_develop(in: VsOut) -> @location(0) vec4<f32> {
     let texel = textureSample(image, image_sampler, in.uv);
-    return vec4<f32>(adjust_global(texel.rgb, image_config.y > 0.5), texel.a);
+    return vec4<f32>(adjust_global(texel.rgb, image_config.y > 0.5, in.uv), texel.a);
 }
 
 @fragment
@@ -542,7 +618,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if image_config.x > 0.5 {
         // V2 texture: linear Rec.2020 D65 → standard SDR sRGB presentation.
         // This clipping belongs to the screen boundary, never the working image.
-        let working = adjust_global(texel.rgb, image_config.y > 0.5);
+        let working = adjust_global(texel.rgb, image_config.y > 0.5, in.uv);
         return vec4<f32>(screen_color(working), texel.a) * uniforms.params.x;
     }
     if display.params.x > 0.5 || display.params.y > 0.5 || proof.params.x > 0.5 { return vec4<f32>(screen_color(to_rec2020(texel.rgb)), texel.a) * uniforms.params.x; }

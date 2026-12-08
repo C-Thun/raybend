@@ -231,6 +231,7 @@ fn area_gpu_impl(
     .expect("area 离屏渲染器");
     renderer.set_global_tone(frame.tone.clone());
     renderer.set_creative_lut(frame.gpu_lut.clone());
+    renderer.set_local_tone(frame.local_tone.clone()).expect("安装动态反差资源");
     if recover {
         renderer.simulate_device_loss();
         renderer.recover().expect("area 设备恢复");
@@ -319,6 +320,124 @@ fn check_gpu_sharpen() {
         assert!(max <= 2, "锐化 GPU/CPU 最大差 {max}");
         renderer.set_sharpen(None);
     }
+}
+
+fn check_gpu_local_tone() {
+    println!("\n⑧ 动态反差（全局 GPU apply vs CPU 参照）：");
+    let source = area_source();
+    let mut curves = CurveSet::identity();
+    curves.set_channel(
+        CurveChannel::Rgb,
+        Curve::from_points(vec![[0.0, 0.0], [0.5, 0.58], [1.0, 1.0]]).unwrap(),
+    );
+    let lut = Arc::new(LutChain::single(Arc::new(
+        Lut::parse_cube("LUT_1D_SIZE 2\n0.05 0.05 0.05\n0.95 0.95 0.95\n").unwrap(),
+    )));
+    for (label, use_curves, use_lut) in [("正向高光 + 域外值", false, false), ("曲线 + LUT", true, true)] {
+        let mut neutral = None;
+        for strength in [0.0, 0.001, 0.25, 0.6, 1.0] {
+            let params = DevelopParams::from_values(
+                [("exposure".into(), 0.2), ("contrast".into(), 12.0), ("highlights".into(), 35.0), ("saturation".into(), 8.0)],
+                Some(5200.0),
+            )
+            .unwrap();
+            let mut adjusted = params.clone();
+            adjusted.set("dynamicContrast", strength * 100.0).unwrap();
+            let active_curves = if use_curves { &curves } else { &CurveSet::identity() };
+            let active_lut = use_lut.then_some(&lut);
+            let mut preview = WorkingPreview::new(source.clone());
+            let frame = preview
+                .render(0, &adjusted, active_curves, NrMethod::Fast, None, active_lut, None, None)
+                .expect("动态反差 GPU 帧");
+            let cpu_image = render_working_reference(
+                &source,
+                &WorkingTonePlan::new(&adjusted, active_curves),
+                &DevelopStages {
+                    local_tone: frame.local_tone.as_ref().map(|(state, value)| (state.as_ref(), *value)),
+                    lut: active_lut.map(Arc::as_ref),
+                    ..Default::default()
+                },
+            )
+            .expect("动态反差 CPU 参照");
+            let cpu: Vec<u8> = cpu_image
+                .to_rgb16_flat(&srgb_icc().expect("sRGB ICC"))
+                .expect("CPU 转 8bit")
+                .into_iter()
+                .map(|value| ((u32::from(value) + 128) / 257) as u8)
+                .collect();
+
+            let mut renderer = OffscreenRenderer::with_image(
+                None,
+                RenderImage::clone(&frame.image),
+                "local-tone-offscreen",
+            )
+            .expect("动态反差离屏渲染器");
+            renderer.set_global_tone(frame.tone.clone());
+            renderer.set_creative_lut(frame.gpu_lut.clone());
+            renderer.set_local_tone(frame.local_tone.clone()).expect("动态反差 GPU 资源");
+            let (width, height) = (frame.image.width, frame.image.height);
+            let mut viewport = Viewport {
+                image_size: (width, height),
+                viewport_size: (width as f32, height as f32),
+                fit_mode: FitMode::Fit,
+                ..Default::default()
+            };
+            viewport.refit();
+            let gpu: Vec<u8> = renderer
+                .render(&viewport, (width, height))
+                .chunks(4)
+                .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+                .collect();
+            let max = gpu.iter().zip(cpu.iter()).fold(0_i32, |max, (a, b)| {
+                max.max((i32::from(*a) - i32::from(*b)).abs())
+            });
+            let mean = gpu.iter().zip(cpu.iter()).map(|(a, b)| f64::from((i32::from(*a) - i32::from(*b)).abs())).sum::<f64>() / gpu.len().max(1) as f64;
+            println!("  {label} · 强度 {strength:.3} · max={max} · mean={mean:.3}");
+            if strength == 0.0 {
+                let mut baseline = OffscreenRenderer::with_image(
+                    None,
+                    RenderImage::clone(&frame.image),
+                    "local-tone-zero-baseline",
+                )
+                .expect("原始快路渲染器");
+                baseline.set_global_tone(Some(Arc::new(
+                    WorkingTonePlan::new(&adjusted, active_curves).gpu_description(),
+                )));
+                baseline.set_creative_lut(active_lut.cloned());
+                baseline.set_local_tone(None).unwrap();
+                let original: Vec<u8> = baseline
+                    .render(&viewport, (width, height))
+                    .chunks(4)
+                    .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+                    .collect();
+                assert_eq!(gpu, original, "强度 0 必须逐位等于未启用动态反差的原始 GPU 快路");
+                assert!(max <= 1, "强度 0 与 CPU 参照仍保持原有误差上限");
+                neutral = Some(gpu.clone());
+            } else {
+                assert!(max <= 2, "动态反差 GPU/CPU 最大差 {max}（{label} / {strength}）");
+                if strength == 1.0 {
+                    assert_ne!(neutral.as_ref(), Some(&gpu), "动态反差不能退化成无操作（{label}）");
+                }
+            }
+        }
+    }
+
+    // 同一个分析状态只改强度：平面不重传，只写一次 uniform。
+    let mut params = DevelopParams::default();
+    params.set("dynamicContrast", 40.0).unwrap();
+    let mut preview = WorkingPreview::new(source);
+    let frame = preview.render(0, &params, &CurveSet::identity(), NrMethod::Fast, None, None, None, None).unwrap();
+    let (state, _) = frame.local_tone.clone().expect("分析状态");
+    let mut renderer = OffscreenRenderer::with_image(None, RenderImage::clone(&frame.image), "local-tone-stats").unwrap();
+    renderer.set_global_tone(frame.tone.clone());
+    renderer.set_local_tone(frame.local_tone.clone()).unwrap();
+    renderer.take_local_tone_stats();
+    renderer.set_local_tone(Some((state.clone(), 0.8))).unwrap();
+    let stats = renderer.take_local_tone_stats();
+    println!("  只改强度：{stats:?}");
+    assert_eq!((stats.plane_uploads, stats.uniform_writes), (0, 1));
+    renderer.set_local_tone(Some((state, 0.8))).unwrap();
+    assert_eq!(renderer.take_local_tone_stats().uniform_writes, 0);
 }
 
 fn check_sharpen_reuse() {
@@ -785,6 +904,7 @@ fn main() -> Result<(), String> {
     check_area_layers();
     check_gpu_sharpen();
     check_sharpen_reuse();
+    check_gpu_local_tone();
 
     println!("\nPNG 已写入 {}", out_dir.display());
     if failures.is_empty() {

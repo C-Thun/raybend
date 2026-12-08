@@ -936,6 +936,13 @@ impl DevelopedPixels {
             Self::Working(frame) => frame.sharpen,
         }
     }
+
+    fn local_tone(&self) -> Option<(Arc<raybend::develop::local_tone::LocalToneState>, f32)> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Working(frame) => frame.local_tone.clone(),
+        }
+    }
 }
 
 /// 渲染线程的共享状态 —— **前端轮询读的就是它**（序列化后直接回给前端）。
@@ -2818,7 +2825,7 @@ fn apply_command(
             if let Ok(image)=&mut outcome.result {
                 let sharpen = image.pixels.sharpen();
                 if let Some((source,tone,gpu_lut))=image.pixels.render(image.width,image.height) {
-                    image.pixels=DevelopedPixels::Working(raybend::render::working_preview::PreparedWorkingFrame {image:source,tone,gpu_lut,sharpen});
+                    image.pixels=DevelopedPixels::Working(raybend::render::working_preview::PreparedWorkingFrame {image:source,tone,gpu_lut,sharpen,local_tone:None});
                 }
             }
             /*
@@ -2915,6 +2922,7 @@ fn apply_command(
             let presentation_rev = outcome.rev;
             let presentation_ok = outcome.result.is_ok();
             let sharpen = outcome.result.as_ref().ok().and_then(|image| image.pixels.sharpen());
+            let local_tone = outcome.result.as_ref().ok().and_then(|image| image.pixels.local_tone());
             let mut state = lock_state(shared);
             if let Some((id,image))=frame.reference {
                 context.set_shared_reference_image(id,image);
@@ -2947,6 +2955,9 @@ fn apply_command(
                     context.set_global_tone(tone);
                     // LUT 与影调同属「这一帧怎么算出来的」，必须在下一次上传/绘制之前装好。
                     context.set_creative_lut(gpu_lut);
+                    if let Err(error) = context.set_local_tone(local_tone) {
+                        return Err(format!("动态反差 GPU 资源失败：{error}"));
+                    }
                     // 先装当前图，再按当前图尺寸准备锐化，避免换照片时按旧尺寸空分配。
                     context.set_soft_preview(false);
                     context.set_shared_image(render_image, source_size);
@@ -3339,6 +3350,7 @@ fn present_transition(
         if let Some((render_image, tone, gpu_lut)) = image.pixels.render(image.width, image.height) {
             context.set_global_tone(tone);
             context.set_creative_lut(gpu_lut);
+            context.set_local_tone(None).map_err(|error| format!("清除动态反差资源失败：{error}"))?;
             context.set_sharpen(None);
             // 过渡帧：放大走线性采样（顺序要紧：先置开关，再上传重建绑定组）
             context.set_soft_preview(true);

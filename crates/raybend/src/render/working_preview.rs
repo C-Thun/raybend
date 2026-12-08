@@ -27,6 +27,8 @@ pub struct PreparedWorkingFrame {
     /// `Some` = 锐化在 GPU 离屏那一趟做（`render::sharpen_gpu`），显影线程不烘；
     /// `None` = 不锐化。渲染线程显存不足时降级（按不锐化出）并提示。
     pub sharpen: Option<crate::develop::sharpen::SharpenPlan>,
+    /// 动态反差的分析状态与强度；`Some` = 尚未烘焙，交给 GPU apply。
+    pub local_tone: Option<(Arc<LocalToneState>, f32)>,
 }
 
 /// 交互管线的内部工作计数（只供测试与探针，不进产品状态 / IPC）。
@@ -201,10 +203,33 @@ impl WorkingPreview {
         });
         correction.manual = plans.lens.manual;
         let spatial_active = !LensMap::new(&correction).is_identity() || !plans.denoise.is_identity();
+        // 分析与强度无关：快速 GPU apply 与 CPU 慢路共用同一份状态。
+        let local_tone = if plans.local_tone > 0.0 {
+            let key = Resolved::new(params).chain_key();
+            if tier.local_tone.as_ref().is_none_or(|(cached, _)| *cached != key) {
+                if tier.analysis.is_none() {
+                    let long = tier.source.width.max(tier.source.height);
+                    tier.analysis = Some(Arc::new(tier.source.downscaled_to((long / 4).max(256))));
+                }
+                if let Some(analysis) = tier.analysis.as_ref() {
+                    let chained = crate::develop::working::WorkingTonePlan::new(params, curves)
+                        .chain_reference(analysis);
+                    self.stats.local_analysis += 1;
+                    let state = LocalToneState::analyze_rgb(
+                        RgbView { rgb: &chained, ..analysis.view() },
+                        &LocalToneOpts::default(),
+                    );
+                    tier.local_tone = Some((key, Arc::new(state)));
+                }
+            }
+            tier.local_tone.as_ref().map(|(_, state)| Arc::clone(state))
+        } else {
+            None
+        };
         // area 与全局影调共用同一条 GPU 快速路；CPU 只保留慢路与正确性参照。
         // 锐化不再让整幅掉出快速路（第四轮排查 M7）：它交给渲染线程的离屏那一趟。
         let fast = nr_method != NrMethod::High
-            && plans.local_tone == 0.0
+            && (plans.local_tone == 0.0 || areas.is_none_or(|stack| stack.is_degenerate()))
             && geometry.is_none_or(|value| value.is_identity());
         // 创意 LUT 不再退出快速路（2026-10-31）：它在着色器里与全局影调同一趟完成，
         // 每帧代价是「一次 3D 纹理采样」而不是「一遍 CPU 全画幅重渲」。
@@ -263,18 +288,26 @@ impl WorkingPreview {
                         ))
                     });
                     let mut description = WorkingTonePlan::new(params, curves).gpu_description();
-                    description.areas = areas
-                        .filter(|stack| !stack.is_degenerate())
-                        .map(|stack| {
-                            Arc::new(crate::develop::pipeline::gpu_area_layers(
-                                params,
-                                curves,
-                                stack,
-                                crate::develop::PointWeightConfig::default(),
-                                lut.map(Arc::as_ref),
-                                previous,
-                            ))
-                        });
+                    description.areas = if plans.local_tone > 0.0 {
+                        Some(Arc::new(crate::develop::pipeline::gpu_global_local_tone_layer(
+                            params,
+                            curves,
+                            lut.map(Arc::as_ref),
+                        )))
+                    } else {
+                        areas
+                            .filter(|stack| !stack.is_degenerate())
+                            .map(|stack| {
+                                Arc::new(crate::develop::pipeline::gpu_area_layers(
+                                    params,
+                                    curves,
+                                    stack,
+                                    crate::develop::PointWeightConfig::default(),
+                                    lut.map(Arc::as_ref),
+                                    previous,
+                                ))
+                            })
+                    };
                     let description = Arc::new(description);
                     tier.tone = Some((key, Arc::clone(&description)));
                     description
@@ -285,37 +318,9 @@ impl WorkingPreview {
                 tone: Some(description),
                 gpu_lut: lut.cloned(),
                 sharpen: Some(plans.sharpen).filter(|plan| !plan.is_identity()),
+                local_tone: local_tone.map(|state| (state, plans.local_tone)),
             })
         } else {
-            // 动态反差要分析（贵）：分析只依赖「照片 + 线性链参数」，所以按 chain_key 缓存，
-            // 并且在**长边 1/4 的分析图**上做（`local_tone.rs` 的模块头就是这么要求的：
-            // 24MP → 1.5MP，成本降到 1/16；系数按归一化坐标插值，观感与全幅一致）。
-            let local_tone = if plans.local_tone > 0.0 {
-                let key = Resolved::new(params).chain_key();
-                if tier
-                    .local_tone
-                    .as_ref()
-                    .is_none_or(|(cached, _)| *cached != key)
-                {
-                    if tier.analysis.is_none() {
-                        let long = tier.source.width.max(tier.source.height);
-                        tier.analysis = Some(Arc::new(tier.source.downscaled_to((long / 4).max(256))));
-                    }
-                    if let Some(analysis) = tier.analysis.as_ref() {
-                        let chained = crate::develop::working::WorkingTonePlan::new(params, curves)
-                            .chain_reference(analysis);
-                        self.stats.local_analysis += 1;
-                        let state = LocalToneState::analyze_rgb(
-                            RgbView { rgb: &chained, ..analysis.view() },
-                            &LocalToneOpts::default(),
-                        );
-                        tier.local_tone = Some((key, Arc::new(state)));
-                    }
-                }
-                tier.local_tone.as_ref().map(|(_, state)| Arc::clone(state))
-            } else {
-                None
-            };
             if local_tone.is_some() {
                 self.stats.local_cpu_renders += 1;
             }
@@ -343,6 +348,7 @@ impl WorkingPreview {
                 // 慢速路已经把 LUT 烘进像素了，GPU 再套一次就是双重应用。
                 gpu_lut: None,
                 sharpen: None,
+                local_tone: None,
             })
         }
     }
@@ -492,14 +498,20 @@ mod tests {
         preview
             .render(0, &params, &curves, NrMethod::Fast, None, None, None, None)
             .unwrap();
-        let first = preview.full.local_tone.as_ref().expect("慢速路要分析").1.clone();
-        // ① 只改强度：分析结果的 Arc 必须还是同一个（没重算）。
+        let first = preview.full.local_tone.as_ref().expect("快速路也要分析").1.clone();
+        let first_tone = preview.full.tone.as_ref().expect("影调描述").1.clone();
+        preview.reset_stats();
+        // ① 只改强度：分析结果与影调描述的 Arc 必须还是同一个（没重算）。
         params.set("dynamicContrast", 80.0).unwrap();
-        preview
+        let second_frame = preview
             .render(0, &params, &curves, NrMethod::Fast, None, None, None, None)
             .unwrap();
         let second = preview.full.local_tone.as_ref().expect("仍要有分析").1.clone();
         assert!(Arc::ptr_eq(&first, &second), "拖强度杆不该重算分析");
+        assert!(Arc::ptr_eq(&first_tone, &second_frame.tone.unwrap()), "拖强度不该重建影调表");
+        assert_eq!(preview.stats().local_analysis, 0);
+        assert_eq!(preview.stats().tone_rebuilds, 0);
+        assert_eq!(preview.stats().local_cpu_renders, 0);
         // ② 改线性链（曝光）：必须重算。
         params.set("exposure", 1.0).unwrap();
         preview
@@ -609,18 +621,16 @@ mod tests {
         assert!(with_sharpen.sharpen.is_some(), "帧要把锐化计划交给渲染线程");
         assert!(with_sharpen.gpu_lut.is_some(), "快速路的 LUT 仍由着色器套");
 
-        // 动态反差仍然掉出快速路：那条路上 LUT 必须由 CPU 烘进像素。
+        // 无额外 area 的动态反差也留在快速路：分析状态交给 GPU apply，LUT 仍只套一次。
         let mut local = DevelopParams::default();
         local.set("dynamicContrast", 40.0).unwrap();
-        let slow = preview
+        let local_frame = preview
             .render(0, &local, &curves, NrMethod::Fast, None, Some(&chain), None, None)
             .unwrap();
-        assert!(slow.tone.is_none(), "动态反差走 CPU 参考路径");
-        assert!(
-            slow.gpu_lut.is_none(),
-            "CPU 已经烘过 LUT，帧里不能再带 gpu_lut"
-        );
-        assert!(slow.sharpen.is_none(), "慢速路不交给渲染线程锐化");
+        assert!(local_frame.tone.is_some(), "动态反差走 GPU 快速路");
+        assert!(local_frame.local_tone.is_some(), "分析状态要交给 GPU");
+        assert!(local_frame.gpu_lut.is_some(), "快速路的 LUT 仍由着色器套");
+        assert!(local_frame.sharpen.is_none());
     }
 
     #[test]
@@ -673,7 +683,7 @@ mod tests {
         assert!(sharpened.tone.is_some(), "锐化不该让整幅掉出快速路");
         assert!(Arc::ptr_eq(&adjusted.image, &sharpened.image), "锐化不换源");
         assert!(sharpened.sharpen.is_some());
-        // 动态反差仍然掉出快速路，源要重算。
+        // 无额外 area 的动态反差也复用 neutral，只把分析状态交给 GPU。
         params.clear("sharpenAmount");
         params.clear("sharpenRadius");
         params.set("dynamicContrast", 40.0).unwrap();
@@ -689,21 +699,10 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert!(spatial.tone.is_none());
-        assert!(!Arc::ptr_eq(&adjusted.image, &spatial.image));
-        let offline = crate::display::output::render_working_params(
-            &preview.full.source,
-            &params,
-            &CurveSet::identity(),
-            NrMethod::Fast,
-            None,
-            None,
-            None,
-            0,
-            None,
-        )
-        .unwrap();
-        assert_eq!(*spatial.image, RenderImage::from_working(&offline).unwrap());
+        assert!(spatial.tone.is_some());
+        assert!(spatial.local_tone.is_some());
+        assert!(Arc::ptr_eq(&adjusted.image, &spatial.image));
+        assert_eq!(preview.stats().local_cpu_renders, 0);
         assert_eq!(
             preview
                 .histogram_rgb8(

@@ -6,6 +6,7 @@ pub(super) struct GpuTone {
     pub layout: wgpu::BindGroupLayout,
     pub resources: super::color_transform::TransformResources,
     pub source: Option<Arc<GpuToneDescription>>,
+    local: super::local_tone::GpuLocalTone,
     area: super::area::AreaResources,
 }
 
@@ -15,11 +16,13 @@ impl GpuTone {
         let layout = super::area::layout(device);
         let mut resources = build(device, queue, &tone_layout, None);
         let area = super::area::AreaResources::new(device);
-        resources.bind_group = area.bind_group(device, &layout, &resources);
+        let local = super::local_tone::GpuLocalTone::new(device);
+        resources.bind_group = area.bind_group(device, &layout, &resources, &local);
         Self {
             layout,
             resources,
             source: None,
+            local,
             area,
         }
     }
@@ -71,6 +74,30 @@ impl GpuTone {
         // 与两个 uniform 缓冲都是 `new()` 里建的，之后从不换 —— 只有设备丢失时
         // `replace_resources` 整体换掉 `GpuTone` 才需要新的绑定组。
         // 以前每帧新建六个 texture view 加一个绑定组，纯属浪费。
+    }
+    /// 安装 / 清除动态反差。强度变化只写 uniform；分析尺寸变化才重建 group(2)。
+    pub fn set_local_tone(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        source: Option<(Arc<crate::develop::local_tone::LocalToneState>, f32)>,
+    ) -> Result<(), String> {
+        if self.local.set(device, queue, source)? {
+            self.resources.bind_group = self.area.bind_group(device, &self.layout, &self.resources, &self.local);
+        }
+        Ok(())
+    }
+
+    pub fn local_source(&self) -> Option<(Arc<crate::develop::local_tone::LocalToneState>, f32)> {
+        self.local.source()
+    }
+
+    pub fn local_key(&self) -> (usize, u32) {
+        self.local.key()
+    }
+
+    pub fn take_local_stats(&mut self) -> super::local_tone::GpuLocalToneStats {
+        self.local.take_stats()
     }
 }
 

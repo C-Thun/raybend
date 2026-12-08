@@ -483,6 +483,48 @@ mod tests {
         );
     }
 
+    /// 动态反差从 job 到 V2 帧只传分析状态；强度变化不重建分析或影调表。
+    #[test]
+    fn local_tone_reaches_v2_and_strength_changes_reuse_the_analysis() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("动态反差.png");
+        image::RgbImage::from_fn(8, 6, |x, y| {
+            image::Rgb([(x * 17) as u8, (y * 29) as u8, 140])
+        })
+        .save(&path)
+        .unwrap();
+        let wanted = Some(path.to_string_lossy().into_owned());
+        let mut job = super::super::tests::job(12, 1, Some(path.to_str().unwrap()));
+        job.color = Some(Arc::new(Input {
+            state: PhotoColorState::new_pipeline(SourceColor::AssumedSrgb),
+            profile: None,
+        }));
+        job.params.set("dynamicContrast", 40.0).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut cached = None;
+        let mut high = raybend::develop::denoise_job::WorkingHighDenoise::new(|| {});
+
+        let first = run(&mut cached, &wanted, &job, None, 8192, &tx, &mut high).unwrap();
+        let DevelopedPixels::Working(first_frame) = first.result.unwrap().pixels else {
+            panic!("应为 V2 帧");
+        };
+        assert!(first_frame.local_tone.is_some());
+        assert_eq!(cached.as_ref().unwrap().preview.stats().local_cpu_renders, 0);
+        cached.as_mut().unwrap().preview.reset_stats();
+
+        job.photo = None;
+        job.params.set("dynamicContrast", 80.0).unwrap();
+        let second = run(&mut cached, &wanted, &job, None, 8192, &tx, &mut high).unwrap();
+        let DevelopedPixels::Working(second_frame) = second.result.unwrap().pixels else {
+            panic!("应为 V2 帧");
+        };
+        assert!(second_frame.local_tone.is_some());
+        assert!(Arc::ptr_eq(&first_frame.tone.unwrap(), &second_frame.tone.unwrap()));
+        assert_eq!(cached.as_ref().unwrap().preview.stats().local_analysis, 0);
+        assert_eq!(cached.as_ref().unwrap().preview.stats().tone_rebuilds, 0);
+        assert_eq!(cached.as_ref().unwrap().preview.stats().local_cpu_renders, 0);
+    }
+
     /// M6：不开对比就不算参照帧（镜头非恒等时那是一次全幅 CPU 渲染）。
     #[test]
     fn the_reference_frame_is_only_computed_when_compare_was_requested() {
