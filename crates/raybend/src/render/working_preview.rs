@@ -50,13 +50,17 @@ struct ToneCacheKey {
     local_tone_active: bool,
 }
 
+#[derive(Clone, PartialEq)]
+struct NeutralCacheKey {
+    lens: LensCorrection,
+    denoise: crate::develop::denoise::DenoisePlan,
+    method: NrMethod,
+    backend: crate::develop::denoise::DenoiseBackend,
+}
+
 struct TierCache {
     source: Arc<WorkingReferenceImage>,
-    neutral: Option<(
-        LensCorrection,
-        crate::develop::denoise::DenoisePlan,
-        Arc<RenderImage>,
-    )>,
+    neutral: Option<(NeutralCacheKey, Arc<WorkingReferenceImage>, Arc<RenderImage>)>,
     tone: Option<(ToneCacheKey, Arc<crate::develop::working::GpuToneDescription>)>,
     /// 动态反差的**分析图**（长边 1/4）—— 只依赖照片，参数变了不用重缩。
     analysis: Option<Arc<WorkingReferenceImage>>,
@@ -202,7 +206,6 @@ impl WorkingPreview {
             LensCorrection::manual_only(tier.source.width, tier.source.height, plans.lens.manual)
         });
         correction.manual = plans.lens.manual;
-        let spatial_active = !LensMap::new(&correction).is_identity() || !plans.denoise.is_identity();
         // 分析与强度无关：快速 GPU apply 与 CPU 慢路共用同一份状态。
         let local_tone = if plans.local_tone > 0.0 {
             let key = Resolved::new(params).chain_key();
@@ -226,6 +229,41 @@ impl WorkingPreview {
         } else {
             None
         };
+        let neutral_key = NeutralCacheKey {
+            lens: correction.clone(),
+            denoise: plans.denoise,
+            method: nr_method,
+            backend: self.denoise_backend,
+        };
+        if tier.neutral.as_ref().is_none_or(|(cached, _, _)| cached != &neutral_key) {
+            tier.neutral = None;
+            let map = LensMap::new(&correction);
+            let source = if map.is_identity() && plans.denoise.is_identity() {
+                Arc::clone(&tier.source)
+            } else {
+                self.stats.neutral_rebuilds += 1;
+                Arc::new(
+                    crate::develop::working::prepare_neutral_reference(
+                        &tier.source,
+                        &DevelopStages {
+                            nr_method,
+                            lens: Some(&map),
+                            denoise: Some(&plans.denoise),
+                            denoise_backend: self.denoise_backend,
+                            cancel,
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|error| crate::Error::Unsupported(error.to_string()))?,
+                )
+            };
+            if cancel.is_some_and(|cancel| cancel()) {
+                return Err(crate::Error::Unsupported("显影已取消".into()));
+            }
+            let render = RenderImage::from_shared_linear(Arc::clone(&source))
+                .ok_or_else(|| crate::Error::Unsupported("工作图超出 GPU 浮点纹理范围".into()))?;
+            tier.neutral = Some((neutral_key, source, Arc::new(render)));
+        }
         // area 与全局影调共用同一条 GPU 快速路；CPU 只保留慢路与正确性参照。
         // 锐化不再让整幅掉出快速路（第四轮排查 M7）：它交给渲染线程的离屏那一趟。
         let fast = nr_method != NrMethod::High
@@ -233,33 +271,6 @@ impl WorkingPreview {
         // 创意 LUT 不再退出快速路（2026-10-31）：它在着色器里与全局影调同一趟完成，
         // 每帧代价是「一次 3D 纹理采样」而不是「一遍 CPU 全画幅重渲」。
         if fast {
-            if tier
-                .neutral
-                .as_ref()
-                .is_none_or(|(lens, nr, _)| lens != &correction || nr != &plans.denoise)
-            {
-                // Release obsolete full-resolution packing before its replacement.
-                tier.neutral = None;
-                let map = LensMap::new(&correction);
-                let image = if map.is_identity() && plans.denoise.is_identity() {
-                    RenderImage::from_shared_linear(Arc::clone(&tier.source))
-                } else {
-                    self.stats.neutral_rebuilds += 1;
-                    let neutral = crate::develop::working::render_working_reference(
-                        &tier.source,
-                        &WorkingTonePlan::new(&DevelopParams::default(), &CurveSet::identity()),
-                        &DevelopStages {
-                            lens: Some(&map),
-                            denoise: Some(&plans.denoise),
-                            denoise_backend: self.denoise_backend,
-                            cancel,
-                            ..Default::default()
-                        },
-                    ).map_err(|e| crate::Error::Unsupported(e.to_string()))?;
-                    RenderImage::from_working(&neutral)
-                }.ok_or_else(|| crate::Error::Unsupported("工作图超出 GPU 浮点纹理范围".into()))?;
-                tier.neutral = Some((correction, plans.denoise, Arc::new(image)));
-            }
             let has_lut = lut.is_some_and(|chain| !chain.is_empty());
             let key = ToneCacheKey {
                 resolved: Resolved::new(params),
@@ -335,15 +346,11 @@ impl WorkingPreview {
             if local_tone.is_some() {
                 self.stats.local_cpu_renders += 1;
             }
-            if spatial_active {
-                self.stats.slow_spatial_renders += 1;
-            }
-            let image = crate::display::output::render_working_params_with_local_tone(
-                &tier.source,
+            let neutral = &tier.neutral.as_ref().expect("prepared neutral").1;
+            let image = crate::display::output::render_working_neutral_with_local_tone(
+                neutral,
                 params,
                 curves,
-                nr_method,
-                lens,
                 lut.map(Arc::as_ref),
                 geometry,
                 0,
@@ -396,8 +403,8 @@ impl WorkingPreview {
         self.prepare_tier(edge);
         let tier = if edge == 0 { &self.full } else { &self.preview.as_ref().expect("prepared").1 };
         let image = if geometry.is_none_or(|g| g.is_identity()) && LensMap::new(&correction).is_identity() {
-            if let Some((_, nr, image)) = &tier.neutral
-                && nr.is_identity() && image.linear_source.is_some() { Arc::clone(image) }
+            if let Some((cached, _, image)) = &tier.neutral
+                && cached.denoise.is_identity() && image.linear_source.is_some() { Arc::clone(image) }
             else { Arc::new(RenderImage::from_shared_linear(Arc::clone(&tier.source)).ok_or_else(|| crate::Error::Unsupported("工作图超出 GPU 浮点纹理范围".into()))?) }
         } else {
             let image = crate::display::output::render_working_params(&tier.source, &neutral, &CurveSet::identity(), NrMethod::Fast, Some(&correction), None, geometry, 0, None)?;
@@ -759,6 +766,82 @@ mod tests {
             6
         );
     }
+    #[test]
+    fn geometry_slow_path_reuses_the_same_neutral_for_later_slider_changes() {
+        let image = crate::color::working::WorkingImage::from_linear_srgb(9, 7, vec![[0.1, 0.4, 0.8]; 63]).unwrap();
+        let mut preview = WorkingPreview::new(WorkingReferenceImage::from_working(image).unwrap());
+        let curves = CurveSet::identity();
+        let mut params = DevelopParams::default();
+        params.set("lumaNr", 35.0).unwrap();
+        params.set("distortion", 20.0).unwrap();
+        let geometry = crate::develop::geometry::EditGeometry {
+            rotation: 0.0,
+            crop: Some(crate::develop::geometry::CropRect { x: 0.1, y: 0.1, width: 0.8, height: 0.8 }),
+            crop_ratio: None,
+        };
+        preview
+            .render(0, &params, &curves, NrMethod::Fast, None, None, Some(geometry), None)
+            .unwrap();
+        preview.reset_stats();
+
+        params.set("saturation", 25.0).unwrap();
+        let changed = preview
+            .render(0, &params, &curves, NrMethod::Fast, None, None, Some(geometry), None)
+            .unwrap();
+        assert_eq!(preview.stats().neutral_rebuilds, 0, "后续滑杆不得重跑镜头与降噪");
+        assert_eq!(preview.stats().slow_spatial_renders, 0);
+
+        let correction = crate::develop::lens::LensCorrection::manual_only(
+            9,
+            7,
+            crate::develop::DevelopPlans::from_params(9, 7, &params).lens.manual,
+        );
+        let expected = crate::display::output::render_working_params_with_local_tone(
+            &preview.full.source,
+            &params,
+            &curves,
+            NrMethod::Fast,
+            Some(&correction),
+            None,
+            Some(geometry),
+            0,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(*changed.image, RenderImage::from_working(&expected).unwrap());
+    }
+
+    #[test]
+    fn a_cancelled_neutral_prepare_is_not_cached() {
+        let image = crate::color::working::WorkingImage::new(9, 7, vec![[0.1, 0.4, 0.8]; 63]).unwrap();
+        let mut preview = WorkingPreview::new(WorkingReferenceImage::from_working(image).unwrap());
+        let mut params = DevelopParams::default();
+        params.set("lumaNr", 35.0).unwrap();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let cancel = || {
+            let current = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            current > 3
+        };
+        assert!(
+            preview
+                .render_cancellable(
+                    0,
+                    &params,
+                    &CurveSet::identity(),
+                    NrMethod::Fast,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(&cancel),
+                )
+                .is_err()
+        );
+        assert!(preview.full.neutral.is_none(), "取消 / 不完整 neutral 不得进缓存");
+    }
+
     #[test]
     fn tone_changes_with_noise_or_lens_reuse_the_prepared_spatial_source() {
         let image =

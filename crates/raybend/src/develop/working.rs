@@ -11,6 +11,7 @@ use super::{color, curve::CurveSet, params::DevelopParams, pipeline::Resolved};
 use crate::color::working::{
     LINEAR_REC2020_TO_SRGB, LINEAR_SRGB_TO_REC2020, WorkingImage, WorkingImageError,
 };
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 /// Prepared once per decoded source; owns the same allocation as the working image.
@@ -22,6 +23,21 @@ pub struct WorkingReferenceImage {
 }
 
 impl WorkingReferenceImage {
+    /// 已经是线性 sRGB 的像素（不跑色彩空间转换），供 neutral 缓存使用。
+    pub fn from_linear_srgb(
+        width: u32,
+        height: u32,
+        rgb: Vec<f32>,
+    ) -> Result<Self, WorkingImageError> {
+        if RgbView::new(width, height, &rgb).is_none() {
+            return Err(WorkingImageError::InvalidShape);
+        }
+        if rgb.iter().any(|value| !value.is_finite()) {
+            return Err(WorkingImageError::NonFinite);
+        }
+        Ok(Self { width, height, rgb })
+    }
+
     pub fn from_working(mut image: WorkingImage) -> Result<Self, WorkingImageError> {
         let (width, height) = image.dimensions();
         for pixel in image.pixels_mut() {
@@ -315,6 +331,63 @@ fn signed_decode(value: f32) -> f32 {
     transfer_tables().decode(value)
 }
 
+/// 镜头 + 降噪后的线性 sRGB 像素；恒等时借用源，非恒等时只有一份拥有数据。
+pub(crate) struct NeutralPixels<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Cow<'a, [f32]>,
+}
+
+/// 空间阶段的唯一准备实现：全局无层与 area 层链都从这里取输入。
+pub(crate) fn prepare_neutral_pixels<'a>(
+    source: &'a WorkingReferenceImage,
+    stages: &DevelopStages<'_>,
+) -> NeutralPixels<'a> {
+    if stages.cancelled() {
+        return NeutralPixels { width: source.width, height: source.height, rgb: Cow::Owned(Vec::new()) };
+    }
+    let warped = stages
+        .lens
+        .filter(|map| !map.is_identity())
+        .map(|map| super::lens::warp_rgb(source.view(), map));
+    let view = warped.as_deref().map_or_else(
+        || source.view(),
+        |rgb| RgbView { rgb, ..source.view() },
+    );
+    if stages.cancelled() {
+        return NeutralPixels { width: source.width, height: source.height, rgb: Cow::Owned(Vec::new()) };
+    }
+    let denoised = stages
+        .denoise
+        .filter(|plan| !plan.is_identity())
+        .map(|plan| match stages.nr_method {
+            super::denoise::NrMethod::Fast => super::denoise::denoise_rgb_f32(view, plan, stages.denoise_backend),
+            super::denoise::NrMethod::High => super::bm3d::denoise_high_rgb(
+                view,
+                plan,
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .expect("not cancelled"),
+        });
+    let rgb = if let Some(denoised) = denoised {
+        Cow::Owned(denoised)
+    } else if let Some(warped) = warped {
+        Cow::Owned(warped)
+    } else {
+        Cow::Borrowed(source.rgb.as_slice())
+    };
+    NeutralPixels { width: source.width, height: source.height, rgb }
+}
+
+/// 缓存入口：只有完整、有限且形状正确的 neutral 才能进入缓存。
+pub(crate) fn prepare_neutral_reference(
+    source: &WorkingReferenceImage,
+    stages: &DevelopStages<'_>,
+) -> Result<WorkingReferenceImage, WorkingImageError> {
+    let pixels = prepare_neutral_pixels(source, stages);
+    WorkingReferenceImage::from_linear_srgb(pixels.width, pixels.height, pixels.rgb.into_owned())
+}
+
 /// Source/tone plan may be cached across slider jobs; every spatial stage has one implementation.
 pub fn render_working_reference(
     source: &WorkingReferenceImage,
@@ -339,33 +412,8 @@ pub fn render_working_reference(
         );
         return WorkingImage::from_flat(source.width, source.height, out);
     }
-    let warped = stages
-        .lens
-        .filter(|map| !map.is_identity())
-        .map(|map| super::lens::warp_rgb(source.view(), map));
-    let view = warped.as_deref().map_or_else(
-        || source.view(),
-        |rgb| RgbView {
-            rgb,
-            ..source.view()
-        },
-    );
-    if stages.cancelled() {
-        return WorkingImage::from_flat(source.width, source.height, Vec::new());
-    }
-    let denoised = stages
-        .denoise
-        .filter(|plan| !plan.is_identity())
-        .map(|plan| match stages.nr_method {
-            super::denoise::NrMethod::Fast => super::denoise::denoise_rgb_f32(view, plan, stages.denoise_backend),
-            super::denoise::NrMethod::High => super::bm3d::denoise_high_rgb(
-                view,
-                plan,
-                &std::sync::atomic::AtomicBool::new(false),
-            )
-            .expect("not cancelled"),
-        });
-    let input = denoised.as_deref().unwrap_or(view.rgb);
+    let neutral = prepare_neutral_pixels(source, stages);
+    let input = neutral.rgb.as_ref();
     if stages.cancelled() {
         return WorkingImage::from_flat(source.width, source.height, Vec::new());
     }

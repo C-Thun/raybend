@@ -294,6 +294,47 @@ pub fn render_working_params_with_local_tone(
     local_tone: Option<&LocalToneState>,
     cancel: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<crate::color::working::WorkingImage> {
+    render_working_params_impl(source, params, curves, nr_method, lens, lut, geometry, max_edge, areas, local_tone, cancel, true)
+}
+
+/// 交互慢路：镜头与降噪已经包含在 neutral 中，只跑后续影调、area 与几何。
+pub(crate) fn render_working_neutral_with_local_tone(
+    neutral: &crate::develop::working::WorkingReferenceImage,
+    params: &crate::develop::DevelopParams, curves: &crate::develop::CurveSet,
+    lut: Option<&crate::develop::lut::LutChain>,
+    geometry: Option<crate::develop::geometry::EditGeometry>, max_edge: u32,
+    areas: Option<&crate::develop::LayerStack>,
+    local_tone: Option<&LocalToneState>,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<crate::color::working::WorkingImage> {
+    render_working_params_impl(
+        neutral,
+        params,
+        curves,
+        crate::develop::denoise::NrMethod::Fast,
+        None,
+        lut,
+        geometry,
+        max_edge,
+        areas,
+        local_tone,
+        cancel,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_working_params_impl(
+    source: &crate::develop::working::WorkingReferenceImage,
+    params: &crate::develop::DevelopParams, curves: &crate::develop::CurveSet,
+    nr_method: crate::develop::denoise::NrMethod,
+    lens: Option<&crate::develop::lens::LensCorrection>, lut: Option<&crate::develop::lut::LutChain>,
+    geometry: Option<crate::develop::geometry::EditGeometry>, max_edge: u32,
+    areas: Option<&crate::develop::LayerStack>,
+    local_tone: Option<&LocalToneState>,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+    apply_spatial: bool,
+) -> Result<crate::color::working::WorkingImage> {
     use crate::develop::working::{WorkingTonePlan, render_working_reference};
     let tone = WorkingTonePlan::new(params, curves);
     let plans = DevelopPlans::from_params(source.width, source.height, params);
@@ -311,8 +352,8 @@ pub fn render_working_params_with_local_tone(
             .expect("动态反差开启时分析结果要么外部给、要么现算");
         (state, plans.local_tone)
     });
-    let stages = DevelopStages { nr_method, lens: Some(&lens_map),
-        denoise: Some(&plans.denoise), local_tone: local.as_ref().map(|state| (state.0, state.1)),
+    let stages = DevelopStages { nr_method, lens: apply_spatial.then_some(&lens_map),
+        denoise: apply_spatial.then_some(&plans.denoise), local_tone: local.as_ref().map(|state| (state.0, state.1)),
         sharpen: Some(&plans.sharpen), lut, areas, cancel, ..DevelopStages::default() };
     let image = render_working_reference(source, &tone, &stages).map_err(|e| Error::Unsupported(e.to_string()))?;
     let image = match geometry.filter(|geometry| !geometry.is_identity()) {

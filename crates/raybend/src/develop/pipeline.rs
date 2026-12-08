@@ -1647,27 +1647,8 @@ pub(crate) fn render_layered_working_f32(
     if stages.cancelled() {
         return Vec::new();
     }
-    let warped = stages
-        .lens
-        .filter(|map| !map.is_identity())
-        .map(|map| super::lens::warp_rgb(source.view(), map));
-    let view = warped.as_deref().map_or_else(
-        || source.view(),
-        |rgb| super::sample::RgbView { rgb, ..source.view() },
-    );
-    let denoised = stages
-        .denoise
-        .filter(|plan| !plan.is_identity())
-        .map(|plan| match stages.nr_method {
-            super::denoise::NrMethod::Fast => super::denoise::denoise_rgb_f32(view, plan, stages.denoise_backend),
-            super::denoise::NrMethod::High => super::bm3d::denoise_high_rgb(
-                view,
-                plan,
-                &std::sync::atomic::AtomicBool::new(false),
-            )
-            .expect("not cancelled"),
-        });
-    let input = denoised.as_deref().unwrap_or(view.rgb);
+    let neutral = super::working::prepare_neutral_pixels(source, stages);
+    let input = neutral.rgb.as_ref();
     let resolved = Resolved::new(params);
     let default = PreparedArea::prepare(
         resolved,
