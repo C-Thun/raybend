@@ -379,7 +379,7 @@ pnpm release [patch|minor|major] --win-msi ...   # 或 --win-nsis（可组合）
 | `.agents/README.md` | `.agents/` 导航层：四个子目录各管什么 |
 | `.agents/memory/README.md` | **记忆契约**：位置、写规则、预算、压缩配方、审计代码 |
 | `.agents/memory/FINISHED.md` | 已完成部分摘要 + 证据指针 + 历史路线附录 |
-| `.agents/memory/FUTURE.md` | 远期方向登记册（框架迁移、RAW 后端、渲染演进、AI、平台扩展） |
+| `.agents/memory/FUTURE.md` | 远期方向登记册：**按 before release / after release / should / distant 四档组织**（框架迁移、RAW 后端、渲染演进、AI、平台扩展），开头是划分规范与流转规则 |
 | `.agents/memory/ARCHITECTURE.md` | 架构与工程基线：前端分层、版本基线（§5）、架构决定（§6）、调研存档、构建排障、untrack 纪律、决策记录（§11） |
 | `.agents/memory/DEBUGGING.md` | 排查工具（可选）：真机直连（CDP）与日志 / 崩溃记录的操作与排障 |
 | `.agents/memory/LIMITS.md` | **硬性上限登记册**：业务上限 / 容量预算 / 技术性上限的唯一索引（§2.28） |
