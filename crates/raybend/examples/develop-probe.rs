@@ -477,6 +477,7 @@ fn main() {
                 .expect("交互路径")
         };
         run(&mut preview, &dc_params);
+        preview.reset_stats();
         let mut total = std::time::Duration::ZERO;
         for strength in [40.0, 55.0, 70.0, 85.0] {
             let mut p = dc_params.clone();
@@ -492,6 +493,45 @@ fn main() {
             "交互路径 · 6000×4000 · 只拖动态反差强度（分析命中缓存）{millis:>8.1} ms   {:.1} ms/MP",
             millis / 24.0
         );
+        println!("  ↑ WorkingPreview 计数：{:?}", preview.stats());
+    }
+
+    /* 慢路 neutral 基线：镜头 + 降噪已经完成过一次，拖后部饱和度却仍整幅重跑。 */
+    {
+        let slow_params = params(&[
+            ("dynamicContrast", 60.0),
+            ("lumaNr", 20.0),
+            ("colorNr", 20.0),
+            ("distortion", 40.0),
+        ]);
+        let correction = raybend::develop::lens::LensCorrection::manual_only(
+            6000,
+            4000,
+            DevelopPlans::from_params(6000, 4000, &slow_params).lens.manual,
+        );
+        let mut preview = WorkingPreview::new(synthetic_working(6000, 4000));
+        let run = |preview: &mut WorkingPreview, params: &DevelopParams| {
+            preview
+                .render(0, params, &curves, NrMethod::Fast, Some(&correction), None, None, None)
+                .expect("慢路交互路径")
+        };
+        run(&mut preview, &slow_params);
+        preview.reset_stats();
+        let mut total = std::time::Duration::ZERO;
+        for saturation in [5.0, 10.0, 15.0, 20.0] {
+            let mut p = slow_params.clone();
+            p.set("saturation", saturation).unwrap();
+            let start = Instant::now();
+            let out = run(&mut preview, &p);
+            total += start.elapsed();
+            std::hint::black_box(&out);
+        }
+        let millis = total.as_secs_f64() * 1000.0 / 4.0;
+        println!(
+            "交互路径 · 6000×4000 · 动态反差 + 镜头 + 降噪下拖饱和度{millis:>8.1} ms   {:.1} ms/MP",
+            millis / 24.0
+        );
+        println!("  ↑ WorkingPreview 计数：{:?}", preview.stats());
     }
 
     let crop = EditGeometry {
@@ -562,6 +602,7 @@ fn main() {
             "交互路径 · 6000×4000 · 开着锐化拖曝光（显影线程不再烘锐化）{millis:>8.1} ms   {:.1} ms/MP",
             millis / 24.0
         );
+        println!("  ↑ WorkingPreview 计数：{:?}", preview.stats());
     }
     drop(working_full);
 

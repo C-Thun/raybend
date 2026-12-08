@@ -29,6 +29,16 @@ pub struct PreparedWorkingFrame {
     pub sharpen: Option<crate::develop::sharpen::SharpenPlan>,
 }
 
+/// 交互管线的内部工作计数（只供测试与探针，不进产品状态 / IPC）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct WorkingPreviewStats {
+    pub tone_rebuilds: u64,
+    pub local_analysis: u64,
+    pub local_cpu_renders: u64,
+    pub neutral_rebuilds: u64,
+    pub slow_spatial_renders: u64,
+}
+
 struct TierCache {
     source: Arc<WorkingReferenceImage>,
     neutral: Option<(
@@ -54,6 +64,7 @@ struct TierCache {
 pub struct WorkingPreview {
     /// **快速档降噪用哪套实现**（第四轮排查；只有调试面板会改成 `Wavelet`）。
     denoise_backend: crate::develop::denoise::DenoiseBackend,
+    stats: WorkingPreviewStats,
     full: TierCache,
     preview: Option<(u32, TierCache)>,
     reference: Option<(
@@ -70,6 +81,7 @@ impl WorkingPreview {
     pub fn from_shared(source: Arc<WorkingReferenceImage>) -> Self {
         Self {
             denoise_backend: crate::develop::denoise::DenoiseBackend::default(),
+            stats: WorkingPreviewStats::default(),
             full: TierCache {
                 source,
                 neutral: None,
@@ -100,6 +112,15 @@ impl WorkingPreview {
     #[must_use]
     pub fn denoise_backend(&self) -> crate::develop::denoise::DenoiseBackend {
         self.denoise_backend
+    }
+
+    #[must_use]
+    pub fn stats(&self) -> WorkingPreviewStats {
+        self.stats
+    }
+
+    pub fn reset_stats(&mut self) {
+        self.stats = WorkingPreviewStats::default();
     }
 
     pub fn tier_source(&mut self, edge: u32) -> Arc<WorkingReferenceImage> {
@@ -176,6 +197,7 @@ impl WorkingPreview {
             LensCorrection::manual_only(tier.source.width, tier.source.height, plans.lens.manual)
         });
         correction.manual = plans.lens.manual;
+        let spatial_active = !LensMap::new(&correction).is_identity() || !plans.denoise.is_identity();
         // area 与全局影调共用同一条 GPU 快速路；CPU 只保留慢路与正确性参照。
         // 锐化不再让整幅掉出快速路（第四轮排查 M7）：它交给渲染线程的离屏那一趟。
         let fast = nr_method != NrMethod::High
@@ -195,6 +217,7 @@ impl WorkingPreview {
                 let image = if map.is_identity() && plans.denoise.is_identity() {
                     RenderImage::from_shared_linear(Arc::clone(&tier.source))
                 } else {
+                    self.stats.neutral_rebuilds += 1;
                     let neutral = crate::develop::working::render_working_reference(
                         &tier.source,
                         &WorkingTonePlan::new(&DevelopParams::default(), &CurveSet::identity()),
@@ -224,6 +247,7 @@ impl WorkingPreview {
                     Arc::clone(cached)
                 }
                 _ => {
+                    self.stats.tone_rebuilds += 1;
                     let previous = tier.tone.as_ref().and_then(
                         |(old_params, old_curves, old_areas, old_has_lut, old)| {
                             Some((
@@ -283,6 +307,7 @@ impl WorkingPreview {
                     if let Some(analysis) = tier.analysis.as_ref() {
                         let chained = crate::develop::working::WorkingTonePlan::new(params, curves)
                             .chain_reference(analysis);
+                        self.stats.local_analysis += 1;
                         let state = LocalToneState::analyze_rgb(
                             RgbView { rgb: &chained, ..analysis.view() },
                             &LocalToneOpts::default(),
@@ -294,6 +319,12 @@ impl WorkingPreview {
             } else {
                 None
             };
+            if local_tone.is_some() {
+                self.stats.local_cpu_renders += 1;
+            }
+            if spatial_active {
+                self.stats.slow_spatial_renders += 1;
+            }
             let image = crate::display::output::render_working_params_with_local_tone(
                 &tier.source,
                 params,

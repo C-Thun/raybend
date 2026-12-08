@@ -321,6 +321,50 @@ fn check_gpu_sharpen() {
     }
 }
 
+fn check_sharpen_reuse_baseline() {
+    println!("\n⑦ 锐化重复工作基线（修改前计数，仅测量）：");
+    let mut preview = WorkingPreview::new(area_source());
+    let params = DevelopParams::default();
+    let frame = preview
+        .render(0, &params, &CurveSet::identity(), NrMethod::Fast, None, None, None, None)
+        .expect("锐化计数源帧");
+    let mut renderer = OffscreenRenderer::with_image(
+        None,
+        RenderImage::clone(&frame.image),
+        "sharpen-reuse-baseline",
+    )
+    .expect("锐化计数渲染器");
+    renderer.set_global_tone(frame.tone.clone());
+    renderer.set_sharpen(Some(raybend::develop::sharpen::SharpenPlan {
+        amount: 0.6,
+        radius: 2.0,
+    }));
+    let (width, height) = (frame.image.width, frame.image.height);
+    let mut viewport = Viewport {
+        image_size: (width, height),
+        viewport_size: (width as f32, height as f32),
+        fit_mode: FitMode::Fit,
+        ..Default::default()
+    };
+    viewport.refit();
+
+    renderer.take_sharpen_stats();
+    renderer.render(&viewport, (width, height));
+    renderer.render(&viewport, (width, height));
+    println!("  同帧重绘两次：{:?}", renderer.take_sharpen_stats());
+
+    viewport.pan_by((1.0, 1.0));
+    renderer.render(&viewport, (width, height));
+    println!("  纯视口变化一次：{:?}", renderer.take_sharpen_stats());
+
+    renderer.set_sharpen(Some(raybend::develop::sharpen::SharpenPlan {
+        amount: 0.8,
+        radius: 2.0,
+    }));
+    renderer.render(&viewport, (width, height));
+    println!("  仅锐化参数变化一次：{:?}", renderer.take_sharpen_stats());
+}
+
 fn check_area_layers() {
     println!("\n⑤ area 层链（CPU / GPU 8bit 对照）：");
     let params = DevelopParams::from_values(
@@ -726,6 +770,7 @@ fn main() -> Result<(), String> {
     renderer.set_image(make_photo()); // 还原，别把状态留给后来的人
     check_area_layers();
     check_gpu_sharpen();
+    check_sharpen_reuse_baseline();
 
     println!("\nPNG 已写入 {}", out_dir.display());
     if failures.is_empty() {

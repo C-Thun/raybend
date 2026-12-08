@@ -1423,6 +1423,13 @@ fn pick_format(caps: &wgpu::SurfaceCapabilities) -> wgpu::TextureFormat {
 /// 真实照片（`display::pixels` 出来的那张）可以塞进来，按同一套 shader/矩阵画完回读，
 /// 于是在没有窗口的环境里也能断言「1:1 对齐、洞口裁切、底色清屏」这几件事
 /// （`examples/editor-offscreen.rs`）。
+/// 离屏锐化路径的执行计数（只供测试与探针）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SharpenDrawStats {
+    pub develop_passes: u64,
+    pub sharpen_runs: u64,
+}
+
 pub struct OffscreenRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -1450,6 +1457,7 @@ pub struct OffscreenRenderer {
     sharpen_error: Option<String>,
     /// 锐化结果在视口那一趟用的绑定组（影调关掉、LUT 关掉）。
     sharpened_bind_group: Option<wgpu::BindGroup>,
+    sharpen_stats: std::cell::Cell<SharpenDrawStats>,
     /// 清屏色（默认透明；编辑器那条路设成洞口底色）。
     backdrop: wgpu::Color,
     /// 设备重建要用（`GpuContext::recover` 同一套：**适配器可以复用**，不必从头建 instance）
@@ -1465,6 +1473,11 @@ impl OffscreenRenderer {
         self.pipeline=create_pipeline(&self.device,&self.layout,&self.screen_color.layout,&self.tone.layout,&self.proof.layout,self.output_format,"offscreen-output","fs_main");
         self.screen_color.set_output_scale(&self.device,&self.queue,scale);
     }
+    /// 取走并清零锐化执行计数；测试 / 探针专用。
+    pub fn take_sharpen_stats(&self) -> SharpenDrawStats {
+        self.sharpen_stats.take()
+    }
+
     /// Reuses one render target. Each duration includes command submission and
     /// GPU completion, excluding photo upload, ICC preparation and readback.
     pub fn measure_draws(&mut self,viewport:&Viewport,size:(u32,u32),samples:usize)->Result<Vec<std::time::Duration>,GpuError> {
@@ -1543,6 +1556,7 @@ impl OffscreenRenderer {
             sharpen_plan: None,
             sharpen_error: None,
             sharpened_bind_group: None,
+            sharpen_stats: std::cell::Cell::new(SharpenDrawStats::default()),
             uploads:Default::default(),
             output_format:wgpu::TextureFormat::Rgba8UnormSrgb,
             backdrop: wgpu::Color::TRANSPARENT,
@@ -1767,6 +1781,10 @@ impl OffscreenRenderer {
         });
         if let Some((plan, source_view, output, group)) = sharpened {
             // ① 离屏显影：恒等视口（图像像素 → 目标像素），影调 / area / LUT 全套。
+            let mut stats = self.sharpen_stats.get();
+            stats.develop_passes += 1;
+            stats.sharpen_runs += 1;
+            self.sharpen_stats.set(stats);
             let (width, height) = (self.image.width, self.image.height);
             let mut identity = Viewport {
                 image_size: (width, height),
