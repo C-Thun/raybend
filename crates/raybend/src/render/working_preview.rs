@@ -229,7 +229,6 @@ impl WorkingPreview {
         // area 与全局影调共用同一条 GPU 快速路；CPU 只保留慢路与正确性参照。
         // 锐化不再让整幅掉出快速路（第四轮排查 M7）：它交给渲染线程的离屏那一趟。
         let fast = nr_method != NrMethod::High
-            && (plans.local_tone == 0.0 || areas.is_none_or(|stack| stack.is_degenerate()))
             && geometry.is_none_or(|value| value.is_identity());
         // 创意 LUT 不再退出快速路（2026-10-31）：它在着色器里与全局影调同一趟完成，
         // 每帧代价是「一次 3D 纹理采样」而不是「一遍 CPU 全画幅重渲」。
@@ -289,11 +288,23 @@ impl WorkingPreview {
                     });
                     let mut description = WorkingTonePlan::new(params, curves).gpu_description();
                     description.areas = if plans.local_tone > 0.0 {
-                        Some(Arc::new(crate::develop::pipeline::gpu_global_local_tone_layer(
-                            params,
-                            curves,
-                            lut.map(Arc::as_ref),
-                        )))
+                        if let Some(stack) = areas.filter(|stack| !stack.is_degenerate()) {
+                            Some(Arc::new(crate::develop::pipeline::gpu_area_layers_with_local_tone(
+                                params,
+                                curves,
+                                stack,
+                                crate::develop::PointWeightConfig::default(),
+                                lut.map(Arc::as_ref),
+                                true,
+                                previous,
+                            )))
+                        } else {
+                            Some(Arc::new(crate::develop::pipeline::gpu_global_local_tone_layer(
+                                params,
+                                curves,
+                                lut.map(Arc::as_ref),
+                            )))
+                        }
                     } else {
                         areas
                             .filter(|stack| !stack.is_degenerate())
@@ -477,6 +488,35 @@ mod tests {
             .unwrap();
         assert!(preview.full.neutral.is_some(), "重跑后要重新有源");
         let _ = first;
+    }
+
+    #[test]
+    fn area_local_tone_strength_reuses_analysis_and_layer_descriptions() {
+        let image = crate::color::working::WorkingImage::new(9, 7, vec![[0.2, 0.4, 0.8]; 63]).unwrap();
+        let mut preview = WorkingPreview::new(WorkingReferenceImage::from_working(image).unwrap());
+        let mut spec = crate::develop::AreaSpec::full();
+        spec.params.insert("exposure".into(), 0.2);
+        let stack = crate::develop::LayerStack::from_specs(&[spec], Some(0), Some(5200.0)).unwrap();
+        let curves = CurveSet::identity();
+        let mut params = DevelopParams::default();
+        params.set("dynamicContrast", 40.0).unwrap();
+        let first = preview
+            .render(0, &params, &curves, NrMethod::Fast, None, None, None, Some(&stack))
+            .unwrap();
+        assert!(first.tone.as_ref().is_some_and(|tone| tone.has_areas()));
+        let first_tone = first.tone.unwrap();
+        let first_state = first.local_tone.unwrap().0;
+        preview.reset_stats();
+
+        params.set("dynamicContrast", 80.0).unwrap();
+        let second = preview
+            .render(0, &params, &curves, NrMethod::Fast, None, None, None, Some(&stack))
+            .unwrap();
+        assert!(Arc::ptr_eq(&first_tone, &second.tone.unwrap()));
+        assert!(Arc::ptr_eq(&first_state, &second.local_tone.unwrap().0));
+        assert_eq!(preview.stats().local_analysis, 0);
+        assert_eq!(preview.stats().tone_rebuilds, 0);
+        assert_eq!(preview.stats().local_cpu_renders, 0);
     }
 
     /// M4：动态反差的分析只依赖「照片 + 线性链参数」，**与强度无关**。

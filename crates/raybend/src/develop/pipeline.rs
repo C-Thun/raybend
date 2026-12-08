@@ -1192,13 +1192,26 @@ pub(crate) fn gpu_area_layers(
     lut: Option<&super::lut::LutChain>,
     previous: Option<(&GpuAreaDescription, &Resolved, &CurveSet, &LayerStack, bool)>,
 ) -> GpuAreaDescription {
+    gpu_area_layers_with_local_tone(params, curves, stack, config, lut, false, previous)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gpu_area_layers_with_local_tone(
+    params: &DevelopParams,
+    curves: &CurveSet,
+    stack: &LayerStack,
+    config: PointWeightConfig,
+    lut: Option<&super::lut::LutChain>,
+    local_tone_active: bool,
+    previous: Option<(&GpuAreaDescription, &Resolved, &CurveSet, &LayerStack, bool)>,
+) -> GpuAreaDescription {
     let has_lut = lut.is_some_and(|chain| !chain.is_empty());
     let resolved = Resolved::new(params);
     let mut previous_default = previous.and_then(|(description, old_resolved, old_curves, old_stack, old_has_lut)| {
         (old_resolved == &resolved && old_curves == curves && old_has_lut == has_lut)
             .then(|| description.layers.get(old_stack.default_index))
             .flatten()
-            .filter(|layer| layer.is_default)
+            .filter(|layer| layer.is_default && layer.local_tone == local_tone_active)
             .map(Arc::clone)
     });
     let layers = layer_order(stack.default_index, stack.len())
@@ -1212,7 +1225,9 @@ pub(crate) fn gpu_area_layers(
                     lut.filter(|chain| !chain.is_empty()),
                     None,
                 );
-                Arc::new(gpu_area_layer(layer, true))
+                let mut layer = gpu_area_layer(layer, true);
+                layer.local_tone = local_tone_active;
+                Arc::new(layer)
             }),
             Some(index) => {
                 let area = &stack.areas[index];

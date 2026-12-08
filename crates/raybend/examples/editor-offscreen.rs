@@ -34,13 +34,14 @@ use image::{Rgba, RgbaImage};
 use raybend::color::icc::srgb_icc;
 use raybend::color::working::WorkingImage;
 use raybend::develop::denoise::NrMethod;
+use raybend::develop::local_tone::LocalToneState;
 use raybend::develop::lut::{Lut, LutChain};
 use raybend::develop::working::{WorkingReferenceImage, WorkingTonePlan};
 use raybend::develop::{
     AreaKind, AreaSpec, Curve, CurveChannel, CurveSet, DevelopParams, DevelopStages, LayerStack,
 };
 use raybend::develop::working::render_working_reference;
-use raybend::render::working_preview::WorkingPreview;
+use raybend::render::working_preview::{PreparedWorkingFrame, WorkingPreview};
 use raybend::render::color::Srgb8;
 use raybend::render::viewport::{ClipRect, FitMode, Viewport};
 use raybend::render::{OffscreenRenderer, RenderImage};
@@ -172,11 +173,23 @@ fn area_cpu(
     lut: Option<&Arc<LutChain>>,
     stack: &LayerStack,
 ) -> Vec<u8> {
+    area_cpu_with_local(source, params, curves, lut, stack, None)
+}
+
+fn area_cpu_with_local(
+    source: &WorkingReferenceImage,
+    params: &DevelopParams,
+    curves: &CurveSet,
+    lut: Option<&Arc<LutChain>>,
+    stack: &LayerStack,
+    local_tone: Option<(&LocalToneState, f32)>,
+) -> Vec<u8> {
     let image = render_working_reference(
         source,
         &WorkingTonePlan::new(params, curves),
         &DevelopStages {
             areas: Some(stack),
+            local_tone,
             lut: lut.map(Arc::as_ref),
             ..Default::default()
         },
@@ -210,14 +223,14 @@ fn area_gpu_recovery(
     area_gpu_impl(source, params, curves, lut, stack, true)
 }
 
-fn area_gpu_impl(
+fn area_gpu_with_frame(
     source: WorkingReferenceImage,
     params: &DevelopParams,
     curves: &CurveSet,
     lut: Option<&Arc<LutChain>>,
     stack: &LayerStack,
     recover: bool,
-) -> Vec<u8> {
+) -> (Vec<u8>, PreparedWorkingFrame) {
     let mut preview = WorkingPreview::new(source);
     let frame = preview
         .render(0, params, curves, NrMethod::Fast, None, lut, None, Some(stack))
@@ -244,11 +257,23 @@ fn area_gpu_impl(
         ..Default::default()
     };
     viewport.refit();
-    renderer
+    let pixels = renderer
         .render(&viewport, (width, height))
         .chunks(4)
         .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
-        .collect()
+        .collect();
+    (pixels, frame)
+}
+
+fn area_gpu_impl(
+    source: WorkingReferenceImage,
+    params: &DevelopParams,
+    curves: &CurveSet,
+    lut: Option<&Arc<LutChain>>,
+    stack: &LayerStack,
+    recover: bool,
+) -> Vec<u8> {
+    area_gpu_with_frame(source, params, curves, lut, stack, recover).0
 }
 
 /// M7：锐化走 GPU 离屏路线后，与「CPU 烘焙锐化」那条路逐点对照。
@@ -438,6 +463,53 @@ fn check_gpu_local_tone() {
     assert_eq!((stats.plane_uploads, stats.uniform_writes), (0, 1));
     renderer.set_local_tone(Some((state, 0.8))).unwrap();
     assert_eq!(renderer.take_local_tone_stats().uniform_writes, 0);
+}
+
+fn check_gpu_area_local_tone() {
+    println!("\n⑨ 动态反差（area 默认层 GPU apply vs CPU 参照）：");
+    let lut = Arc::new(LutChain::single(Arc::new(
+        Lut::parse_cube("LUT_1D_SIZE 2\n0.05 0.05 0.05\n0.95 0.95 0.95\n").unwrap(),
+    )));
+    for (count, default_index, use_lut) in [(1, 0, false), (1, 1, false), (3, 2, true)] {
+        let stack = LayerStack::from_specs(
+            &(0..count).map(area_spec).collect::<Vec<_>>(),
+            Some(default_index),
+            Some(5200.0),
+        )
+        .unwrap();
+        for strength in [0.0, 0.25, 0.75, 1.0] {
+            let mut params = DevelopParams::from_values(
+                [("exposure".into(), 0.2), ("contrast".into(), 12.0), ("highlights".into(), 35.0), ("saturation".into(), 8.0)],
+                Some(5200.0),
+            )
+            .unwrap();
+            params.set("dynamicContrast", strength * 100.0).unwrap();
+            let active_lut = use_lut.then_some(&lut);
+            let (gpu, frame) = area_gpu_with_frame(
+                area_source(),
+                &params,
+                &CurveSet::identity(),
+                active_lut,
+                &stack,
+                false,
+            );
+            let cpu = area_cpu_with_local(
+                &area_source(),
+                &params,
+                &CurveSet::identity(),
+                active_lut,
+                &stack,
+                frame.local_tone.as_ref().map(|(state, value)| (state.as_ref(), *value)),
+            );
+            let max = gpu.iter().zip(cpu.iter()).fold(0_i32, |max, (a, b)| {
+                max.max((i32::from(*a) - i32::from(*b)).abs())
+            });
+            let mean = gpu.iter().zip(cpu.iter()).map(|(a, b)| f64::from((i32::from(*a) - i32::from(*b)).abs())).sum::<f64>() / gpu.len().max(1) as f64;
+            println!("  额外层 {count} · 默认层 {default_index} · LUT={use_lut} · 强度 {strength:.2} · max={max} · mean={mean:.3}");
+            assert!(max <= 2, "area 动态反差 GPU/CPU 最大差 {max}（{count} / {default_index} / {strength}）");
+            assert_eq!(frame.local_tone.is_some(), strength > 0.0);
+        }
+    }
 }
 
 fn check_sharpen_reuse() {
@@ -905,6 +977,7 @@ fn main() -> Result<(), String> {
     check_gpu_sharpen();
     check_sharpen_reuse();
     check_gpu_local_tone();
+    check_gpu_area_local_tone();
 
     println!("\nPNG 已写入 {}", out_dir.display());
     if failures.is_empty() {
