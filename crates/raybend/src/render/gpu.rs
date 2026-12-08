@@ -2322,6 +2322,47 @@ mod tests {
         assert_eq!(renderer.take_sharpen_stats().resize_attempts, 1, "关闭重开后允许重试");
     }
 
+    #[test]
+    #[ignore = "GPU integration smoke; needs a wgpu adapter"]
+    fn local_tone_invalidates_sharpen_develop_and_is_restored_on_recovery() {
+        let image = crate::color::working::WorkingImage::new(4, 4, vec![[0.2, 0.4, 0.8]; 16]).unwrap();
+        let source = crate::develop::working::WorkingReferenceImage::from_working(image).unwrap();
+        let mut preview = crate::render::working_preview::WorkingPreview::new(source);
+        let mut params = crate::develop::DevelopParams::default();
+        params.set("dynamicContrast", 40.0).unwrap();
+        let frame = preview
+            .render(0, &params, &crate::develop::CurveSet::identity(), crate::develop::denoise::NrMethod::Fast, None, None, None, None)
+            .unwrap();
+        let (state, _) = frame.local_tone.clone().unwrap();
+        let mut renderer = OffscreenRenderer::with_image(None, RenderImage::clone(&frame.image), "local-tone-recovery").unwrap();
+        renderer.set_global_tone(frame.tone.clone());
+        renderer.set_local_tone(frame.local_tone.clone()).unwrap();
+        let plan = crate::develop::sharpen::SharpenPlan { amount: 0.6, radius: 2.0 };
+        renderer.set_sharpen(Some(plan));
+        let mut viewport = Viewport { image_size: (4, 4), viewport_size: (4.0, 4.0), ..Default::default() };
+        viewport.refit();
+        renderer.render(&viewport, (4, 4));
+        renderer.take_sharpen_stats();
+
+        renderer.set_local_tone(Some((state.clone(), 0.8))).unwrap();
+        renderer.render(&viewport, (4, 4));
+        let changed = renderer.take_sharpen_stats();
+        assert_eq!((changed.develop_passes, changed.sharpen_runs), (1, 1), "强度变了要重算锐化前帧");
+        renderer.set_sharpen(Some(crate::develop::sharpen::SharpenPlan { amount: 0.9, ..plan }));
+        let before_recovery = renderer.render(&viewport, (4, 4));
+        let changed = renderer.take_sharpen_stats();
+        assert_eq!((changed.develop_passes, changed.sharpen_runs), (0, 1), "只改锐化不重算动态反差");
+
+        renderer.take_local_tone_stats();
+        renderer.simulate_device_loss();
+        renderer.recover().unwrap();
+        renderer.set_sharpen(Some(crate::develop::sharpen::SharpenPlan { amount: 0.9, ..plan }));
+        assert_eq!(renderer.render(&viewport, (4, 4)), before_recovery);
+        let restored = renderer.take_local_tone_stats();
+        assert_eq!(restored.plane_uploads, 1, "设备恢复要重传局部分析平面");
+        assert_eq!(restored.texture_rebuilds, 1);
+    }
+
     use crate::render::viewport::FitMode;
 
     /// **C 的兜底口径**（崔总 2026-12-09）：锐化要求了、但离屏纹理不在（显存不足 / 设备丢失后

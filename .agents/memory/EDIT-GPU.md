@@ -47,8 +47,8 @@
 | 降噪 Fast（保边） | `develop/denoise.rs::denoise_rgb` | **CPU** | — | **V2 默认**（`DenoiseBackend::Auto` 在 f32 路径 = 保边；legacy 仍保留 GPU 小波默认）。与上一行**不是同一个算法**（域内最大差 11.9/255）；两套可用调试面板切换对比（`dev/DenoiseDebugDialog`） |
 | 降噪 High（BM3D） | `develop/bm3d.rs` | **CPU** | — | **界面入口已撤下**（2026-12-09：24MP 36.2 s、效果无明显优势）；代码与 `NrMethod::High` 保留，存量数据照旧渲染（签名不许变） |
 | 镜头校正（畸变/TCA/暗角） | `develop/lens.rs::warp_rgb` | **CPU** | — | 一次重采样，折进 neutral 源；**下一个该搬的候选** |
-| 锐化 | `develop/sharpen.rs::sharpen_display`（CPU 参照）+ `render/sharpen_gpu.rs`（GPU） | **GPU**（2026-12-03；CPU 保留为对照与降级） | `render/sharpen_gpu.rs` + `sharpen.wgsl` + `spike.wgsl::fs_develop` | 显示域；激活时走离屏路线：显影一趟 → 两趟 compute → 视口采样锐化结果。三张图像分辨率纹理（source 8 + blurred 4 + output 8 = 20 B/像素，24MP 约 480 MB），显存不足时**降级**并提示（D9） |
-| 动态反差（局部色调） | `develop/local_tone.rs` | **CPU** | — | 需要引导滤波/多尺度，掉出快速路 |
+| 锐化 | `develop/sharpen.rs::sharpen_display`（CPU 参照）+ `render/sharpen_gpu.rs`（GPU） | **GPU**（2026-12-03；CPU 保留为对照与降级） | `render/sharpen_gpu.rs` + `sharpen.wgsl` + `spike.wgsl::fs_develop` | 主窗口与离屏测试共用前导路径；`DevelopKey / SharpenKey` 两级复用：热态重绘零显影/零 compute，只改锐化只跑 compute。三张全幅纹理 20 B/像素，**关闭即释放**，失败按源图去重并降级 |
+| 动态反差（局部色调） | `develop/local_tone.rs` + `render/local_tone.rs` | **分析 CPU / apply GPU**（2026-12-09） | `spike.wgsl::local_tone_ratio` + `render/local_tone.rs` | 分析仍按 `chain_key` 缓存在长边 1/4 图；五个平面打包一张五层 R32Float 数组，强度只写 uniform。全局与 area 默认层都走 GPU，几何 / High 仍保留 CPU 慢路 |
 | 几何（裁切/旋转） | `develop/geometry.rs::apply_rgb` | **CPU** | — | 掉出快速路；视口旋转只影响工具覆盖层 |
 | 创意 LUT | `develop/lut.rs` | **GPU**（2026-10-31 起；CPU 仍是导出路） | `render/creative_lut.rs` + `spike.wgsl::apply_creative_lut` | 编码域三线性 + 超域残差，见 `.agents/implementations/2026-10-31_lut-on-gpu.md` |
 | 直方图 | `render/working_preview.rs::histogram_rgb8` | CPU（256px 采样） | — | 只算一次「松手后」，采样 256px，**不建议搬** |

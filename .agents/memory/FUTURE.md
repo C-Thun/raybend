@@ -453,7 +453,7 @@
 * 关键认知：RAW 编辑必须是「解码 → 线性化 → 场景参考处理 → 显示变换」的完整链路；任何在 8bit 显示参考空间里做的编辑都会损失色阶
 * 参考：[darktable 的色彩管线文档](https://docs.darktable.org/usermangement/development/en/special-topics/color-pipeline/)（注意 darktable 是 GPL-3.0+，依 AGPL-3.0 第 13 条可与本项目组合，算法可移植，需保留署名与来源）
 
-### D1.5　管线分期与缓存：拖动时只算看得见的那块（人类 2026-09-24 设想，**未开工**）
+### D1.5　管线分期与缓存：拖动时只算看得见的那块（人类 2026-09-24 设想，**视口部分未开工**）
 
 * **来源**：人类 2026-09-24 提的优化设想，原话与参考阶段表见 `specs/HANDOFF-2026-09-24-w3-bugs.md` §3。
 * **三件事**：
@@ -469,8 +469,11 @@
     要提速只能从管线/调度上想办法，不许用「小一号的图」换时间）；
   * **限流两层**：前端按帧合并（只发最后一个值）+ 后端显影线程 `merge_jobs` 把队列里
     被顶替的任务合并掉（不重复算）。
-  仍缺：**视口裁切计算**（1:1 时只算可见区域，现在是整张算完再采样）与**分期边界与缓存**
-  （现在每帧从头跑整条链）。
+  **2026-12-09 定点精修已完成**：语义影调键（`Resolved`）、锐化前 / 锐化结果两级复用、
+  动态反差分析状态复用与 GPU apply、快速 / 慢路共享 neutral。普通滑杆不再每帧从头跑整条链，
+  热态锐化重绘的显影与 compute 都为 0；慢路只改后续参数也不再重跑镜头 / 降噪。
+  **不做通用逐节点缓存**（崔总本轮再次明确）：只给能证明省掉明显工作的滑杆阶段设缓存。
+  仍缺：**视口裁切计算**（1:1 时只算可见区域，现在是整张算完再采样）。
 * **前提**：这事儿要改的是「渲染线程 ↔ 管线」的接口，**开工会牵动 M3-W5/W6 的排期** ——
   先另立工作单元出方案，别在修 bug 时顺手做。
 * **直方图口径（人类 2026-09-24 补）**：直方图必须随调整**实时刷新**，
@@ -680,18 +683,19 @@
   崔总可在真机同图上切换两套、用眼睛定案。**缺省保持各路径原行为**（`DenoiseBackend::Auto`：
   V2 仍走保边、legacy 仍走 GPU 小波优先），调试面板可强制保边或小波，
   切换只从调试面板进得来（`cfg!(debug_assertions)` + `DEV_BUILD` 双门禁）。
-* **动态反差（局部色调）搬上 GPU** —— 现在是 CPU 全幅（`develop/local_tone.rs`），只要 `dynamicContrast > 0`
-  就让整幅掉出快速路。本轮只补「分析结果缓存 + 1/4 分析图」，**没有**把引导滤波搬上 compute。
-  方向：引导滤波（`GuidedModel::analyze`）搬 compute，分解出的低分辨率系数留在 GPU，`apply` 那一趟也在 GPU。
-  落点：`crates/raybend/src/develop/local_tone.rs` + `render/`（新 compute）。
+* **动态反差分析（analyze）搬上 GPU** —— `apply` 已于 2026-12-09 完成 GPU 化：
+  分析仍按 `chain_key` 在 CPU 长边 1/4 图上缓存，五个低分辨率平面打包一张五层 R32Float 数组，
+  强度只写 uniform；全局与 area 默认层都在 GPU 求值（`render/local_tone.rs` + `spike.wgsl::local_tone_ratio`）。
+  本轮**没有**把引导滤波 `GuidedModel::analyze` 搬上 compute；只有在线性链变化时它才重算，优先级按实测再定。
 * **几何（裁切 / 旋转）搬上 GPU** —— 一旦确认裁切，整幅掉出快速路，每帧在 CPU 上重采样
   （`develop/geometry.rs::apply_rgb`）。本轮只把它改成多线程。方向：更适合放进**顶点 / UV** 而不是逐像素 compute ——
   视口已经有一份矩阵，可能只需要把「编辑后的输出尺寸」喂给 `Viewport`。开工前先设计。
 * **镜头校正搬上 compute** —— 镜头三根手动杆（畸变 / 暗角 / 色散）每动一下都要重建 neutral 源，
   那是一次全幅 CPU 重采样（`develop/lens.rs::warp_rgb`）加整幅上传。方向：重采样 + 两次插值适合 compute。
   优先级低于上面两项（它只影响 neutral 源的一次性重建，不影响其它滑杆）。
-* **neutral 源重建的内存峰值** —— 重建时同时驻留 warped / denoised / output 三份全幅 f32（24MP 单份约 288 MB）
-  加 f16 打包缓冲。方向：分块流式重建，或让 neutral 源直接在 GPU 上生成。
+* **neutral 源重建的内存峰值** —— 2026-12-09 起快速 / 慢路已共享一份线性 sRGB neutral，
+  `RenderImage` 也只共享同一浮点源，不再为两条路径各留一份。非恒等重建仍可能同时驻留 warped / denoised / output
+  三份全幅 f32（24MP 单份约 288 MB）。后续方向：分块流式重建，或让 neutral 源直接在 GPU 上生成。
 * **影调表的差分上传** —— `render/tone.rs::GpuTone::set` 每次变化都把 8192×3 的表整张转 f16 并整张上传；
   只改 uniform（增益 / 色度 / 高低偏移）时那张表并没有变。方向：按行差分，或把增益类参数彻底留在 uniform 里。
 * **直方图取数** —— `render/working_preview.rs::histogram_rgb8` 每次都 `downscaled_to(256)` 重新分配一张分析图，

@@ -187,6 +187,7 @@ pub fn encode_avif_with_metadata(rgb: &[u8], width:u32,height:u32,quality:u8,exi
 // v21: V2 area 层链改为 f32 工作域求值，不再经过 16bit / 0..1 中转。
 // v22: 控制点拆成两个手柄（core = 100% 范围，delta = 过渡差值），权重口径随之改变。
 // v23: 未固化色彩的照片也走 V2（渲染时合成生效色彩状态，不落库）—— 旧的 legacy 渲染缓存必须作废。
+// v24: 动态反差 apply 上 GPU（全局与 area 默认层），交互输出与旧 CPU 缓存口径变化。
 pub const PIPELINE_VERSION: u32 = 24;
 
 /// 缩略图尺度。
@@ -274,11 +275,11 @@ impl SizeClass {
 #[must_use]
 pub const fn render_sig(size: SizeClass) -> &'static str {
     match size {
-        SizeClass::Grid => "avif-q80-grid-v23-embedded-v1",
-        SizeClass::Screen => "avif-q90-screen-v23",
+        SizeClass::Grid => "avif-q80-grid-v24-embedded-v1",
+        SizeClass::Screen => "avif-q90-screen-v24",
         // 真身档不走 `thumbs.db`（9MB/张的 JPEG 靠库内 `cache/full/<资产>/` 管），
         // 这个签名只是让本函数保持全函数；真身档自己的键在 `FullCache` 里（含管线版本）。
-        SizeClass::Full => "jpeg-q92-full-v23",
+        SizeClass::Full => "jpeg-q92-full-v24",
     }
 }
 
@@ -290,9 +291,9 @@ pub const fn render_sig(size: SizeClass) -> &'static str {
 #[must_use]
 pub const fn render_sig_source(size: SizeClass) -> &'static str {
     match size {
-        SizeClass::Grid => "jpeg-q82-grid-v23-embedded-v1",
-        SizeClass::Screen => "jpeg-q82-screen-v23",
-        SizeClass::Full => "jpeg-q92-full-v23",
+        SizeClass::Grid => "jpeg-q82-grid-v24-embedded-v1",
+        SizeClass::Screen => "jpeg-q82-screen-v24",
+        SizeClass::Full => "jpeg-q92-full-v24",
     }
 }
 
