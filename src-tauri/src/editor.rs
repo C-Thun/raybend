@@ -2958,7 +2958,12 @@ fn apply_command(
                     if let Err(error) = context.set_local_tone(local_tone) {
                         return Err(format!("动态反差 GPU 资源失败：{error}"));
                     }
-                    // 先装当前图，再按当前图尺寸准备锐化，避免换照片时按旧尺寸空分配。
+                    // 上一张开着锐化、这一张不开：先释放，避免 `set_shared_image` 按新尺寸
+                    // 空分配三张全幅纹理再立刻释放（24MP 约 480 MB 的无效往返）。
+                    if sharpen.is_none() {
+                        context.set_sharpen(None);
+                    }
+                    // 先装当前图，再按当前图尺寸准备锐化，避免换照片时按旧尺寸重复准备。
                     context.set_soft_preview(false);
                     context.set_shared_image(render_image, source_size);
                     // 锐化交给 GPU 离屏那一趟（第四轮排查 M7）；显存不足时渲染器自己降级，

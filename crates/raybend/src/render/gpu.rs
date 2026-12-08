@@ -1035,7 +1035,12 @@ impl GpuContext {
                 self.creative_lut.disabled_resources(),
             ));
         }
-
+        // 设备 / 布局整套换过：锐化计划还在，就按新设备重备资源。
+        // 不重备的话，`sharpen_plan` 留着而纹理是空的 —— 之后每一帧都静默走「不锐化」，
+        // 直到用户再动一次滑杆才恢复。
+        if self.sharpen_plan.is_some() {
+            self.prepare_sharpen();
+        }
     }
 
     /// 重建 instance 与 surface（窗口换了、或者 surface 彻底不可用时的退路）。
@@ -1527,8 +1532,9 @@ fn prepare_sharpen_resources(
     image: &Arc<RenderImage>,
     make_output_group: impl FnOnce(&wgpu::Texture) -> wgpu::BindGroup,
 ) {
-    *output_group = None;
     let Some(_) = plan else {
+        // 关闭锐化：立即释放三张全幅纹理，并作废像素缓存。
+        *output_group = None;
         sharpen.reset();
         cache.reset();
         *error = None;
@@ -1538,6 +1544,7 @@ fn prepare_sharpen_resources(
     if let Some((_, _, reason)) = cache.failure.as_ref().filter(|(source, size, _)| {
         *source == identity.0 && *size == identity.1
     }) {
+        *output_group = None;
         *plan = None;
         *error = Some(reason.clone());
         return;
@@ -1550,12 +1557,19 @@ fn prepare_sharpen_resources(
         Ok(reallocated) => {
             if reallocated {
                 cache.invalidate();
+                // 输出纹理换了一张：旧绑定组引用的纹理已经不存在，必须重建。
+                *output_group = None;
             }
             cache.failure = None;
             *error = None;
-            *output_group = sharpen.output_texture().map(make_output_group);
+            // `set_sharpen` 每帧都会被调用：纹理没换就**复用同一个绑定组**
+            // （它只依赖设备 / 布局 / 输出纹理 / 采样器 / uniform，拖滑杆时全都不变）。
+            if output_group.is_none() {
+                *output_group = sharpen.output_texture().map(make_output_group);
+            }
         }
         Err(reason) => {
+            *output_group = None;
             sharpen.reset();
             cache.invalidate();
             *plan = None;
@@ -1995,6 +2009,10 @@ impl OffscreenRenderer {
                 true,
                 self.creative_lut.resources(),
             );
+        }
+        // 与主窗口同一条纪律：设备重建后锐化计划还在就重备资源，否则会静默失去锐化。
+        if self.sharpen_plan.is_some() {
+            self.prepare_sharpen();
         }
         Ok(())
     }

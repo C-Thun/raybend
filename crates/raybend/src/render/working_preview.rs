@@ -38,7 +38,6 @@ pub struct WorkingPreviewStats {
     pub local_analysis: u64,
     pub local_cpu_renders: u64,
     pub neutral_rebuilds: u64,
-    pub slow_spatial_renders: u64,
 }
 
 #[derive(Clone, PartialEq)]
@@ -241,21 +240,25 @@ impl WorkingPreview {
             let source = if map.is_identity() && plans.denoise.is_identity() {
                 Arc::clone(&tier.source)
             } else {
+                let prepared = crate::develop::working::prepare_neutral_reference(
+                    &tier.source,
+                    &DevelopStages {
+                        nr_method,
+                        lens: Some(&map),
+                        denoise: Some(&plans.denoise),
+                        denoise_backend: self.denoise_backend,
+                        cancel,
+                        ..Default::default()
+                    },
+                );
+                // 取消的 neutral 是一个空壳：先判取消，再把形状错误当真正的失败报出去，
+                // 也不把它计入重建次数（否则计数会把没成功的尝试算成缓存命中前的成本）。
+                if cancel.is_some_and(|cancel| cancel()) {
+                    return Err(crate::Error::Unsupported("显影已取消".into()));
+                }
+                let prepared = prepared.map_err(|error| crate::Error::Unsupported(error.to_string()))?;
                 self.stats.neutral_rebuilds += 1;
-                Arc::new(
-                    crate::develop::working::prepare_neutral_reference(
-                        &tier.source,
-                        &DevelopStages {
-                            nr_method,
-                            lens: Some(&map),
-                            denoise: Some(&plans.denoise),
-                            denoise_backend: self.denoise_backend,
-                            cancel,
-                            ..Default::default()
-                        },
-                    )
-                    .map_err(|error| crate::Error::Unsupported(error.to_string()))?,
-                )
+                Arc::new(prepared)
             };
             if cancel.is_some_and(|cancel| cancel()) {
                 return Err(crate::Error::Unsupported("显影已取消".into()));
@@ -789,7 +792,6 @@ mod tests {
             .render(0, &params, &curves, NrMethod::Fast, None, None, Some(geometry), None)
             .unwrap();
         assert_eq!(preview.stats().neutral_rebuilds, 0, "后续滑杆不得重跑镜头与降噪");
-        assert_eq!(preview.stats().slow_spatial_renders, 0);
 
         let correction = crate::develop::lens::LensCorrection::manual_only(
             9,
