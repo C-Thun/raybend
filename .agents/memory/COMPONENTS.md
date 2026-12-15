@@ -52,7 +52,7 @@
 | `TreeNode` | `TreeNode.tsx` | 树形行（展开箭头 + 图标 + 名称 + 勾选） | 手搓树行 |
 | `Panel` | `Panel.tsx` | 面板容器（标题行、可折叠） | — |
 | `SplitHandle` / `SplitStack` | `SplitHandle.tsx` / `SplitStack.tsx` | **全项目唯一**的拖拽分隔条与 N 段可拖布局（数学在 `lib/stack-resize.ts`） | 第二套 splitter |
-| `ScrollBox` / `SubtleScrollbar` | `ScrollBar.tsx` / `SubtleScrollbar.tsx` | 滚动区 / 2px 无感横条 | — |
+| `ScrollBox` / `SubtleScrollbar` | `ScrollBar.tsx` / `SubtleScrollbar.tsx` | 滚动区 / 2px 无感横条；`bar="hint"` = 二级滚动（无条 + 10px 淡出 + `fg-accent` 三角，`design/scroll-hint.md`） | — |
 | `VirtualGrid` | `VirtualGrid.tsx` | 行式虚拟滚动 | — |
 | `StateWatermark` | `StateWatermark.tsx` | 载入 / 空 / 错误 / 提示水印 | 各写一份水印 |
 | `Toast` / `ToastHost` | `Toast.tsx` + `toast.ts` | 轻提示 | — |

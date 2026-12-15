@@ -29,6 +29,7 @@ import { SuggestInput } from "../../components/ui/SuggestInput.tsx";
 import { ButtonTip } from "../../components/ui/Tooltip.tsx";
 import type { ToastStore } from "../../components/ui/toast.ts";
 import { MetadataRows, type MetadataRow } from "../../components/ui/MetadataRows.tsx";
+import { ScrollBox } from "../../components/ui/ScrollBar.tsx";
 import { RepositoryCard } from "../../components/ui/RepositoryCard.tsx";
 import { ConfirmDialog, Dialog } from "../../components/ui/Dialog.tsx";
 import { Input } from "../../components/ui/Form.tsx";
@@ -1453,13 +1454,19 @@ function ExifSection(props: { item: AssetItem; file: FileExif | null }): JSX.Ele
   };
   return <section class="mb-5" data-browse-exif>
     <h3 class="mb-1.5 text-fs-3 font-semibold text-fg-2">{t("browse.exif")}</h3>
-    <div class="scroll-y-reserved max-h-96 overflow-y-auto pr-1" data-browse-exif-scroll>
+    {/*
+      **二级滚动**（崔总 2026-12-09）：这一块嵌在右栏信息面板里，再画一条滚动条会把
+      两条条挤在同一边、而且内层那条在列中间截断。换成 `bar="hint"`：
+      无条、不占宽，能滚的方向 10px 淡出 + 8×5 三角（`fg-accent`），滚到头消失。
+      规格见 `design/scroll-hint.md`。
+    */}
+    <ScrollBox bar="hint" class="max-h-96" data-browse-exif-scroll>
       <MetadataRows rows={rows()} labelWidth="compact" />
       <Show when={(props.file?.tags.length ?? 0) > 0}>
         <h4 class="mt-2 mb-1 text-fs-0 font-semibold text-fg-2">{t("browse.exif.allTags")}</h4>
         <MetadataRows rows={(props.file?.tags ?? []).map((tag) => ({label: tag.ifd + " · " + tag.tag, value: tag.value}))} />
       </Show>
-    </div>
+    </ScrollBox>
   </section>;
 }
 

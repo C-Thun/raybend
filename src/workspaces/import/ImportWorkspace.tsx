@@ -459,13 +459,17 @@ export function ImportWorkspace(props: ImportWorkspaceProps) {
               </main>
 
               {/* ── 右列：库（固定宽，不可拖）─────────────────── */}
+              {/*
+                横向 padding **归子块**（2026-12-14）：滚动区用 `pl-panel-pad / pr-panel-pad-scroll`、
+                固定块用 `px-panel-pad` —— 内容宽与其它右列一致（304 − 6 − 2 − 10 = 286）。
+              */}
               <aside
                 class={[
-                  "w-panel-w-right shrink-0 flex-col gap-2 bg-surface-main p-panel-pad",
+                  "w-panel-w-right shrink-0 flex-col gap-2 bg-surface-main py-panel-pad",
                   viewing.showsRight() ? "flex" : "hidden",
                 ].join(" ")}
               >
-        <p class="text-fs-1 tracking-wide text-fg-2 uppercase">
+        <p class="px-panel-pad text-fs-1 tracking-wide text-fg-2 uppercase">
           {/* 面板标题说清是「导入到哪个库」—— 单说「库」太模糊 */}
           {t("import.dest_library")}
         </p>
@@ -486,7 +490,7 @@ export function ImportWorkspace(props: ImportWorkspaceProps) {
           onTemplateSaved={store.applyRepositoryTemplate}
           onRepositoryStale={store.markRepositoryOffline}
           locale={groupingLocale()}
-          class="min-h-0 flex-1"
+          class="min-h-0 flex-1 pl-panel-pad pr-panel-pad-scroll"
           {...(props.toast === undefined ? {} : { toast: props.toast })}
         />
 
@@ -502,12 +506,13 @@ export function ImportWorkspace(props: ImportWorkspaceProps) {
           onImportXmpChange={store.setImportXmp}
           onImport={requestImport}
           locale={groupingLocale()}
+          class="px-panel-pad"
         />
 
         {/* 空间偏紧：问一句再开工（不做成弹窗套弹窗，就一行） */}
         <Show when={spaceWarning()}>
           {(message) => (
-            <div class="flex flex-col gap-1 rounded-ui bg-surface-track p-2">
+            <div class="mx-panel-pad flex flex-col gap-1 rounded-ui bg-surface-track p-2">
               <p class="text-fs-1 text-danger">{message()}</p>
               <div class="flex justify-end gap-2">
                 <button

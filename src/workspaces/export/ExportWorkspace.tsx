@@ -664,11 +664,17 @@ export function ExportWorkspace(props: ExportWorkspaceProps) {
       </div>
       <aside
         data-export-right
-        class="flex w-panel-w-right min-h-0 shrink-0 flex-col gap-3 bg-surface-main p-panel-pad"
+        class="flex w-panel-w-right min-h-0 shrink-0 flex-col gap-3 bg-surface-main py-panel-pad"
       >
+        {/*
+          横向 padding **归子块**（2026-12-14）：两段各有一个滚动区，
+          滚动区用 `pl-panel-pad / pr-panel-pad-scroll`、固定块用 `px-panel-pad` ——
+          这样内容宽与浏览/编辑右列一致（304 − 6 − 2 − 10 = 286），
+          滚动条出现/消失也不抽动（`DESIGN.md` §8.9）。
+        */}
         <section data-export-presets class="flex min-h-24 flex-1 flex-col gap-2">
-        <SectionTitle label={t("export.presetList")} />
-        <div data-export-preset-list class="min-h-0 flex-1 overflow-auto">
+        <SectionTitle class="px-panel-pad" label={t("export.presetList")} />
+        <div data-export-preset-list class="scroll-y-reserved min-h-0 flex-1 overflow-x-hidden pl-panel-pad pr-panel-pad-scroll">
           <For each={store.presets()} fallback={<p class="text-fs-1 text-fg-3">{t("export.noPresets")}</p>}>
             {(preset) => (
               /*
@@ -729,7 +735,7 @@ export function ExportWorkspace(props: ExportWorkspaceProps) {
         <form
           id="export-preset-form"
           data-export-form
-          class="flex min-h-0 shrink flex-col gap-1.5 overflow-auto"
+          class="scroll-y-reserved flex min-h-0 shrink flex-col gap-1.5 overflow-x-hidden pl-panel-pad pr-panel-pad-scroll"
           onSubmit={(event) => {
             event.preventDefault();
             void store.save();
@@ -864,7 +870,7 @@ export function ExportWorkspace(props: ExportWorkspaceProps) {
             {(message) => <p class="text-fs-0 text-fg-3">{message}</p>}
           </For>
         </form>
-        <div data-export-actions class="flex shrink-0 items-center gap-2">
+        <div data-export-actions class="flex shrink-0 items-center gap-2 px-panel-pad">
           <Button data-export-save type="submit" form="export-preset-form" class="shrink-0"
             variant="accent"
             disabled={!store.canSave()}
@@ -878,7 +884,7 @@ export function ExportWorkspace(props: ExportWorkspaceProps) {
             </span>
           </Button>
         </div>
-        <p data-export-save-hint class="shrink-0 text-fs-0 text-fg-3">{t("export.saveBeforeStart")}</p>
+        <p data-export-save-hint class="shrink-0 px-panel-pad text-fs-0 text-fg-3">{t("export.saveBeforeStart")}</p>
         </section>
       </aside>
       {/* 拖动预览：**与 browse 同一个组件**（`components/ui/DragPreview.tsx`） */}

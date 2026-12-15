@@ -155,7 +155,7 @@ export function EditorPanels(props: EditorPanelsProps): JSX.Element {
      * 色盘：**空面板**（崔总 2026-11-05 预留四色轮调色位；这里只有页签与空态）。
      *
      * 英文页签只写控件名 **“Wheels”**（2026-11-05 定，与 `Curve` 同一个命名法）：三个页签
-     * 与“Color mgmt”挤在 268px 内容区里，全名会把这一行顶出去；完整词由**正文**负责
+     * 与“Color mgmt”挤在 286px 内容区里（右列 304 − 6 − 2 − 10 滚动条槽），全名会把这一行顶出去；完整词由**正文**负责
      * （空态 "No color-wheel settings yet"，将来面板自己的标题），页签只是它的短别名。
      * 中文侧「色盘」两字已经最紧，**不跟着缩**。
      */

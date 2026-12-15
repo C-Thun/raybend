@@ -1,0 +1,2250 @@
+{
+  "version": "2.22",
+  "fileToken": "0b4948ac-33e4-4e52-99f5-5d9ebd0f4942",
+  "themes": {
+    "mode": [
+      "dark",
+      "light"
+    ],
+    "density": [
+      "compact",
+      "loose"
+    ]
+  },
+  "variables": {
+    "surface-main": {
+      "type": "color",
+      "value": [
+        {
+          "value": "#202226",
+          "theme": {
+            "mode": "dark"
+          }
+        },
+        {
+          "value": "#F6F8F4",
+          "theme": {
+            "mode": "light"
+          }
+        }
+      ]
+    },
+    "surface-bar": {
+      "type": "color",
+      "value": [
+        {
+          "value": "#2A2D33",
+          "theme": {
+            "mode": "dark"
+          }
+        },
+        {
+          "value": "#EDF0E9",
+          "theme": {
+            "mode": "light"
+          }
+        }
+      ]
+    },
+    "surface-track": {
+      "type": "color",
+      "value": [
+        {
+          "value": "#17191C",
+          "theme": {
+            "mode": "dark"
+          }
+        },
+        {
+          "value": "#E1E5DB",
+          "theme": {
+            "mode": "light"
+          }
+        }
+      ]
+    },
+    "fg-1": {
+      "type": "color",
+      "value": [
+        {
+          "value": "#F6F8F4",
+          "theme": {
+            "mode": "dark"
+          }
+        },
+        {
+          "value": "#202226",
+          "theme": {
+            "mode": "light"
+          }
+        }
+      ]
+    },
+    "fg-2": {
+      "type": "color",
+      "value": [
+        {
+          "value": "#B6B0AF",
+          "theme": {
+            "mode": "dark"
+          }
+        },
+        {
+          "value": "#6E6866",
+          "theme": {
+            "mode": "light"
+          }
+        }
+      ]
+    },
+    "fg-3": {
+      "type": "color",
+      "value": [
+        {
+          "value": "#7C7876",
+          "theme": {
+            "mode": "dark"
+          }
+        },
+        {
+          "value": "#A9A3A1",
+          "theme": {
+            "mode": "light"
+          }
+        }
+      ]
+    },
+    "brand": {
+      "type": "color",
+      "value": "#52C6AB"
+    },
+    "fg-accent": {
+      "type": "color",
+      "value": [
+        {
+          "value": "#F0B033",
+          "theme": {
+            "mode": "dark"
+          }
+        },
+        {
+          "value": "#8F5C00",
+          "theme": {
+            "mode": "light"
+          }
+        }
+      ]
+    }
+  },
+  "children": [
+    {
+      "type": "frame",
+      "id": "1SZEJ",
+      "name": "Components / Scroll / 二级滚动（hint）",
+      "theme": {
+        "density": "compact",
+        "mode": "dark"
+      },
+      "x": 0,
+      "y": 0,
+      "width": 1240,
+      "height": 820,
+      "layout": "none",
+      "fill": "#202226",
+      "children": [
+        {
+          "type": "text",
+          "id": "sh-title",
+          "x": 40,
+          "y": 32,
+          "fill": "$fg-1",
+          "content": "二级滚动（hint）",
+          "fontFamily": "Noto Sans SC",
+          "fontSize": 20,
+          "fontWeight": "700"
+        },
+        {
+          "type": "text",
+          "id": "sh-sub1",
+          "x": 40,
+          "y": 64,
+          "fill": "$fg-2",
+          "content": "右列里嵌在滚动区内部的滚动区用它：不画滚动条；能滚的方向做 10px 淡出 + 一枚三角提示。",
+          "fontFamily": "Noto Sans SC",
+          "fontSize": 13,
+          "fontWeight": "400",
+          "width": 1140,
+          "textGrowth": "fixed-width"
+        },
+        {
+          "type": "text",
+          "id": "sh-sub2",
+          "x": 40,
+          "y": 88,
+          "fill": "$fg-2",
+          "content": "滚到顶 / 底后，对应一侧的淡出与三角同时消失。一级滚动区（列的主滚动）保持现有细滚动条与槽位预留。",
+          "fontFamily": "Noto Sans SC",
+          "fontSize": 13,
+          "fontWeight": "400",
+          "width": 1140,
+          "textGrowth": "fixed-width"
+        },
+        {
+          "type": "text",
+          "id": "sh-card-1-t",
+          "x": 40,
+          "y": 130,
+          "fill": "$fg-2",
+          "content": "① 无溢出 · 无提示",
+          "fontFamily": "Noto Sans SC",
+          "fontSize": 13,
+          "fontWeight": "600"
+        },
+        {
+          "type": "frame",
+          "id": "sh-card-1",
+          "x": 40,
+          "y": 152,
+          "width": 270,
+          "height": 330,
+          "layout": "none",
+          "fill": "$surface-bar",
+          "clip": true,
+          "cornerRadius": 6,
+          "children": [
+            {
+              "type": "text",
+              "id": "sh-card-1-h",
+              "x": 14,
+              "y": 14,
+              "content": "拍摄信息",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "fill": "$fg-2"
+            },
+            {
+              "type": "frame",
+              "id": "sh-card-1-vp",
+              "x": 14,
+              "y": 40,
+              "width": 242,
+              "height": 276,
+              "layout": "none",
+              "clip": true,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "sh-card-1-k0",
+                  "x": 0,
+                  "y": 4,
+                  "content": "机身",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-1-v0",
+                  "x": 48,
+                  "y": 4,
+                  "content": "Canon EOS R5",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-1-k1",
+                  "x": 0,
+                  "y": 30,
+                  "content": "镜头",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-1-v1",
+                  "x": 48,
+                  "y": 30,
+                  "content": "RF 24-70mm F2.8 L IS USM",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-1-k2",
+                  "x": 0,
+                  "y": 56,
+                  "content": "焦距",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-1-v2",
+                  "x": 48,
+                  "y": 56,
+                  "content": "24 mm",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-1-k3",
+                  "x": 0,
+                  "y": 82,
+                  "content": "光圈",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-1-v3",
+                  "x": 48,
+                  "y": 82,
+                  "content": "f/2.8",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-1-k4",
+                  "x": 0,
+                  "y": 108,
+                  "content": "快门",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-1-v4",
+                  "x": 48,
+                  "y": 108,
+                  "content": "1/1000 s",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-1-k5",
+                  "x": 0,
+                  "y": 134,
+                  "content": "ISO",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-1-v5",
+                  "x": 48,
+                  "y": 134,
+                  "content": "100",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-1-k6",
+                  "x": 0,
+                  "y": 160,
+                  "content": "曝光补偿",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-1-v6",
+                  "x": 48,
+                  "y": 160,
+                  "content": "+0.3 EV",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "id": "sh-card-2-t",
+          "x": 340,
+          "y": 130,
+          "fill": "$fg-2",
+          "content": "② 顶部还有内容 · ▲",
+          "fontFamily": "Noto Sans SC",
+          "fontSize": 13,
+          "fontWeight": "600"
+        },
+        {
+          "type": "frame",
+          "id": "sh-card-2",
+          "x": 340,
+          "y": 152,
+          "width": 270,
+          "height": 330,
+          "layout": "none",
+          "fill": "$surface-bar",
+          "clip": true,
+          "cornerRadius": 6,
+          "children": [
+            {
+              "type": "text",
+              "id": "sh-card-2-h",
+              "x": 14,
+              "y": 14,
+              "content": "拍摄信息",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "fill": "$fg-2"
+            },
+            {
+              "type": "frame",
+              "id": "sh-card-2-vp",
+              "x": 14,
+              "y": 40,
+              "width": 242,
+              "height": 276,
+              "layout": "none",
+              "clip": true,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "sh-card-2-k0",
+                  "x": 0,
+                  "y": -6,
+                  "content": "机身",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-v0",
+                  "x": 48,
+                  "y": -6,
+                  "content": "Canon EOS R5",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-k1",
+                  "x": 0,
+                  "y": 20,
+                  "content": "镜头",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-v1",
+                  "x": 48,
+                  "y": 20,
+                  "content": "RF 24-70mm F2.8 L IS USM",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-k2",
+                  "x": 0,
+                  "y": 46,
+                  "content": "焦距",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-v2",
+                  "x": 48,
+                  "y": 46,
+                  "content": "24 mm",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-k3",
+                  "x": 0,
+                  "y": 72,
+                  "content": "光圈",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-v3",
+                  "x": 48,
+                  "y": 72,
+                  "content": "f/2.8",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-k4",
+                  "x": 0,
+                  "y": 98,
+                  "content": "快门",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-v4",
+                  "x": 48,
+                  "y": 98,
+                  "content": "1/1000 s",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-k5",
+                  "x": 0,
+                  "y": 124,
+                  "content": "ISO",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-v5",
+                  "x": 48,
+                  "y": 124,
+                  "content": "100",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-k6",
+                  "x": 0,
+                  "y": 150,
+                  "content": "曝光补偿",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-v6",
+                  "x": 48,
+                  "y": 150,
+                  "content": "+0.3 EV",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-k7",
+                  "x": 0,
+                  "y": 176,
+                  "content": "日期",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-v7",
+                  "x": 48,
+                  "y": 176,
+                  "content": "2026-08-15 10:24:31",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-k8",
+                  "x": 0,
+                  "y": 202,
+                  "content": "方向",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-v8",
+                  "x": 48,
+                  "y": 202,
+                  "content": "1（0°）",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-k9",
+                  "x": 0,
+                  "y": 228,
+                  "content": "软件",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-v9",
+                  "x": 48,
+                  "y": 228,
+                  "content": "Digital Photo Pro 4.19",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-k10",
+                  "x": 0,
+                  "y": 254,
+                  "content": "标签",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-2-v10",
+                  "x": 48,
+                  "y": 254,
+                  "content": "GPS · GPSLatitude",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "sh-card-2-fade-top",
+                  "x": 0,
+                  "y": 0,
+                  "width": 242,
+                  "height": 10,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 180,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "$surface-bar",
+                        "position": 0
+                      },
+                      {
+                        "color": "#00000000",
+                        "position": 1
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "path",
+                  "id": "sh-card-2-tri-up",
+                  "x": 117,
+                  "y": 3,
+                  "width": 8,
+                  "height": 5,
+                  "geometry": "M0 5 L4 0 L8 5 Z",
+                  "viewBox": [
+                    0,
+                    0,
+                    8,
+                    5
+                  ],
+                  "fill": "$fg-accent"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "id": "sh-card-3-t",
+          "x": 640,
+          "y": 130,
+          "fill": "$fg-2",
+          "content": "③ 底部还有内容 · ▼",
+          "fontFamily": "Noto Sans SC",
+          "fontSize": 13,
+          "fontWeight": "600"
+        },
+        {
+          "type": "frame",
+          "id": "sh-card-3",
+          "x": 640,
+          "y": 152,
+          "width": 270,
+          "height": 330,
+          "layout": "none",
+          "fill": "$surface-bar",
+          "clip": true,
+          "cornerRadius": 6,
+          "children": [
+            {
+              "type": "text",
+              "id": "sh-card-3-h",
+              "x": 14,
+              "y": 14,
+              "content": "拍摄信息",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "fill": "$fg-2"
+            },
+            {
+              "type": "frame",
+              "id": "sh-card-3-vp",
+              "x": 14,
+              "y": 40,
+              "width": 242,
+              "height": 276,
+              "layout": "none",
+              "clip": true,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "sh-card-3-k0",
+                  "x": 0,
+                  "y": 4,
+                  "content": "机身",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-v0",
+                  "x": 48,
+                  "y": 4,
+                  "content": "Canon EOS R5",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-k1",
+                  "x": 0,
+                  "y": 30,
+                  "content": "镜头",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-v1",
+                  "x": 48,
+                  "y": 30,
+                  "content": "RF 24-70mm F2.8 L IS USM",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-k2",
+                  "x": 0,
+                  "y": 56,
+                  "content": "焦距",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-v2",
+                  "x": 48,
+                  "y": 56,
+                  "content": "24 mm",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-k3",
+                  "x": 0,
+                  "y": 82,
+                  "content": "光圈",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-v3",
+                  "x": 48,
+                  "y": 82,
+                  "content": "f/2.8",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-k4",
+                  "x": 0,
+                  "y": 108,
+                  "content": "快门",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-v4",
+                  "x": 48,
+                  "y": 108,
+                  "content": "1/1000 s",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-k5",
+                  "x": 0,
+                  "y": 134,
+                  "content": "ISO",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-v5",
+                  "x": 48,
+                  "y": 134,
+                  "content": "100",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-k6",
+                  "x": 0,
+                  "y": 160,
+                  "content": "曝光补偿",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-v6",
+                  "x": 48,
+                  "y": 160,
+                  "content": "+0.3 EV",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-k7",
+                  "x": 0,
+                  "y": 186,
+                  "content": "日期",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-v7",
+                  "x": 48,
+                  "y": 186,
+                  "content": "2026-08-15 10:24:31",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-k8",
+                  "x": 0,
+                  "y": 212,
+                  "content": "方向",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-v8",
+                  "x": 48,
+                  "y": 212,
+                  "content": "1（0°）",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-k9",
+                  "x": 0,
+                  "y": 238,
+                  "content": "软件",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-v9",
+                  "x": 48,
+                  "y": 238,
+                  "content": "Digital Photo Pro 4.19",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-k10",
+                  "x": 0,
+                  "y": 264,
+                  "content": "标签",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-3-v10",
+                  "x": 48,
+                  "y": 264,
+                  "content": "GPS · GPSLatitude",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "sh-card-3-fade-bot",
+                  "x": 0,
+                  "y": 266,
+                  "width": 242,
+                  "height": 10,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 0,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "#00000000",
+                        "position": 0
+                      },
+                      {
+                        "color": "$surface-bar",
+                        "position": 1
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "path",
+                  "id": "sh-card-3-tri-down",
+                  "x": 117,
+                  "y": 268,
+                  "width": 8,
+                  "height": 5,
+                  "geometry": "M0 0 L4 5 L8 0 Z",
+                  "viewBox": [
+                    0,
+                    0,
+                    8,
+                    5
+                  ],
+                  "fill": "$fg-accent"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "id": "sh-card-4-t",
+          "x": 940,
+          "y": 130,
+          "fill": "$fg-2",
+          "content": "④ 两端都有 · ▲▼",
+          "fontFamily": "Noto Sans SC",
+          "fontSize": 13,
+          "fontWeight": "600"
+        },
+        {
+          "type": "frame",
+          "id": "sh-card-4",
+          "x": 940,
+          "y": 152,
+          "width": 270,
+          "height": 330,
+          "layout": "none",
+          "fill": "$surface-bar",
+          "clip": true,
+          "cornerRadius": 6,
+          "children": [
+            {
+              "type": "text",
+              "id": "sh-card-4-h",
+              "x": 14,
+              "y": 14,
+              "content": "拍摄信息",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 12,
+              "fontWeight": "600",
+              "fill": "$fg-2"
+            },
+            {
+              "type": "frame",
+              "id": "sh-card-4-vp",
+              "x": 14,
+              "y": 40,
+              "width": 242,
+              "height": 276,
+              "layout": "none",
+              "clip": true,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "sh-card-4-k0",
+                  "x": 0,
+                  "y": -6,
+                  "content": "机身",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-v0",
+                  "x": 48,
+                  "y": -6,
+                  "content": "Canon EOS R5",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-k1",
+                  "x": 0,
+                  "y": 20,
+                  "content": "镜头",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-v1",
+                  "x": 48,
+                  "y": 20,
+                  "content": "RF 24-70mm F2.8 L IS USM",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-k2",
+                  "x": 0,
+                  "y": 46,
+                  "content": "焦距",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-v2",
+                  "x": 48,
+                  "y": 46,
+                  "content": "24 mm",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-k3",
+                  "x": 0,
+                  "y": 72,
+                  "content": "光圈",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-v3",
+                  "x": 48,
+                  "y": 72,
+                  "content": "f/2.8",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-k4",
+                  "x": 0,
+                  "y": 98,
+                  "content": "快门",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-v4",
+                  "x": 48,
+                  "y": 98,
+                  "content": "1/1000 s",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-k5",
+                  "x": 0,
+                  "y": 124,
+                  "content": "ISO",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-v5",
+                  "x": 48,
+                  "y": 124,
+                  "content": "100",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-k6",
+                  "x": 0,
+                  "y": 150,
+                  "content": "曝光补偿",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-v6",
+                  "x": 48,
+                  "y": 150,
+                  "content": "+0.3 EV",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-k7",
+                  "x": 0,
+                  "y": 176,
+                  "content": "日期",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-v7",
+                  "x": 48,
+                  "y": 176,
+                  "content": "2026-08-15 10:24:31",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-k8",
+                  "x": 0,
+                  "y": 202,
+                  "content": "方向",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-v8",
+                  "x": 48,
+                  "y": 202,
+                  "content": "1（0°）",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-k9",
+                  "x": 0,
+                  "y": 228,
+                  "content": "软件",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-v9",
+                  "x": 48,
+                  "y": 228,
+                  "content": "Digital Photo Pro 4.19",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-k10",
+                  "x": 0,
+                  "y": 254,
+                  "content": "标签",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-card-4-v10",
+                  "x": 48,
+                  "y": 254,
+                  "content": "GPS · GPSLatitude",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 11,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "sh-card-4-fade-top",
+                  "x": 0,
+                  "y": 0,
+                  "width": 242,
+                  "height": 10,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 180,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "$surface-bar",
+                        "position": 0
+                      },
+                      {
+                        "color": "#00000000",
+                        "position": 1
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "path",
+                  "id": "sh-card-4-tri-up",
+                  "x": 117,
+                  "y": 3,
+                  "width": 8,
+                  "height": 5,
+                  "geometry": "M0 5 L4 0 L8 5 Z",
+                  "viewBox": [
+                    0,
+                    0,
+                    8,
+                    5
+                  ],
+                  "fill": "$fg-accent"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "sh-card-4-fade-bot",
+                  "x": 0,
+                  "y": 266,
+                  "width": 242,
+                  "height": 10,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 0,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "#00000000",
+                        "position": 0
+                      },
+                      {
+                        "color": "$surface-bar",
+                        "position": 1
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "path",
+                  "id": "sh-card-4-tri-down",
+                  "x": 117,
+                  "y": 268,
+                  "width": 8,
+                  "height": 5,
+                  "geometry": "M0 0 L4 5 L8 0 Z",
+                  "viewBox": [
+                    0,
+                    0,
+                    8,
+                    5
+                  ],
+                  "fill": "$fg-accent"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "sh-geo",
+          "x": 40,
+          "y": 500,
+          "width": 560,
+          "height": 260,
+          "layout": "none",
+          "fill": "$surface-bar",
+          "clip": true,
+          "cornerRadius": 6,
+          "children": [
+            {
+              "type": "text",
+              "id": "sh-geo-title",
+              "x": 16,
+              "y": 14,
+              "content": "几何与令牌",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 13,
+              "fontWeight": "600",
+              "fill": "$fg-2"
+            },
+            {
+              "type": "frame",
+              "id": "sh-geo-vp",
+              "x": 16,
+              "y": 44,
+              "width": 200,
+              "height": 176,
+              "layout": "none",
+              "fill": "$surface-track",
+              "cornerRadius": 4,
+              "clip": true,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "sh-geo-k0",
+                  "x": 0,
+                  "y": -5,
+                  "content": "机身",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-v0",
+                  "x": 40,
+                  "y": -5,
+                  "content": "Canon EOS R5",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-k1",
+                  "x": 0,
+                  "y": 19,
+                  "content": "镜头",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-v1",
+                  "x": 40,
+                  "y": 19,
+                  "content": "RF 24-70mm F2.8 L IS USM",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-k2",
+                  "x": 0,
+                  "y": 43,
+                  "content": "焦距",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-v2",
+                  "x": 40,
+                  "y": 43,
+                  "content": "24 mm",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-k3",
+                  "x": 0,
+                  "y": 67,
+                  "content": "光圈",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-v3",
+                  "x": 40,
+                  "y": 67,
+                  "content": "f/2.8",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-k4",
+                  "x": 0,
+                  "y": 91,
+                  "content": "快门",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-v4",
+                  "x": 40,
+                  "y": 91,
+                  "content": "1/1000 s",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-k5",
+                  "x": 0,
+                  "y": 115,
+                  "content": "ISO",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-v5",
+                  "x": 40,
+                  "y": 115,
+                  "content": "100",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "sh-geo-fade-top",
+                  "x": 0,
+                  "y": 0,
+                  "width": 200,
+                  "height": 10,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 180,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "$surface-track",
+                        "position": 0
+                      },
+                      {
+                        "color": "#00000000",
+                        "position": 1
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "path",
+                  "id": "sh-geo-tri-up",
+                  "x": 96,
+                  "y": 3,
+                  "width": 8,
+                  "height": 5,
+                  "geometry": "M0 5 L4 0 L8 5 Z",
+                  "viewBox": [
+                    0,
+                    0,
+                    8,
+                    5
+                  ],
+                  "fill": "$fg-accent"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "sh-geo-fade-bot",
+                  "x": 0,
+                  "y": 166,
+                  "width": 200,
+                  "height": 10,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 0,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "#00000000",
+                        "position": 0
+                      },
+                      {
+                        "color": "$surface-track",
+                        "position": 1
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "path",
+                  "id": "sh-geo-tri-down",
+                  "x": 96,
+                  "y": 168,
+                  "width": 8,
+                  "height": 5,
+                  "geometry": "M0 0 L4 5 L8 0 Z",
+                  "viewBox": [
+                    0,
+                    0,
+                    8,
+                    5
+                  ],
+                  "fill": "$fg-accent"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-k6",
+                  "x": 0,
+                  "y": 139,
+                  "fill": "$fg-3",
+                  "content": "方向",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-v6",
+                  "x": 40,
+                  "y": 139,
+                  "fill": "$fg-1",
+                  "content": "1（0°）",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-k7",
+                  "x": 0,
+                  "y": 163,
+                  "fill": "$fg-3",
+                  "content": "软件",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-geo-v7",
+                  "x": 40,
+                  "y": 163,
+                  "fill": "$fg-1",
+                  "content": "Digital Photo Pro 4.19",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "sh-geo-n0",
+              "x": 236,
+              "y": 48,
+              "content": "• 淡出带 10px：只贴能滚的那一侧",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 11,
+              "fontWeight": "400",
+              "fill": "$fg-2"
+            },
+            {
+              "type": "text",
+              "id": "sh-geo-n1",
+              "x": 236,
+              "y": 78,
+              "content": "• 用 mask 淡内容，不盖底色",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 11,
+              "fontWeight": "400",
+              "fill": "$fg-2"
+            },
+            {
+              "type": "text",
+              "id": "sh-geo-n2",
+              "x": 236,
+              "y": 108,
+              "content": "• 三角 8×5：水平居中，压在淡出带里",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 11,
+              "fontWeight": "400",
+              "fill": "$fg-2"
+            },
+            {
+              "type": "text",
+              "id": "sh-geo-n3",
+              "x": 236,
+              "y": 138,
+              "content": "• 颜色 fg-accent（辅色）；只是提示，不接受点击",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 11,
+              "fontWeight": "400",
+              "fill": "$fg-2"
+            },
+            {
+              "type": "text",
+              "id": "sh-geo-n4",
+              "x": 236,
+              "y": 168,
+              "content": "• 无滚动条、不占槽位 → 内容满宽",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 11,
+              "fontWeight": "400",
+              "fill": "$fg-2"
+            },
+            {
+              "type": "text",
+              "id": "sh-geo-n5",
+              "x": 236,
+              "y": 198,
+              "content": "• 滚到头 → 对应一侧整体消失",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 11,
+              "fontWeight": "400",
+              "fill": "$fg-2"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "sh-cmp",
+          "x": 640,
+          "y": 500,
+          "width": 560,
+          "height": 260,
+          "layout": "none",
+          "fill": "$surface-bar",
+          "clip": true,
+          "cornerRadius": 6,
+          "children": [
+            {
+              "type": "text",
+              "id": "sh-cmp-title",
+              "x": 16,
+              "y": 14,
+              "content": "一级 / 二级的关系",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 13,
+              "fontWeight": "600",
+              "fill": "$fg-2"
+            },
+            {
+              "type": "frame",
+              "id": "sh-cmp-l1",
+              "x": 16,
+              "y": 44,
+              "width": 180,
+              "height": 150,
+              "layout": "none",
+              "fill": "$surface-track",
+              "cornerRadius": 4,
+              "clip": true,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "sh-cmp-k0",
+                  "x": 10,
+                  "y": 3,
+                  "content": "机身",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp-v0",
+                  "x": 48,
+                  "y": 3,
+                  "content": "Canon EOS R5",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp-k1",
+                  "x": 10,
+                  "y": 27,
+                  "content": "镜头",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp-v1",
+                  "x": 48,
+                  "y": 27,
+                  "content": "RF 24-70mm F2.8 L IS USM",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp-k2",
+                  "x": 10,
+                  "y": 51,
+                  "content": "焦距",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp-v2",
+                  "x": 48,
+                  "y": 51,
+                  "content": "24 mm",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp-k3",
+                  "x": 10,
+                  "y": 75,
+                  "content": "光圈",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp-v3",
+                  "x": 48,
+                  "y": 75,
+                  "content": "f/2.8",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "sh-cmp-thumb",
+                  "x": 166,
+                  "y": 16,
+                  "width": 6,
+                  "height": 52,
+                  "fill": "$fg-3",
+                  "cornerRadius": 3,
+                  "opacity": 0.55
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "sh-cmp-c1",
+              "x": 16,
+              "y": 204,
+              "content": "一级：细滚动条 + 槽位预留（现状）",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 11,
+              "fontWeight": "400",
+              "fill": "$fg-3"
+            },
+            {
+              "type": "frame",
+              "id": "sh-cmp-l2",
+              "x": 210,
+              "y": 44,
+              "width": 180,
+              "height": 150,
+              "layout": "none",
+              "fill": "$surface-track",
+              "cornerRadius": 4,
+              "clip": true,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-k0",
+                  "x": 10,
+                  "y": 3,
+                  "content": "机身",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-v0",
+                  "x": 48,
+                  "y": 3,
+                  "content": "Canon EOS R5",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-k1",
+                  "x": 10,
+                  "y": 27,
+                  "content": "镜头",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-v1",
+                  "x": 48,
+                  "y": 27,
+                  "content": "RF 24-70mm F2.8 L IS USM",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-k2",
+                  "x": 10,
+                  "y": 51,
+                  "content": "焦距",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-v2",
+                  "x": 48,
+                  "y": 51,
+                  "content": "24 mm",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-k3",
+                  "x": 10,
+                  "y": 75,
+                  "content": "光圈",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-v3",
+                  "x": 48,
+                  "y": 75,
+                  "content": "f/2.8",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-k4",
+                  "x": 10,
+                  "y": 99,
+                  "content": "快门",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-3"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-v4",
+                  "x": 48,
+                  "y": 99,
+                  "content": "1/1000 s",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400",
+                  "fill": "$fg-1"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "sh-cmp2-fade-top",
+                  "x": 0,
+                  "y": 0,
+                  "width": 180,
+                  "height": 10,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 180,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "$surface-track",
+                        "position": 0
+                      },
+                      {
+                        "color": "#00000000",
+                        "position": 1
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "path",
+                  "id": "sh-cmp2-tri-up",
+                  "x": 86,
+                  "y": 3,
+                  "width": 8,
+                  "height": 5,
+                  "geometry": "M0 5 L4 0 L8 5 Z",
+                  "viewBox": [
+                    0,
+                    0,
+                    8,
+                    5
+                  ],
+                  "fill": "$fg-accent"
+                },
+                {
+                  "type": "rectangle",
+                  "id": "sh-cmp2-fade-bot",
+                  "x": 0,
+                  "y": 140,
+                  "width": 180,
+                  "height": 10,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 0,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "#00000000",
+                        "position": 0
+                      },
+                      {
+                        "color": "$surface-track",
+                        "position": 1
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "path",
+                  "id": "sh-cmp2-tri-down",
+                  "x": 86,
+                  "y": 142,
+                  "width": 8,
+                  "height": 5,
+                  "geometry": "M0 0 L4 5 L8 0 Z",
+                  "viewBox": [
+                    0,
+                    0,
+                    8,
+                    5
+                  ],
+                  "fill": "$fg-accent"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-k5",
+                  "x": 10,
+                  "y": 123,
+                  "fill": "$fg-3",
+                  "content": "ISO",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-v5",
+                  "x": 48,
+                  "y": 123,
+                  "fill": "$fg-1",
+                  "content": "100",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-k6",
+                  "x": 10,
+                  "y": 147,
+                  "fill": "$fg-3",
+                  "content": "方向",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400"
+                },
+                {
+                  "type": "text",
+                  "id": "sh-cmp2-v6",
+                  "x": 48,
+                  "y": 147,
+                  "fill": "$fg-1",
+                  "content": "1（0°）",
+                  "fontFamily": "Noto Sans SC",
+                  "fontSize": 10,
+                  "fontWeight": "400"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "sh-cmp-c2",
+              "x": 210,
+              "y": 204,
+              "content": "二级：无条 + 淡出 + 三角（新增）",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 11,
+              "fontWeight": "400",
+              "fill": "$fg-3"
+            },
+            {
+              "type": "text",
+              "id": "sh-cmp-note",
+              "x": 16,
+              "y": 230,
+              "content": "判据：二级的祖先链上一定还有滚动区；同级并列各自保留滚动条。",
+              "fontFamily": "Noto Sans SC",
+              "fontSize": 11,
+              "fontWeight": "400",
+              "fill": "$fg-3"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "id": "sh-foot",
+          "x": 40,
+          "y": 782,
+          "fill": "$fg-3",
+          "content": "烟测钉住：右列每个滚动区 scrollWidth == clientWidth；二级滚动区永不出现滚动条，提示随滚动位置消失。",
+          "fontFamily": "Noto Sans SC",
+          "fontSize": 12,
+          "fontWeight": "400",
+          "width": 1140,
+          "textGrowth": "fixed-width"
+        }
+      ]
+    }
+  ],
+  "x-paintress": {
+    "spec": "1",
+    "generator": "paintress/0.11.0",
+    "updated_at": "2026-12-14T07:23:45.456Z",
+    "created_at": "2026-12-14T06:59:51.966Z"
+  }
+}

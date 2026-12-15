@@ -563,7 +563,7 @@ import 与 browse 的照片区必须经同一个 `PhotoViewingStage` / `PhotoVie
 | `SplitHandle` / `SplitHandleDots` / `SplitStack` | `SplitHandle.tsx` / `SplitStack.tsx` | **全项目唯一**的拖拽分隔条（`...` 三点）与 N 段可拖布局；尺寸数学在 `lib/stack-resize.ts`（有单测） |
 | `RowDragSort`（`createRowDragSort`） | `RowDragSort.tsx` | **全项目唯一**的整行拖动排序：手势 + 让位 + 占位洞 + 跟随光标的整行幽灵；几何在 `lib/row-drag-sort.ts`。LUT 链与编辑区层共用 |
 | `ShimmerText` | `ShimmerText.tsx` | **一遍流光**（`.rb-shimmer-mask`）：`once` = 一次性强调（切层时层名走一遍），默认 = 循环状态指示（导出 / 工作流「处理中」）；`dimBase` 控制底层是否压暗 |
-| `ScrollBox` / `SubtleScrollbar` | `ScrollBar.tsx` / `SubtleScrollbar.tsx` | 可滚动内容区（统一滚动条样式）/ 2px 无感横向进度指示 |
+| `ScrollBox` / `SubtleScrollbar` | `ScrollBar.tsx` / `SubtleScrollbar.tsx` | 可滚动内容区（统一滚动条样式）/ 2px 无感横向进度指示。`ScrollBox` 的 `bar="hint"` = **二级滚动**：无条 + 边缘 10px 淡出 + 三角（`design/scroll-hint.md`） |
 | `VirtualGrid` | `VirtualGrid.tsx` | 行式虚拟滚动容器（照片网格骨架） |
 | `StateWatermark` | `StateWatermark.tsx` | 内容区的载入 / 空 / 错误 / 提示水印 |
 | `Toast` / `ToastHost` | `Toast.tsx`（状态机 `toast.ts`） | 轻提示（成功 / 危险 / 信息） |

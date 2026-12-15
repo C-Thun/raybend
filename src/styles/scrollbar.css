@@ -49,7 +49,93 @@
  */
 .scroll-y-reserved {
   overflow-y: auto;
+  /*
+   * **纵向滚动容器禁止横向滚动**（崔总 2026-12-09：不该出现滚动条时绝对不能出现）。
+   * 不写这一条时 `overflow-x` 会按默认值计算成 `auto` —— 任何越界 1–8px
+   *（例：`fade-x-end-fit` 的负外边距）都会让浏览器补一条横向滚动条。
+   * 需要双轴滚动的容器用下面的 `.scroll-both`。
+   */
+  overflow-x: hidden;
   scrollbar-gutter: stable;
+}
+
+/* 双轴滚动（`ScrollBox axis="both"`）：两轴都滚，纵向仍留槽 */
+.scroll-both {
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+/*
+ * ===== 二级滚动（hint）：无条 + 边缘淡出 + 三角 =====
+ *
+ * 判据与规格见 `design/scroll-hint.md`（画稿 `design/scroll-hint.ptr`）：
+ * 滚动区的祖先链上还有滚动区 → 二级 → 用这一套；同级并列仍用一级细滚动条。
+ *
+ * 规矩：**不画条、不预留槽位**（内容满宽）；淡出用 `mask` 淡内容本身（不盖底色）；
+ * 三角是包裹层的绝对定位子节点（**必须在滚动层外面**，否则会被 mask 吃掉）。
+ */
+.scroll-hint {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  /* 原生滚动条整个隐藏（`.scrollbar-none` 同款）—— 不占宽，内容不会因溢出跳一下 */
+  scrollbar-width: none;
+}
+.scroll-hint::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+/* 淡出带：只贴能滚的那一侧，长度 `--scroll-hint-fade`（10px，定义在 tokens.css 的基础 :root） */
+[data-scroll-edge="top"] > .scroll-hint {
+  mask-image: linear-gradient(to bottom, transparent 0, black var(--scroll-hint-fade));
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black var(--scroll-hint-fade));
+}
+[data-scroll-edge="bottom"] > .scroll-hint {
+  mask-image: linear-gradient(to top, transparent 0, black var(--scroll-hint-fade));
+  -webkit-mask-image: linear-gradient(to top, transparent 0, black var(--scroll-hint-fade));
+}
+[data-scroll-edge="both"] > .scroll-hint {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    black var(--scroll-hint-fade),
+    black calc(100% - var(--scroll-hint-fade)),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    black var(--scroll-hint-fade),
+    black calc(100% - var(--scroll-hint-fade)),
+    transparent 100%
+  );
+}
+
+/* 三角：8×5、水平居中、压在淡出带里；颜色 `fg-accent`（辅色，浅色主题自动压暗） */
+.scroll-hint-arrow {
+  position: absolute;
+  inset-inline: 0;
+  height: var(--scroll-hint-fade);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.scroll-hint-arrow-top {
+  top: 0;
+}
+.scroll-hint-arrow-bottom {
+  bottom: 0;
+}
+.scroll-hint-frame[data-scroll-edge="top"] .scroll-hint-arrow-top,
+.scroll-hint-frame[data-scroll-edge="both"] .scroll-hint-arrow-top,
+.scroll-hint-frame[data-scroll-edge="bottom"] .scroll-hint-arrow-bottom,
+.scroll-hint-frame[data-scroll-edge="both"] .scroll-hint-arrow-bottom {
+  opacity: 1;
 }
 
 /* WebKit/Chromium 细粒度样式 */
