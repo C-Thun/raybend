@@ -38,8 +38,8 @@
 | 档位 | 本档现在包含 |
 | --- | --- |
 | before release | 发版前必须完成的收尾表（editor presets / 文件管理 / XMP / 色彩管理 / MSI / 回收站 / 画稿描边）；**D11 四路色彩圆盘** |
-| after release | 国内官网镜像；高光「luma 比值回贴」；日志与崩溃报告剩余项；桶改名与桶时间线；**R1–R3（本轮审查遗留）**；**G24 补充** |
-| should | 拖动边缘自动滚动；C1/C5/C6/C7；D1/D1.5/D2/D3/D10/D12/D15；E1；Windows MSIX；G 节能力表；H1/H2/导入模版编辑/H4/H7/H10/H11；J 多仓与缓存治理（含备份） |
+| after release | 国内官网镜像；高光「luma 比值回贴」；日志与崩溃报告剩余项；桶改名与桶时间线；**D16 过曝 / 欠曝指示器（2026-12-09）**；**R1–R4（审查遗留，含总览性能收口）**；**G24 补充** |
+| should | 拖动边缘自动滚动；C1/C5/C6/C7；D1/D1.5/D2/D3/D10/D12/D15；E1；Windows MSIX；G 节能力表；H1/H2/导入模版编辑/H4/H7/H10/H11；J 多仓与缓存治理（含备份）；**R5/R6（本轮总览排查留下的 384 与 AVIF 成本）** |
 | distant | A1–A3 框架迁移；B RAW 后端；C2/C4/C8/C10；D4–D9/D13/D14；E2/E3/E4/E6/E7；F1/F2；G23 NAS；I 组织检索互操作；Gallery 取回链路与愿景；H3/H5/H6/H8/H9 |
 | 附录 A（已排期指针） | 已进入排期的三大主线；清点人头（M4-W1）；E0 AI 标签；issue 与 SOOC；Gallery 纯单向输出（M4-W6） |
 | 附录 B（存档与已否决） | C3 canvas tile（不采用）；C9 显式合成（已固化）；E5 AI 原则；Gallery 编辑器发现与命令行调研、文件监听选型；2026-10-11 两条口径记录 |
@@ -197,6 +197,34 @@
 
 ---
 
+### D16　编辑器过曝 / 欠曝指示器开关（2026-12-09 登记，崔总定档 after release）
+
+**来源**：崔总 2026-12-09 口述 —— 编辑时加一个开关，把画面中过曝与欠曝的部分指出来。
+**定档理由**：方向明确、成本可控，属发版后第一批候选。
+
+**定位**：视图辅助显示，与「眼睛（显示控制点）」同一类 —— **纯视图偏好**：进 `localStorage`，
+**不进 profile / 缓存签名 / 撤销 / XMP**；它不是参数，因此**不走** `AGENTS.md` §13.1 的 XMP 归类清单。
+
+**红线**：§2.25 / §2.26 —— 开关只许改一次 uniform 或 shader 分支，**不许重新出图、不许触发第二次载入、
+不许弹载入提示**；§2.27 —— 这是显示域的事，不进 `area` 层。
+
+**做法**：掩膜在像素管线里出（WGSL 分支把命中像素改成标记色），不用 DOM 覆盖层
+（`features/editor/ViewportOverlay.tsx` 是矢量层，放不了逐像素掩膜）。若要显示「过曝 x% / 欠曝 y%」，
+**复用现成统计**：`display/histogram.rs::histogram_of_rgb8` / `render/working_preview.rs::histogram_rgb8`，
+不要再起第二套全图统计（§2.12）；确实要新增回读时注意 readback 等 GPU 同步，拖动中不能每帧做。
+阈值（任一通道 ≥ 白点 / 三通道同时近黑）与是否可调，先出画稿再定。
+
+**要顺带定**：① 第一版只做编辑视口，浏览 / 对比 / 全屏不跟随；
+② 用户可触发开关须登记 `features/commands/catalog.ts`（§2.15）—— 候选键 `J`（Lightroom 习惯；
+已核查 `J` / `Z` 当前都空闲），仍须过 `detectConflicts` 与 `RESERVED_CHORDS`，留空要写理由；
+③ 先补 `design/editor.ptr` 帧与 `design/editor.md` 状态（开 / 关 / 无数据）再写代码（§5.1）；
+④ 与直方图面板共用同一份统计，不替代它。
+
+**落点**：`crates/raybend/src/render/`（shader + uniform）、`src-tauri/src/editor.rs`、`src/features/editor/`、i18n。
+开工前先落单元规格（约定名 `editor-clipping-indicator`，尚未建立）。
+
+---
+
 ### G24 补充：国内分发与下载加速（2026-10-01 查证；2026-10-24 移入发版后）
 
 Gitee Pages 已下线、Deno Deploy 无大陆节点；选 **腾讯 EdgeOne Pages（现 EdgeOne Makers）** https://pages.edgeone.ai/ 做 `rb.cthun.com` 国内镜像。`cthun.com` 已实名 + 已备案（子域共享），CNAME 接入即可；EdgeOne 建站与域名接入属人类动作。方案、免费版配额、发布刷新、下载策略与待拍板项统一见 `specs/website-cn-mirror.md`；ghproxy 类加速前缀只作零成本备选，MSIX 进商店维持 R3-01。
@@ -240,6 +268,29 @@ Gitee Pages 已下线、Deno Deploy 无大陆节点；选 **腾讯 EdgeOne Pages
 在同一处标明这是 llvmpipe/WSL 数字，不能当 Windows 帧率承诺。
 **落点**：两个 example。
 **验收**：报告里两列数字都在，且「只拖强度」时显影准备为 0、GPU apply 有非零读数。
+
+### R4　总览缩图性能收口：真机读数与冻结 V2 快路
+
+**来源**：2026-12-14 总览延迟修复及第三方复核（`specs/写一下spec吧.md`；实施与复核记录见
+`.agents/implementations/2026-12-14_1758_overview-cheap-thumb-and-popper-z.md`、
+`.agents/implementations/2026-12-14_2313_overview-review-source-and-fast-path-fixes.md`）。
+**定档理由**：普通路径已修完，剩下的是明确的实测与边界收口；成本可控，放发版后第一批。
+
+**现状与顺序**：
+
+1. **先拿真机读数**：Windows + 真实 RAW（至少 24MP 与一张 45MP），按 `[view] ← overview … Nms`
+   分别记录「有够大内嵌预览 / 没有内嵌预览 / 已冻结 V2 色彩」三种情形；不要混成一个平均值。
+   同时核对 SOOC / RAW / latest 与大图同版。真机验收由崔总做，Agent 负责把读数写回实施记录。
+2. **冻结 V2 仍走完整解码**：`thumbnail/render.rs::render_file_impl` 对 `stack.color.is_some()`
+   保留完整 V2（legacy 不能解释这种栈），所以这类总览仍可能秒级。若读数证明它影响使用，
+   再评估**从编辑会话已解码的工作图离屏出 640px 小图 + 回读 JPEG**：不二次解码、不落盘，
+   复用 `render/gpu.rs::OffscreenRenderer` 的既有离屏 / 回读设施，但不在修 bug 时顺手改渲染线程。
+3. **不许用静默丢弃冻结色彩换速度**：内嵌 JPEG 是显示域 sRGB，不能冒充 RAW 相机矩阵输入；
+   真要走近似 V2，必须先写清输入解释与允许偏差，再另立单元规格。
+
+**落点**：`crates/raybend/src/thumbnail/render.rs`、`src-tauri/src/thumbs.rs`、
+`src-tauri/src/editor_working.rs`、`crates/raybend/src/render/gpu.rs`（仅候选方案）。
+**验收**：三种情形各有毫秒读数；若做离屏快路，必须有「与当前帧同参数、无二次 RAW 解码、无磁盘写入」的断言。
 
 ---
 
@@ -311,6 +362,39 @@ Gitee Pages 已下线、Deno Deploy 无大陆节点；选 **腾讯 EdgeOne Pages
   这属于 M3 编辑里程碑的原生视口（spike 已验收）；届时「缩略图 / 看图 / 导出 / 入库」共用同一条渲染管线，
   两条路并成一条，缓存键里已经预留了 `render_signature`（含 `pipeline_ver`）。
 * **触发条件**：M3 编辑视口产品化（或在此之前有人被这个观感差异咬到两次）。
+
+### R5　编辑后 RAW 的 384 网格小图仍要真解码
+
+**来源**：2026-12-14 总览修复的轮外同源项（原规格明确不属当轮）。**定档 should**：
+影响的是 browse tiles / 胶片带的更新成本，不是主视口；方向明确，但还没证明值得为它改缓存口径。
+
+**现状**：`thumbnail/render.rs::should_use_embedded_preview` 对有编辑栈的 `Grid` 仍返回 false，
+于是每次落库后 `thumbs.refresh(path)` 都可能重新真解码（20MP 实测约 1.3–1.4 s）；
+`develop_preview_refresh` 还会在 1920 预览之外再备一趟 384。
+
+**方向**：先量「网格实际多久更新」再动。优先复用**同一次落库已经生成的 latest preview 或编辑会话源**缩小，
+不在网格链路另起一次 RAW 解码；如果改用内嵌预览，必须把「近似图」身份与缓存键写清。
+**红线**：不把编辑器 `Overview`（640 / JPEG / 不落盘）拿来冒充 browse 的正式 384 缓存，
+也不为省时而改变 §2.25 的看图口径。
+
+**落点**：`src-tauri/src/develop.rs::develop_preview_refresh`、`src-tauri/src/thumbs.rs`、
+`crates/raybend/src/thumbnail/render.rs`。
+
+### R6　1920 latest 预览的 AVIF 编码成本
+
+**来源**：2026-12-14 总览排查重新确认：1920 冷渲染约 6.75 s，其中**编码约 4.65 s**
+（证据 `.agents/implementations/2026-10-27_view-request-single-flight.md`）。**定档 should**：
+它仍服务看图过渡与定稿，不能靠总览那套 JPEG 小图口径掩盖；先查成本，再决定是否动编码器。
+
+**方向**：
+
+1. 先用既有 `examples/avif-probe.rs` / 渲染分段日志复测，解释它与 C8 旧读数（1920 约 539 ms）的差异：
+   q90 4:4:4、线程数、CPU 竞争与容器元数据都要分开看；
+2. 再评估 `AVIF_SPEED`、ravif 线程配置、写盘与编码是否可并行；任何改动都要报「毫秒 + 字节数 + 画质样本」；
+3. **不改尺寸档、不把缓存格式换成 JPEG** 来掩盖这一条 —— 格式决策仍归 C8，本条只管编码成本。
+
+**落点**：`crates/raybend/src/thumbnail/render.rs::encode_avif_with_metadata`、
+`src-tauri/src/thumbs.rs::render_profile_cached_cancellable`、`crates/raybend/examples/avif-probe.rs`。
 
 ---
 
@@ -742,6 +826,8 @@ M1 里「导入模版」**纯手输**（`LibrarySettingsDialog`：一个输入�
   ~~原设想「JXL 成熟后替换 AVIF 缓存」已收掉：issue 大图快照保持 AVIF 问题不大。
   若真要动缓存格式，触发条件仍是先量一次编码耗时（照 `avif-probe` 的路子），
   别只看压缩率就换（AVIF 那次的教训）。
+* **编码成本的活条目在 R6**（2026-12-14 登记）：1920 latest 的实测与编码器 / 线程优化归那边；
+  本节只守「缓存格式仍是 AVIF」这一决定，不在两处各写一套方案。
 * **导出侧**：M4 的导出首批就是上述 5 种（`.agents/memory/FINISHED.md` §7（M4-W2）），JXL 成熟后作为第 6 种加入。
 
 ---
@@ -1371,6 +1457,8 @@ G9 的证词：rawler 相机定义 `data/cameras/panasonic/g9.toml` 里 `active_
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-14 | **新增 R4–R6（总览延迟修复的剩余项）**：R4 放 after release（真机三类读数 + 冻结 V2 的离屏快路评估）；R5 / R6 放 should（编辑后 RAW 的 384 网格真解码、1920 AVIF 编码 4.65 s 成本）。C8 只留格式决定并指向 R6，不复制第二份方案。 |
+| 2026-12-09 | **新增 D16「编辑器过曝 / 欠曝指示器开关」**（崔总指示登记到发版后）：视图辅助显示，与「眼睛」同类——纯视图偏好，不进 profile / 缓存签名 / 撤销 / XMP；掩膜走像素管线（DOM 覆盖层放不了逐像素掩膜），统计复用现有直方图；须接命令体系（候选键 `J`，已核查空闲）并画稿先行。 |
 | 2026-12-08 | **按四档优先级重排**（崔总指示）：新增 §0 划分规范（before release / after release / should / distant + 流转规则）与档位索引；正文按档重新归位（A–J 按条目拆档，纯指针与调研存档移入附录 A/B），**正文逐字保留、只改归属与标题层级**。同日新增 **R1–R3**（本轮编辑实时性审查的遗留项，定档 after release）。 |
 | 2026-11-03 | **H7 扩写为「库级元数据模板：导入 / 导出自动填写作者、描述、版权、地点」**（崔总指示：导入或导出时自动设置作者、描述等元信息；原条目只覆盖「导入写 author」）。同步记下 2026-11-03 核实的现状：导出已用库里 `author`/`description` 覆盖输出，但导出侧无地点三类、库里无版权字段、导入不读 EXIF Artist/ImageDescription。 |
 | 2026-11-03 | **新增 H11「扩展读自家 XMP 的元数据来源」**（崔总定：只碰自家 sidecar，**不做别家 XMP 导入兼容**；那条口径仍按 2026-10-01 冻结）。 |
