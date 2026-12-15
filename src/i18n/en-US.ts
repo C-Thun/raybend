@@ -1271,7 +1271,7 @@ export const enUS: Record<MessageKey, string> = {
  "editor.wheels.gamma": "Midtones",
  "editor.wheels.gain": "Highlights",
  "editor.wheels.offset": "Offset",
- "editor.wheels.readout": "H {hue}° / S {sat}",
+ "editor.wheels.reset": "Reset wheel",
  "editor.wheels.aria": "Hue {hue} degrees, saturation {sat}",
  "editor.wheels.levelOf": "{wheel} level",
  /* 分段控件的**组名**（`aria-label`），不是其中某个页签的名字 —— 见 panels.tsx 的说明 */

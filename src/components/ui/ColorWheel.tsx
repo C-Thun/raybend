@@ -2,7 +2,7 @@
  * `ColorWheel` —— 编辑右栏「色盘」里的**一个色轮单元格**（`specs/editor-color-grade.md`）。
  *
  * ```text
- * 阴影                            +12     ← 名字（fg-2）+ 数值槽（拖动中改显 H/S）
+ * 阴影                          ⟳       ← 名字（fg-2）+ 重置按钮（整轮归位）
  *      ╭─────────╮                       ← 色环（96）+ 内盘（66）+ 十字 + 中心点（6，双击复位）
  *      │    ⊙    │                        准星（9）按饱和半径走，最远到盘边（travel = 30px）
  *      ╰─────────╯                        环外 12 颗小珠 = 越界计量（拖出盘外继续加才点亮）
@@ -14,13 +14,20 @@
  * 2. **盘面只放常用区间**：盘内 0→满盘 = 饱和 0→17，强染色靠拖出盘外续加；
  * 3. **单击跳点、双击轮心复位**：中心 22px 是复位热区（视觉只有 6px）。
  *
+ * 右上角原来是「电平数值槽」（拖动中改显 H/S）—— 2026-12-14 崔总：
+ * 那个数字平时恒为 0、偶尔因电平拖动跳一下，**跟盘面拖动无关**，看着莫名其妙；
+ * 换成**重置按钮**（与 DaVinci 同位置）：一次把偏色（色相 + 饱和）与亮度（电平）都归零。
+ * 双击轮心走同一条重置（整轮），双击电平条把手只回亮度 —— 两条路都保留。
+ *
  * 这个组件不知道参数表、不碰 store：它只发 `onChange / onCommit / onReset`，
  * 数字口径由调用方给（`levelRange`）。这样它才能被别处复用。
  */
 
 import { Slider as ArkSlider } from "@ark-ui/solid";
 import { createSignal, For, Show, type JSX } from "solid-js";
+import { IconRefresh } from "@tabler/icons-solidjs";
 
+import { IconButton } from "./Button.tsx";
 import { SliderTrack } from "./SliderTrack.tsx";
 import { t } from "../../i18n/index.ts";
 import {
@@ -70,9 +77,9 @@ export interface ColorWheelProps {
   onGestureEnd?: () => void;
   /** 一次手势结束（松手 / 键盘动作）—— 调用方据此落库与建快照。 */
   onCommit: () => void;
-  /** 双击轮心：色相与饱和回到中性。 */
+  /** 双击轮心 / 点重置按钮：**整轮归位**（色相、饱和、电平） */
   onReset: () => void;
-  /** 双击电平条把手：只有电平回中性。 */
+  /** 双击电平条把手：只有电平回中性 */
   onResetLevel: () => void;
   class?: string;
 }
@@ -193,17 +200,12 @@ export function ColorWheel(props: ColorWheelProps): JSX.Element {
     commitValue(patch);
   };
 
-  const levelText = (): string => {
-    const level = Math.round(props.value.level);
-    return level > 0 ? `+${level}` : String(level);
-  };
-  const valueText = (): string =>
-    dragging()
-      ? t("editor.wheels.readout", {
-          hue: Math.round(props.value.hue),
-          sat: props.value.sat.toFixed(1),
-        })
-      : levelText();
+  /**
+   * 整轮是否已偏离中性 —— 决定重置按钮亮不亮。
+   *
+   * 只看饱和与亮度：色相在饱和为 0 时不影响画面，单独归零没有意义。
+   */
+  const dirty = (): boolean => props.value.sat !== 0 || Math.round(props.value.level) !== 0;
 
   /** 准星位置：距离在盘内夹到当前手感的行程（越界时准星贴边）。 */
   const puck = (): { x: number; y: number } => {
@@ -239,12 +241,25 @@ export function ColorWheel(props: ColorWheelProps): JSX.Element {
         .join(" ")}
       data-color-wheel
     >
-      {/* 上行：轮名 + 数值槽（拖动中改显色相/饱和，松手回电平） */}
-      <div class="flex h-4 items-center gap-1">
-        <span class="min-w-0 flex-1 overflow-hidden whitespace-nowrap fade-x-end fade-x-end-fit text-fs-0 text-fg-2">
+      {/* 上行：轮名 + 重置（整轮：偏色 + 亮度） */}
+      <div class="flex h-6 items-center gap-1">
+        {/*
+          ⚠️ 这里**不能**加 `fade-x-end-fit`（2026-12-14 实测）：那个类是给「随内容收缩」的盒子
+          让出渐隐区的（`padding-right:20px` + `margin-right:-20px`），而本行名字是 `flex-1`
+          （宽度由外层给足）—— 再叠 -fit 会把 border box 撑得比槽位宽 8px，
+          超出部分被右栏纵向滚动容器算进 `scrollWidth`，色盘页签就会冒横向滚动条
+          （266 vs 258）。盒子由外层给足时只用 `.fade-x-end`。
+        */}
+        <span class="min-w-0 flex-1 overflow-hidden whitespace-nowrap fade-x-end text-fs-0 text-fg-2">
           {props.label}
         </span>
-        <span class="shrink-0 text-fs-0 tabular-nums text-fg-1">{valueText()}</span>
+        <IconButton
+          label={t("editor.wheels.reset")}
+          disabled={props.disabled === true || !dirty()}
+          onClick={() => props.onReset()}
+        >
+          <IconRefresh size={14} aria-hidden="true" />
+        </IconButton>
       </div>
 
       {/* 盘面（整个 108 方框都是热区，含环外的越界计） */}

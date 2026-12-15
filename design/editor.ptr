@@ -62703,21 +62703,6 @@
                       "fontWeight": "normal"
                     },
                     {
-                      "type": "text",
-                      "id": "wv1",
-                      "name": "WheelValue",
-                      "x": 63,
-                      "y": 0,
-                      "width": 52,
-                      "height": 16,
-                      "content": "−18",
-                      "fill": "$fg-1",
-                      "fontFamily": "Inter",
-                      "fontSize": 11,
-                      "fontWeight": "normal",
-                      "textAlign": "right"
-                    },
-                    {
                       "type": "frame",
                       "id": "wb1",
                       "name": "WheelBox",
@@ -62780,6 +62765,18 @@
                       "height": 10,
                       "fill": "$brand",
                       "cornerRadius": 999
+                    },
+                    {
+                      "type": "icon",
+                      "id": "wi1",
+                      "name": "Glyph / reset",
+                      "x": 96,
+                      "y": 0,
+                      "width": 16,
+                      "height": 16,
+                      "library": "lucide",
+                      "icon": "rotate-ccw",
+                      "fill": "$fg-3"
                     }
                   ]
                 },
@@ -62804,21 +62801,6 @@
                       "fontFamily": "Inter",
                       "fontSize": 12,
                       "fontWeight": "normal"
-                    },
-                    {
-                      "type": "text",
-                      "id": "wv2",
-                      "name": "WheelValue",
-                      "x": 63,
-                      "y": 0,
-                      "width": 52,
-                      "height": 16,
-                      "content": "+6",
-                      "fill": "$fg-1",
-                      "fontFamily": "Inter",
-                      "fontSize": 11,
-                      "fontWeight": "normal",
-                      "textAlign": "right"
                     },
                     {
                       "type": "frame",
@@ -62883,6 +62865,18 @@
                       "height": 10,
                       "fill": "$brand",
                       "cornerRadius": 999
+                    },
+                    {
+                      "type": "icon",
+                      "id": "wi2",
+                      "name": "Glyph / reset",
+                      "x": 96,
+                      "y": 0,
+                      "width": 16,
+                      "height": 16,
+                      "library": "lucide",
+                      "icon": "rotate-ccw",
+                      "fill": "$fg-3"
                     }
                   ]
                 }
@@ -62916,21 +62910,6 @@
                       "fontFamily": "Inter",
                       "fontSize": 12,
                       "fontWeight": "normal"
-                    },
-                    {
-                      "type": "text",
-                      "id": "wv3",
-                      "name": "WheelValue",
-                      "x": 63,
-                      "y": 0,
-                      "width": 52,
-                      "height": 16,
-                      "content": "0",
-                      "fill": "$fg-1",
-                      "fontFamily": "Inter",
-                      "fontSize": 11,
-                      "fontWeight": "normal",
-                      "textAlign": "right"
                     },
                     {
                       "type": "frame",
@@ -62995,6 +62974,18 @@
                       "height": 10,
                       "fill": "$brand",
                       "cornerRadius": 999
+                    },
+                    {
+                      "type": "icon",
+                      "id": "wi3",
+                      "name": "Glyph / reset",
+                      "x": 96,
+                      "y": 0,
+                      "width": 16,
+                      "height": 16,
+                      "library": "lucide",
+                      "icon": "rotate-ccw",
+                      "fill": "$fg-3"
                     }
                   ]
                 },
@@ -63019,21 +63010,6 @@
                       "fontFamily": "Inter",
                       "fontSize": 12,
                       "fontWeight": "normal"
-                    },
-                    {
-                      "type": "text",
-                      "id": "wv4",
-                      "name": "WheelValue",
-                      "x": 63,
-                      "y": 0,
-                      "width": 52,
-                      "height": 16,
-                      "content": "+12",
-                      "fill": "$fg-1",
-                      "fontFamily": "Inter",
-                      "fontSize": 11,
-                      "fontWeight": "normal",
-                      "textAlign": "right"
                     },
                     {
                       "type": "frame",
@@ -63098,6 +63074,18 @@
                       "height": 10,
                       "fill": "$brand",
                       "cornerRadius": 999
+                    },
+                    {
+                      "type": "icon",
+                      "id": "wi4",
+                      "name": "Glyph / reset",
+                      "x": 96,
+                      "y": 0,
+                      "width": 16,
+                      "height": 16,
+                      "library": "lucide",
+                      "icon": "rotate-ccw",
+                      "fill": "$fg-3"
                     }
                   ]
                 }
@@ -63112,7 +63100,7 @@
           "width": "fill_container",
           "height": 24,
           "fill": "$fg-3",
-          "content": "拖动准星：鼠标隐去、按位移推准星；拉出盘外继续加；双击轮心复位；Shift 精调。",
+          "content": "拖动准星：按位移推；拉出盘外继续加；右上角 ⟳ = 整轮归位。",
           "textGrowth": "fixed-width",
           "fontFamily": "Inter",
           "fontSize": 10,
@@ -63911,21 +63899,6 @@
                       "y": 0
                     },
                     {
-                      "content": "0",
-                      "fill": "$fg-1",
-                      "fontFamily": "Inter",
-                      "fontSize": 11,
-                      "fontWeight": "normal",
-                      "height": 16,
-                      "id": "sv1",
-                      "name": "Value",
-                      "textAlign": "right",
-                      "type": "text",
-                      "width": 52,
-                      "x": 60,
-                      "y": 0
-                    },
-                    {
                       "children": [
                         {
                           "id": "sr1",
@@ -63965,6 +63938,19 @@
                       "width": 10,
                       "x": 51,
                       "y": 116
+                    },
+                    {
+                      "type": "icon",
+                      "id": "si1",
+                      "name": "Glyph / reset",
+                      "opacity": 0.4,
+                      "x": 96,
+                      "y": 0,
+                      "width": 16,
+                      "height": 16,
+                      "library": "lucide",
+                      "icon": "rotate-ccw",
+                      "fill": "$fg-3"
                     }
                   ],
                   "height": 134,
@@ -63975,7 +63961,7 @@
                   "width": 112
                 },
                 {
-                  "content": "准星在中心 = 中性。中心点就是复位热区：视觉 6px，命中区 22px，双击回到中性。",
+                  "content": "准星在中性位。右上角 ⟳ 此时是暗的；双击轮心 = 点 ⟳。",
                   "fill": "$fg-3",
                   "fontFamily": "Inter",
                   "fontSize": 10,
@@ -64024,21 +64010,6 @@
                       "type": "text",
                       "width": 40,
                       "x": 0,
-                      "y": 0
-                    },
-                    {
-                      "content": "212° / 8.4",
-                      "fill": "$fg-1",
-                      "fontFamily": "Inter",
-                      "fontSize": 11,
-                      "fontWeight": "normal",
-                      "height": 16,
-                      "id": "sv2",
-                      "name": "Value",
-                      "textAlign": "right",
-                      "type": "text",
-                      "width": 70,
-                      "x": 42,
                       "y": 0
                     },
                     {
@@ -64091,6 +64062,18 @@
                       "width": 10,
                       "x": 48,
                       "y": 116
+                    },
+                    {
+                      "type": "icon",
+                      "id": "si2",
+                      "name": "Glyph / reset",
+                      "x": 96,
+                      "y": 0,
+                      "width": 16,
+                      "height": 16,
+                      "library": "lucide",
+                      "icon": "rotate-ccw",
+                      "fill": "$fg-3"
                     }
                   ],
                   "height": 134,
@@ -64101,7 +64084,7 @@
                   "width": 112
                 },
                 {
-                  "content": "按下即隐去鼠标，位移按橡皮筋推准星；拉得越深越精致。读数临时占用数值位，松手后回到电平值。",
+                  "content": "按下隐去鼠标，按位移推准星。右上角 ⟳ 亮起 = 整轮归位。",
                   "fill": "$fg-3",
                   "fontFamily": "Inter",
                   "fontSize": 10,
@@ -64150,21 +64133,6 @@
                       "type": "text",
                       "width": 40,
                       "x": 0,
-                      "y": 0
-                    },
-                    {
-                      "content": "S 34",
-                      "fill": "$fg-1",
-                      "fontFamily": "Inter",
-                      "fontSize": 11,
-                      "fontWeight": "normal",
-                      "height": 16,
-                      "id": "sv3",
-                      "name": "Value",
-                      "textAlign": "right",
-                      "type": "text",
-                      "width": 70,
-                      "x": 42,
                       "y": 0
                     },
                     {
@@ -64337,6 +64305,18 @@
                       "width": 10,
                       "x": 51,
                       "y": 116
+                    },
+                    {
+                      "type": "icon",
+                      "id": "si3",
+                      "name": "Glyph / reset",
+                      "x": 96,
+                      "y": 0,
+                      "width": 16,
+                      "height": 16,
+                      "library": "lucide",
+                      "icon": "rotate-ccw",
+                      "fill": "$fg-3"
                     }
                   ],
                   "height": 134,
@@ -64382,7 +64362,7 @@
   "x-paintress": {
     "spec": "1",
     "generator": "paintress/0.11.0",
-    "updated_at": "2026-12-02T16:15:26.134Z",
+    "updated_at": "2026-12-14T08:15:13.015Z",
     "created_at": "2026-11-16T15:39:02.321Z"
   }
 }

@@ -1283,7 +1283,7 @@ export const zhCN = {
  "editor.wheels.gamma": "中间调",
  "editor.wheels.gain": "高光",
  "editor.wheels.offset": "偏移",
- "editor.wheels.readout": "H {hue}° / S {sat}",
+ "editor.wheels.reset": "重置这个色盘",
  "editor.wheels.aria": "色相 {hue} 度，饱和 {sat}",
  "editor.wheels.levelOf": "{wheel}电平",
  /* 分段控件的**组名**（`aria-label`），不是其中某个页签的名字 —— 见 panels.tsx 的说明 */

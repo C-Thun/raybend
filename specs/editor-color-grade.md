@@ -37,7 +37,8 @@ DaVinci 那块面板的面积我们拿不到，但它有一个可改进的事实
 - **D10 XMP：13 条全部 `NOT_MAPPED`**：`crs:` 里没有层概念，且 ColorGrade 的 Hue/Sat 是亮度分段语义、与我们的 lift/gamma/gain 不同；没有样本对照前不写近似值。
 - **D11 全默认时逐位恒等**：13 条参数都在默认值时，渲染结果与今天逐字节一致 —— 因此**不抬 `PIPELINE_VERSION`**，旧缓存不失效。
 - **D12 tint 放「色彩」页签色温右边**，不放色盘面板：色温与色调是一对，拆到两个页签等于让人找两次。
-- **D13 不加「全部复位」**：每轮双击已够，顶栏「重置修改」覆盖整张照片。
+- **D13 不加「全部复位」，但每轮给一个重置按钮**（2026-12-14 崔总：右上角的电平数字跟盘面拖动无关、看着莫名其妙）：按钮与双击轮心都是**整轮归位**（偏色 = 色相 + 饱和，亮度 = 电平）；顶栏「重置修改」仍覆盖整张照片。
+  单轮重置不进全局命令面板、不占全局热键：作用目标由具体轮子决定，与参数拉杆双击复位 / 曲线通道复位同类；盘内 `Home` / `Delete` 与双击轮心保留。
 
 ## Approach
 
@@ -91,7 +92,8 @@ hue = 从正上方顺时针的角度(p)
 
 - `components/ui/ColorWheel.tsx`（**新增**）：一个色轮 = 环 + 盘 + 十字 + 中心点 + 准星 + 溢出计 + 12 颗溢出珠 + 电平条。受控组件，只发 `onChange / onCommit / onReset`。
 - `components/ui/SliderTrack.tsx`（**从 `SliderRow` 抽出来**）：轨道 + 填充 + 把手这一块目前只活在 `SliderRow` 里；色轮的电平条是同一件事的紧凑形态，抽成共用件后两边都用它，不写第二份。
-- `features/editor/wheels-panel.tsx`（**新增**）：2×2 网格 + 每格的名字/数值槽/电平条；数值槽在拖动中改显 `H 212° / S 8.4`。
+- `features/editor/wheels-panel.tsx`（**新增**）：2×2 网格 + 每格的名字 / 重置按钮 / 色轮 / 电平条；重置按钮把该轮**偏色与亮度一起**归零。
+- `features/editor/wheel-reset.ts` + `.test.ts`（**新增**）：四种色轮共用的整轮归位动作；单测覆盖默认层 / 非默认层、其它轮子不受影响、每次操作只确认一次。
 - `lib/wheel-feel.ts`（**新增**）：上面的手势数学做成纯函数（指针位移 → hue/sat），单测覆盖；四个常量集中在这一个文件，DEV 面板可覆盖。
 
 色环不是图片：`tokens.css` 里定义 `--wheel-ring`（`conic-gradient`，红在 0deg）与 `--wheel-ring-mask`（`radial-gradient` 挖出环带），组件只引用令牌 —— `lint:colors` 不许组件里出现色值字面量。
@@ -145,7 +147,7 @@ XMP：13 条进 `NOT_MAPPED` 并写理由（色盘无层概念、ColorGrade 语�
 | `src/components/ui/ColorWheel.tsx` | **新**：色轮 + 溢出计 + 紧凑电平条 |
 | `src/components/ui/SliderTrack.tsx` | **新**（从 `SliderRow` 抽出）：轨道 / 填充 / 把手 |
 | `src/features/editor/SliderRow.tsx` | 改用 `SliderTrack`，外观不许变 |
-| `src/features/editor/wheels-panel.tsx` | **新**：2×2 网格、名字与数值槽（拖动中改显 H/S） |
+| `src/features/editor/wheels-panel.tsx` | **新**：2×2 网格、名字与重置按钮（整轮归位） |
 | `src/features/editor/panels.tsx` | 用 `WheelsPanel` 取代 `SwatchPanel` |
 | `src/features/editor/params.ts` | 13 条装饰 + `grade` 组 + tint 行 |
 | `src/lib/wheel-feel.ts` + `.test.ts` | **新**：手势数学与四个常量 |

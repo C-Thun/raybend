@@ -3,10 +3,10 @@
  *
  * ```text
  * ┌──────────────────────────────┐
- * │ 阴影            +12   中间调   0 │   ← 2×2，每格 = 名字 + 数值槽 + 色轮 + 电平条
+ * │ 阴影           ⟳   中间调    ⟳ │   ← 2×2，每格 = 名字 + 重置按钮 + 色轮 + 电平条
  * │   ◯ 色轮              ◯ 色轮   │
  * │  ───●────           ───●────   │
- * │ 高光              0   偏移   −4 │
+ * │ 高光           ⟳   偏移      ⟳ │
  * └──────────────────────────────┘
  * ```
  *
@@ -23,17 +23,18 @@ import { For, type JSX } from "solid-js";
 import { ColorWheel } from "../../components/ui/ColorWheel.tsx";
 import { paramSpec } from "./params.ts";
 import { wheelFeel } from "./wheel-debug.ts";
+import { resetWheel, WHEEL_PREFIXES, type WheelPrefix } from "./wheel-reset.ts";
 import { t } from "../../i18n/index.ts";
 import type { MessageKey } from "../../i18n/index.ts";
 import type { EditorStore } from "./store.ts";
 
 /** 四个轮子：id 前缀 + 文案 key。顺序即界面顺序（2×2，先上排后下排）。 */
 const WHEELS = [
-  { prefix: "lift", labelKey: "editor.wheels.lift" },
-  { prefix: "gamma", labelKey: "editor.wheels.gamma" },
-  { prefix: "gain", labelKey: "editor.wheels.gain" },
-  { prefix: "offset", labelKey: "editor.wheels.offset" },
-] as const satisfies readonly { prefix: string; labelKey: MessageKey }[];
+  { prefix: WHEEL_PREFIXES[0], labelKey: "editor.wheels.lift" },
+  { prefix: WHEEL_PREFIXES[1], labelKey: "editor.wheels.gamma" },
+  { prefix: WHEEL_PREFIXES[2], labelKey: "editor.wheels.gain" },
+  { prefix: WHEEL_PREFIXES[3], labelKey: "editor.wheels.offset" },
+] as const satisfies readonly { prefix: WheelPrefix; labelKey: MessageKey }[];
 
 export interface WheelsPanelProps {
   store: EditorStore;
@@ -79,11 +80,7 @@ export function WheelsPanel(props: WheelsPanelProps): JSX.Element {
             onCommit={() => props.onConfirm?.()}
             onGestureStart={() => props.store.beginParamDrag()}
             onGestureEnd={() => props.store.endParamDrag()}
-            onReset={() => {
-              props.store.setParam(id(wheel.prefix, "Hue"), 0);
-              props.store.setParam(id(wheel.prefix, "Sat"), 0);
-              props.onConfirm?.();
-            }}
+            onReset={() => resetWheel(props.store, wheel.prefix, props.onConfirm)}
             onResetLevel={() => {
               props.store.resetParam(id(wheel.prefix, "Level"));
               props.onConfirm?.();

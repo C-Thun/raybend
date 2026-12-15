@@ -9,8 +9,19 @@
       "version": 1,
       "items": {}
     },
-    "generator": "paintress/0.8.1",
-    "updated_at": "2026-11-16T15:37:28.451Z",
-    "created_at": "2026-11-16T15:37:28.451Z"
+    "generator": "paintress/0.11.0",
+    "updated_at": "2026-12-14T06:58:24.408Z",
+    "created_at": "2026-11-16T15:37:28.451Z",
+    "fonts": {
+      "families": {
+        "Noto Sans SC": {
+          "source": {
+            "kind": "system"
+          },
+          "preview": "Droid Sans Fallback",
+          "note": "界面正文（应用内由 @fontsource 提供；本机截图用 Droid Sans Fallback 代打）"
+        }
+      }
+    }
   }
 }
