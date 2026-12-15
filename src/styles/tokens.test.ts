@@ -257,5 +257,22 @@ test("全局层级：message > easy copy tip > 弹窗内提示/标题栏菜单 >
   const levels = ["--z-toast", "--z-easy-copy-tip", "--z-popover", "--z-modal", "--z-titlebar", "--z-scrim"].map(value);
   assert.ok(levels.every((level, index) => index === 0 || levels[index - 1]! > level), levels.join(" > "));
   const base = readFileSync(new URL("../index.css", import.meta.url), "utf8");
-  assert.match(base, /\[data-easy-copy-tip\][^{}]*\{[^{}]*--z-index: var\(--z-easy-copy-tip\) !important/s);
+  /*
+   * ❗断的是**直写的 `z-index`**，不是 `--z-index` 变量（2026-12 修）。
+   *
+   * 历史教训：这条以前只断言 `--z-index: var(--z-easy-copy-tip) !important` —— 它全程通过，
+   * 而真机上气泡被 titlebar 盖住。因为 Ark 5.40 / Zag 1.47 起 popper 不再把
+   * `z-index: var(--z-index)` 写到位置器上（改成读内容元素的计算 z 再回填），
+   * 于是“变量赋对了”与“浮层真在上面”彻底脱钩。测试钉住的东西必须是**效果**（`z-index`）。
+   */
+  assert.match(
+    base,
+    /\[data-scope="menu"\]\[data-part="positioner"\][^{}]*\{[^{}]*z-index:\s*var\(--z-popover\)\s*!important/s,
+    "popper 位置器必须直写 z-index（只赋 --z-index 变量已经不管用了）",
+  );
+  assert.match(
+    base,
+    /\[data-easy-copy-tip\][^{}]*\{[^{}]*z-index:\s*var\(--z-easy-copy-tip\)\s*!important/s,
+    "easy copy 气泡必须直写 z-index（`--z-index` 变量不再是契约）",
+  );
 });

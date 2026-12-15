@@ -473,7 +473,9 @@ Rust 侧的合法值在 `store/marking.rs` 的 `COLORS`（校验用，**不重�
 2. 新增浮层组件时，到 `index.css` 里加一行「哪个 `data-scope`/`data-part` → 用哪个令牌」；
 3. 需要「一个浮层压在另一个浮层上」时，**用更高的令牌**，不要靠 DOM 顺序。
 
-> ⚠️ **dialog 三件套例外**（2026-09-20 实测）：「赋 `--z-index` 变量」那套机制
+> ⚠️ **两处例外（都实测过，别再重复踩）**
+>
+> **① dialog 三件套**（2026-09-20）：「赋 `--z-index` 变量」那套机制
 > **只对 popper 系**（menu / tooltip / select / combobox / date-picker）生效 ——
 > Zag 的 dialog positioner **根本不写** `z-index: var(--z-index)`（实测计算值 `auto`、
 > 内联里也没有 z-index），弹窗于是只能靠 DOM 顺序，**被工作区里 `z-10` 的看图/胶片覆盖层压住**
@@ -481,6 +483,14 @@ Rust 侧的合法值在 `store/marking.rs` 的 `COLORS`（校验用，**不重�
 > 所以 dialog 的 backdrop / positioner 要**直接**写 `z-index`，并按 `DialogFrame` 写入的
 > `--dialog-layer`（弹窗栈深，1 起）每层抬 2 档：`calc(var(--z-scrim|--z-modal) + (var(--dialog-layer, 1) - 1) * 2) !important`。
 > 这样后开的弹窗永远在上，不再依赖 Portal 的 DOM 顺序。
+>
+> **② popper 也变成「必须直写」了**（2026-12，Ark 5.40 / Zag 1.47）：新版 popper 不再把
+> `z-index: var(--z-index)` 写到位置器上，而改成 `syncZIndex(floating, content)` ——
+> **读内容元素的计算 `z-index`** 再回填，我们的 Content 是 `auto` ⇒ 永不回填 ⇒ 位置器退成 `auto`
+> ⇒ 所有菜单/提示被 `titlebar`（`z-70`）压住（真机症状：flowbar 右侧 `easy copy` 气泡被标题栏切掉）。
+> 所以 `index.css` 里 popper 那几条现在**两条都写**：`--z-index`（给旧版本）+ `z-index`（当前生效路径）。
+> 判据在 `styles/tokens.test.ts`（断 `z-index` 声明）与 `pnpm smoke:ui`（一条 `z-titlebar` 横带压住气泡后
+> 用 `elementFromPoint` 验命中）—— **只断言变量是不合格的**，变量赋得再对也可能没人消费。
 >
 > **为什么不能用 Tailwind 的 z 工具类**（2026-09-16 踩坑记录）：
 > Ark/Zag 的浮层元素带**内联** `z-index: var(--z-index)`，而 `--z-index` 由 Zag 的层级栈赋值、
@@ -585,6 +595,24 @@ Rust 侧的合法值在 `store/marking.rs` 的 `COLORS`（校验用，**不重�
 >
 > 冒烟盯着它：`pnpm smoke:ui` 会量右栏信息面板在紧凑 / 宽松下的左右 padding
 > （必须变大、且右侧更小），并断言滚动容器带 `stable`。
+
+#### 8.9.1 一级 / 二级滚动（崔总 2026-12-09 定）
+
+> 「right 或是 left 可以有多个滚动条，但滚动条只有一级，如果滚动条内有滚动条，
+> 那么次级滚动条……设计成为无滚动条样式……加一个纵向的 fade out 渐变，大约 10 像素左右，
+> 然后在区域的中间，加一个向上或向下的小三角箭头……滚到头后消失。」
+
+- **判据**：滚动区的**祖先链上还有滚动区** → 二级；同级并列（彼此不是祖先）都算一级。
+- **一级**：§8.9 的三条不变（`stable` 槽位 + 滚动侧 padding + 细滚动条）。
+- **二级（hint）**：不画条、不占槽；能滚的方向 10px `mask` 淡出；8×5 三角（`fg-accent`）
+  水平居中压在淡出带里；滚到顶 / 底对应一侧消失。组件 `ScrollBox bar="hint"`，
+  样式 `.scroll-hint`（`scrollbar.css`），规格 `design/scroll-hint.md`。
+- **落点**：浏览右栏拍摄信息块（嵌在信息面板里）；同级并列的（导入左列库列表/目录树、
+  导出右列预设/设置、编辑左列上面板/底部信息）保持现状。
+- **横向**：纵向滚动容器一律 `overflow-x: hidden`（`.scroll-y-reserved` 自带）——
+  不该出现滚动条时绝对不能出现。2026-12-09 的教训：色盘页签 `scrollWidth 266 > 258`，
+  根因是 `fade-x-end-fit` 配在了 `flex-1` 盒子上（border box 比槽位宽 8px），
+  `ColorWheel` 已改回 `.fade-x-end`。
 
 ---
 
@@ -1574,3 +1602,4 @@ browse 的「删除」接的就是 `Delete` 键那条命令（含确认与回收
 | 2026-10-31 | **新增 §15.5 控制点色板**（崔总定）：编辑区控制点固定八色、按「已用最少」自动分配、存下标不存色值；与 browse 色标（`--label-*`）刻意分家 |
 | 2026-10-31 | **弹窗辅色边界线减半（崔总）**：1px → **0.5px**，「淡淡一圈就行」。新增令牌 `--dialog-ring-w: 0.5px`，`DialogFrame` / 命令面板 / `MigrationGate` 三处统一引用，颜色仍走 `--dialog-ring`（未改）；0.5px 由 `inset-ring`（box-shadow）绘制，非整数 DPR 下自然淡出，不需要额外降透明度。设计稿：`main.ptr` 的 32 个弹窗帧同步改为 0.5px；`browse.ptr` / `editor.ptr` / `export.ptr` 的弹窗帧本就没有描边，仍按 PLAN §5 #11 待补 |
 | 2026-11-12 | **设计稿工具改用 paintress（崔总定）**：`.pen` 的读/写/校验/截图一律走 paintress，Pencil 弃用。事实修正：paintress 会解析数字变量（`width`/`height` 传 `$令牌` 能生效），§8.4 原先「画布无法表达密度」的前提不再成立 —— 但**尺寸以实现为准**的产品口径不变（§8.4）。操作手册见 `.agents/memory/PAINTRESS.md` |
+| 2026-12-14 | **右列 +10% 与一级/二级滚动（崔总 2026-12-09 定）**：`--panel-w-right` 276/288 → **304/316**（两档内容区都是 **286px**，padding 不动，+28 全进内容）；新增 §8.9.1：滚动条只有一级 —— 嵌在滚动区里的滚动区改用「无条 + 10px 淡出 + `fg-accent` 三角」（`ScrollBox bar="hint"`，规格 `design/scroll-hint.md`）；纵向滚动容器统一 `overflow-x: hidden`（根因：`ColorWheel` 轮名 `flex-1` + `fade-x-end-fit` 撑出 8px，色盘页签 266 > 258）；导入 / 导出右列的横向 padding 归位到子块，四个 flow 内容宽一致 |

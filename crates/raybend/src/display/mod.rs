@@ -82,6 +82,14 @@ pub enum ImagePurpose {
     /// * 位图 / RAW + 有编辑 → 全尺寸渲染（RAW 走**完整解码**，不用内嵌预览）；
     /// * 这是看图的**终态**：`Screen` 只在它到达之前顶着（`specs/view-true-image.md`）。
     Full,
+    /// **编辑总览**（2026-12 加，崔总口径）：编辑器左下那块 ~250 CSS px 的导航缩图。
+    ///
+    /// 它**不是看图**，所以不参与「看图永远原图像素」（`AGENTS.md` §2.25）的口径；
+    /// 也**不读不写**任何磁盘缓存 —— 前端 `ThumbQueue` 的 blob URL 就是它的缓存。
+    /// 像素源优先用相机内嵌预览（见 `SizeClass::prefers_embedded`），因为总览要
+    /// 跟着拉杆走，而 RAW 真解码是 1300–1400 ms 起。
+    /// 栈里已冻结 V2 色彩时保留完整 V2 路径（legacy 不支持这种栈，正确性优先）。
+    Overview,
 }
 
 impl ImagePurpose {
@@ -93,6 +101,7 @@ impl ImagePurpose {
             "screen" => Some(Self::Screen),
             "original" => Some(Self::Original),
             "full" => Some(Self::Full),
+            "overview" => Some(Self::Overview),
             _ => None,
         }
     }
@@ -106,6 +115,7 @@ impl ImagePurpose {
             // 之后真身那条需求由 `Full` 承担（那里真的会去全尺寸渲染）。
             Self::Screen | Self::Original => SizeClass::Screen,
             Self::Full => SizeClass::Full,
+            Self::Overview => SizeClass::Overview,
         }
     }
 }
@@ -567,6 +577,7 @@ mod tests {
             ("screen", ImagePurpose::Screen),
             ("original", ImagePurpose::Original),
             ("full", ImagePurpose::Full),
+            ("overview", ImagePurpose::Overview),
         ] {
             assert_eq!(ImagePurpose::parse(text), Some(expected));
         }
@@ -622,6 +633,16 @@ mod tests {
             "1:1（FULL）还没实现，原图的退路是屏幕档"
         );
         assert_eq!(ImagePurpose::Grid.size_class(), SizeClass::Grid);
+    }
+
+    /// 总览用途（2026-12）：落到自己的 640 小图档，**不是** `screen`（1920）。
+    ///
+    /// 这一条守的是「总览又被改回 1920」——真机上那就是「大图变了、缩图还停着」几秒。
+    #[test]
+    fn overview_purpose_renders_its_own_small_class() {
+        assert_eq!(ImagePurpose::Overview.size_class(), SizeClass::Overview);
+        assert_ne!(ImagePurpose::Overview.size_class(), SizeClass::Screen);
+        assert!(SizeClass::Overview.prefers_embedded());
     }
 
     #[test]

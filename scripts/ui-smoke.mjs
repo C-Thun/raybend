@@ -877,6 +877,69 @@ try {
   }
 
   /*
+   * **z 阶梯：浮层必须画在 titlebar 之上**（崔总 2026-12 报的 easy copy 气泡被压住）。
+   *
+   * 为什么单测钉不住：绘制顺序是浏览器的事，纯 node 测看不见；更阴的是我们曾经只断言
+   * `--z-index` 变量（`styles/tokens.test.ts`）—— 变量赋得再对，没人消费也照样被压：
+   * Ark 5.40 / Zag 1.47 起 popper 不再自己写内联 `z-index`，于是全部浮层退成 `auto`。
+   *
+   * 做法：悬停画廊里的那一组 easy copy，拿到**已经弹出来的气泡**，再按它的矩形在 `<body>`
+   * 上盖一条 `z-index: var(--z-titlebar)` 的横带（= titlebar 的档位），只盖气泡的上半截
+   * （指针在触发元素上、不碰横带，悬停不会掉）。然后在重叠区调 `elementFromPoint`：
+   * 命中的必须落在气泡（positioner）内部。
+   *
+   * 为什么横带是**临时注入**而不是画廊里那条静态的：画廊内容住在一个滚动容器里，
+   * 静态横带会被容器的上边缘裁掉（实测），而真机的 titlebar 是根级、不会被裁 ——
+   * 注入的这条与真机同构（根堆叠上下文、无裁剪），几何还直接跟着气泡走，稳定。
+   */
+  const zTarget = await centerOf('[data-z-band-trigger]');
+  if (zTarget === null) {
+    problems.push(
+      '画廊缺层级命中用例（data-z-band-trigger）—— KitchenSink 的冒烟钩子被删了？',
+    );
+  } else {
+    await parkMouse();
+    await sweep({ x: 4, y: 4 }, zTarget);
+    const hit = await evaluate(`(() => {
+      const pos = [...document.querySelectorAll('[data-scope="tooltip"][data-part="positioner"]')].at(-1);
+      if (!pos) return { tip: false };
+      const t = pos.getBoundingClientRect();
+      if (t.width < 4 || t.height < 4) return { tip: false };
+      const band = document.createElement('div');
+      band.id = 'z-probe-band';
+      band.style.cssText = 'position:fixed;pointer-events:auto;border-radius:4px;'
+        + 'left:' + Math.round(t.left - 12) + 'px;'
+        + 'width:' + Math.round(t.width + 24) + 'px;'
+        + 'top:' + Math.round(t.top) + 'px;'
+        + 'height:' + Math.max(4, Math.round(t.height * 0.6)) + 'px;'
+        + 'z-index:var(--z-titlebar);background:var(--surface-layer, #333);';
+      document.body.appendChild(band);
+      const b = band.getBoundingClientRect();
+      const x = Math.round(b.left + b.width / 2);
+      const y = Math.round(b.top + b.height / 2);
+      const node = document.elementFromPoint(x, y);
+      const result = {
+        tip: true,
+        point: { x, y },
+        inside: Boolean(node && pos.contains(node)),
+        hitTag: node ? node.tagName : null,
+        tipZ: getComputedStyle(pos).zIndex,
+        bandZ: getComputedStyle(band).zIndex,
+      };
+      band.remove();
+      return result;
+    })()`);
+    if (!hit.tip) {
+      problems.push('层级用例：悬停后没弹出气泡（拿不到 positioner）');
+    } else if (!hit.inside) {
+      problems.push(
+        `气泡被 z-titlebar 压住了（命中 ${hit.hitTag}；气泡 z=${hit.tipZ}，横带 z=${hit.bandZ}）—— z 阶梯没生效`,
+      );
+    }
+    await parkMouse();
+  }
+
+  /*
    * 数据库升级遮罩（M2-W2）：升级期间**鼠标与键盘都得挡住**。
    *
    * 为什么值得断言：只挡鼠标是最容易犯的错 —— 外观上一切正常，
@@ -2798,10 +2861,34 @@ try {
       tab("色盘")?.click();
       await new Promise((resolve) => setTimeout(resolve, 300));
       advanced.swatch = height();
-      advanced.swatchEmpty = advancedGroup.querySelector("[data-editor-swatch]") !== null;
+      advanced.swatchEmpty = advancedGroup.querySelector("[data-editor-wheels]") !== null;
       tab("曲线")?.click();
       await new Promise((resolve) => setTimeout(resolve, 300));
       advanced.back = height();
+
+      /*
+       * 右栏不许横向溢出（崔总 2026-12-09）：色盘页签曾经 266 > 258 ——
+       * ColorWheel 的轮名同时用了 flex-1 与 fade-x-end-fit，border box 比槽位宽 8px。
+       * 这里逐页签量，并确认滚动层真的带 overflow-x: hidden（结构性兜底）。
+       * ⚠️ 本段在模板串里：注释不要写反引号（会把模板串截断）。
+       */
+      advanced.rail = [];
+      for (const groupSelector of ['[data-editor-group="params"]', '[data-editor-group="curve"]']) {
+        const group = document.querySelector(groupSelector);
+        if (group === null) continue;
+        for (const item of [...group.querySelectorAll('[data-part="item"]')]) {
+          item.click();
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          const rail = document.querySelector("[data-editor-param-scroll]");
+          if (rail === null) continue;
+          advanced.rail.push({
+            tab: (item.textContent || "").trim(),
+            cw: Math.round(rail.clientWidth),
+            sw: Math.round(rail.scrollWidth),
+            ox: getComputedStyle(rail).overflowX,
+          });
+        }
+      }
 
       /*
        * 色彩管理页签（崔总 2026-10-10 两处实报）：
@@ -2940,7 +3027,7 @@ try {
     } else {
       const advanced = editor.advanced;
       if (!advanced.swatchEmpty) {
-        problems.push("色盘页签里没有空面板（data-editor-swatch）—— 预留位不见了");
+        problems.push("色盘页签里没有色轮面板（data-editor-wheels）—— 面板没挂上（选择器在 2026-12-14 从旧的 data-editor-swatch 更正）");
       }
       if (advanced.swatch > advanced.curve + 40) {
         problems.push(`切到色盘后右栏高度涨了（${advanced.curve} → ${advanced.swatch}）—— 空面板不该撑长`);
@@ -2967,6 +3054,20 @@ try {
           `编辑右栏滚到底后整页高出视口 ${advanced.pageOverflow}px` +
             "—— Ark 隐藏 input 逃到文档坐标上，点开关会把整窗滚走（崔总 2026-10-10）",
         );
+      }
+      for (const row of advanced.rail ?? []) {
+        if (row.sw > row.cw + 1) {
+          problems.push(
+            `编辑右栏「${row.tab}」横向溢出（${row.sw} > ${row.cw}）` +
+              "—— 内容超出右列宽度，会冒横向滚动条（崔总 2026-12-09）",
+          );
+        }
+        if (row.ox !== "hidden") {
+          problems.push(
+            `编辑右栏「${row.tab}」的滚动层没有 overflow-x: hidden（实测 ${row.ox}）` +
+              "—— 任何残留越界都会变成横向滚动条",
+          );
+        }
       }
     }
   }

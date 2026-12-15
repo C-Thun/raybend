@@ -1043,6 +1043,38 @@ export default function KitchenSink() {
                 </EasyCopy>
               </div>
             </Row>
+            {/*
+              **层级命中用例**（`pnpm smoke:ui` 的钩子，2026-12 加）：
+
+              假横带用 `z-index: var(--z-titlebar)`（= titlebar 的档位），摆在 easy copy
+              气泡会出现的位置上 —— 画廊里这一份是给人看的说明；冒烟的**断言**不靠它：
+              滚动容器会把静态横带的上半截裁掉，而真机 titlebar 是根级不裁剪，所以
+              脚本悬停后**临时注入**一条同构横带（跟着气泡的矩形走），再调
+              `elementFromPoint` 验命中的是不是气泡内部。
+
+              为什么需要它：Ark 5.40 / Zag 1.47 起 popper 不再自己写内联 `z-index`，
+              我们只赋 `--z-index` 变量的做法一夜之间失效，而单测全绿、只有真机上
+              被 titlebar 压住才看得出来。
+
+              ⚠️ 静态这一条**不能**加 `pointer-events-none`：它虽不参与断言，但一旦
+              有人拿它做命中测试，跳过它就等于永远“通过”。
+            */}
+            <Row label="层级（冒烟钩子）">
+              <div class="relative inline-flex items-end pt-12" data-z-band-host>
+                <div
+                  data-z-band
+                  aria-hidden="true"
+                  class="absolute top-0 left-0 h-9 w-72 rounded-ui bg-surface-bar"
+                  style={{ "z-index": "var(--z-titlebar)" }}
+                />
+                <span class="relative inline-flex" data-z-band-trigger>
+                  <EasyCopy value="层级命中用例">
+                    <span class="text-fg-2">层级</span>
+                    <span>气泡要在假 titlebar 之上</span>
+                  </EasyCopy>
+                </span>
+              </div>
+            </Row>
             <Row label="easy destroy">
               <EasyDestroyButton
                 label="移除演示条目"

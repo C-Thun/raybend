@@ -136,6 +136,9 @@ impl Class {
             // 1920：import 不生成也不请求这一档（占位用 384），所以不缓存 ——
             // 真有人请求就现算，别在内存里留一份没人再要的 1920。
             SizeClass::Screen => None,
+            // 编辑总览档同理不进这份缓存：它由 `view_image(Overview)` 现算现发，
+            // 前端 `ThumbQueue` 的 blob URL 就是它的缓存（2026-12）。
+            SizeClass::Overview => None,
         }
     }
 }
@@ -400,6 +403,19 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, vec![1u8; bytes]).unwrap();
         path
+    }
+
+    /// **哪些档不进这份内存缓存**（`AGENTS.md` §2.24）：
+    ///
+    /// * `Screen`（1920）：import 不生成也不请求这一档，真有人要就现算；
+    /// * `Overview`（编辑总览，2026-12）：它**不落盘**，而且前端 `ThumbQueue`
+    ///   已经拿着 blob URL 了 —— 在 Rust 侧再留一份就是白占内存。
+    #[test]
+    fn only_grid_and_full_are_memory_cached() {
+        assert_eq!(Class::of(SizeClass::Grid), Some(Class::Small));
+        assert_eq!(Class::of(SizeClass::Full), Some(Class::Full));
+        assert_eq!(Class::of(SizeClass::Screen), None);
+        assert_eq!(Class::of(SizeClass::Overview), None);
     }
 
     #[test]

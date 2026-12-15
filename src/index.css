@@ -114,6 +114,16 @@ textarea,
  *
  * 所以这里按 Ark 的 data 属性集中赋值一次，值取自 tokens.css 的 z 轴阶梯。
  * 新增浮层组件时，**到这里加一行**，别在组件里写 z。
+ *
+ * ❗**2026-12 修正：必须直写 `z-index`，只赋 `--z-index` 变量已经没用了。**
+ * Ark 5.40 / Zag 1.47 改了 popper 的落地方式（`get-placement` 的 `syncZIndex`）：
+ * 它不再无条件把 `z-index: var(--z-index)` 写到浮动元素上，而是**读内容元素的计算
+ * `z-index`** 再回填 —— 我们的 Content 是 `auto` ⇒ 永远不回填 ⇒ 位置器退成 `auto`
+ * ⇒ 所有菜单/提示被 `titlebar`（`z-70`）压住（真机症状：flowbar 右侧 `easy copy`
+ * 气泡被标题栏切掉）。变量赋得再对都没用，**变量本身不再是契约**。
+ *
+ * 现在两条都留着：变量那两句对旧版本 Zag 仍然有效，直写的那句是当前的生效路径。
+ * 判据（`styles/tokens.test.ts` 与 `pnpm smoke:ui` 的层级命中用例）断的是**直写**那句。
  */
 /*
  * ⚠️ **必须带 `!important`**（2026-09-16 实测）：`@zag-js/popper` 把浮动元素的
@@ -131,11 +141,13 @@ textarea,
 [data-scope="combobox"][data-part="positioner"],
 [data-scope="date-picker"][data-part="positioner"] {
  --z-index: var(--z-popover) !important;
+ z-index: var(--z-popover) !important;
 }
 
 /* 只抬 easy copy 的 Portal 气泡；触发元素仍在 flowbar/工作区原位。 */
 [data-scope="tooltip"][data-part="positioner"][data-easy-copy-tip] {
  --z-index: var(--z-easy-copy-tip) !important;
+ z-index: var(--z-easy-copy-tip) !important;
 }
 
 [data-scope="dialog"][data-part="backdrop"] {

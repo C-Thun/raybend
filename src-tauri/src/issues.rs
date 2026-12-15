@@ -706,6 +706,9 @@ fn fill_issue_snapshots<R: Runtime>(
                     render::PIPELINE_VERSION,
                 )
                 .is_some(),
+            // 总览档（`Overview`）**不落盘**（2026-12）：定稿快照里永远不存在它，
+            // 也不该被自愈链当成“缺了一张”。
+            SizeClass::Overview => false,
         }
     };
     let missing = missing_snapshot_sizes(sizes, &mut present);
@@ -727,6 +730,8 @@ fn fill_issue_snapshots<R: Runtime>(
             // 进不来：`missing_snapshot_sizes` 只在 `SNAPSHOT_ORDER`（两档）里挑，
             // 真身档按需生成（`thumbs::render_full_cached`），不在这条自愈链上。
             SizeClass::Full => {}
+            // 总览档不落盘，永远不在 `wanted` 里。
+            SizeClass::Overview => {}
         }
     }
     Ok(Some(IssueSnapshotsFilled {

@@ -211,7 +211,18 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
     return JSON.stringify([repo, Number(asset), variant, revision, choice]);
   };
   const overviewImages = createThumbQueue({
-    load: (path) => getViewImage(path, "screen"),
+    /*
+     * 总览走**自己的小图档**（长边 640 / JPEG / 内存，`purpose: "overview"`）：
+     * 不再是 browse 那张 1920 预览（崔总 2026-12：这是编辑时的缩图，不引用浏览用的真缩图）。
+     *
+     * 失败只意味着这一块没更新（`ThumbQueue` 会**旧图留守**，不会闪成白底），
+     * 但要让人知道原因 —— 所以报一条 toast（`AGENTS.md` §2.29）。
+     */
+    load: (path) =>
+      getViewImage(path, "overview").catch((error: unknown) => {
+        reportError(String(error));
+        return null;
+      }),
     concurrency: 2,
     maxEntries: 24,
   });
@@ -1119,10 +1130,21 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
         if (path !== null) {
           thumbs.refresh(path);
           setIssueThumbRevision((value) => value + 1);
-          // 1920 预览排队在后台；就绪后再刷总览图（总览读的就是这份预览）
-          void previews.push(path, persistTail, String(rev)).then(() => {
+          /*
+           * **总览：落库一完成就刷，与 1920 预览各走各的。**
+           *
+           * 以前它是挂在 `previews.push(...).then()` 里的 —— 那等于要等
+           * 一趟 1920 渲染（实测解码 ≈2 s + AVIF 编码 ≈4.65 s），真机上就是
+           * 「大图已经变了，左下缩图还停着」几秒到几十秒（崔总 2026-12）。
+           *
+           * `persistTail` 没有别的意思：总览的像素来自库里那份栈，所以必须等
+           * **排在前面的写入**都落定（否则可能读到上一版）。
+           */
+          void persistTail.then(() => {
             if (currentPath() === path) overviewImages.refresh(path);
           });
+          // 1920 预览排队在后台（定稿 / 换 issue 那些地方要等它，总览不等）
+          void previews.push(path, persistTail, String(rev));
         }
       })
       .catch((error: unknown) => {
@@ -1374,10 +1396,11 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
         if (path !== null) {
           thumbs.refresh(path);
           setIssueThumbRevision((value) => value + 1);
+          // 撤销 / 重做已经把栈读回来了（`getDevelopStack` 读的就是库里那份），
+          // 所以总览直接刷，同样不挂在 1920 预览上。
+          if (currentPath() === path) overviewImages.refresh(path);
           const revision = String(props.store.developRev());
-          void previews.push(path, undefined, revision).then(() => {
-            if (currentPath() === path) overviewImages.refresh(path);
-          });
+          void previews.push(path, undefined, revision);
         }
       })
       .catch((error: unknown) => {
