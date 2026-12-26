@@ -486,10 +486,7 @@ pub(crate) fn prepare<R: Runtime>(
         .begin_task(repository)
         .map_err(|e| e.to_string())?;
     let catalog = app.state::<BrowseState>().lease(app, repository)?;
-    let dictionary = app.state::<crate::db::DbState>().with(app, |db| {
-        db.read(raybend::store::tags::list_all).map_err(|e| e.to_string())
-    })?;
-    catalog.write(move |conn| raybend::store::organization::sync_legacy_terms(conn, &dictionary)).map_err(|e| e.to_string())?;
+    crate::tags::sync_legacy_terms_if_stale(app, catalog.as_ref())?;
     let mut prepared = prepare_with_catalog(catalog, captured)?;
     if let Some(prepared) = &mut prepared {
         prepared._permit = Some(permit);
@@ -506,6 +503,16 @@ fn prepare_with_catalog(
         let source=raybend::export::resolve_captured_source(conn,&root,captured)?;
         let suffix=raybend::export::issue_suffix(conn,&captured.reference)?;
         let(taken_at,brand,model,author,description)=conn.query_row("SELECT taken_at,camera_make,camera_model,author,description FROM assets WHERE id=?1",[captured.reference.asset_id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)))?;
+        /*
+         * 未命名的数字关联补不回来时**跳过这一张**（不抛整批异常）：导出写的是新文件，
+         * 写进去的会是占位名而不是真名；用户改名之后重新入队即可。
+         */
+        let unnamed = raybend::store::photo_tags::unnamed_tag_count(conn, captured.reference.asset_id)?;
+        if unnamed > 0 {
+            return Err(raybend::Error::Unsupported(format!(
+                "这张照片有 {unnamed} 个标签缺少名字（来自别的库或词典被清理过），已跳过导出；请先在标签面板把它们改名"
+            )));
+        }
         Ok(Some(Prepared{_permit:None,catalog:std::sync::Arc::clone(&catalog),source,naming:raybend::export::output::Naming{taken_at,brand,model},author,description,tags:raybend::store::photo_tags::effective_names(conn,captured.reference.asset_id)?,suffix}))
     }).map_err(|e|e.to_string())
 }

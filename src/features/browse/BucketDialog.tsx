@@ -9,6 +9,7 @@ import type { PhotoBucket, RuleGroup, RuleSet, RulesPreview } from "../../api/or
 import { previewBucketRules } from "../../api/organization.ts";
 import { Button } from "../../components/ui/Button.tsx";
 import { Dialog } from "../../components/ui/Dialog.tsx";
+import { Input } from "../../components/ui/Form.tsx";
 import { t } from "../../i18n/index.ts";
 import { COLOR_VALUES, LOCK_LEVELS } from "../../lib/marking-state.ts";
 import { emptyRuleDraft, ruleTagChips } from "./organization-rules.ts";
@@ -110,10 +111,9 @@ export function BucketDialog(props: BucketDialogProps) {
   >
     <div class="flex max-h-[70vh] flex-col gap-3 overflow-y-auto">
       <Show when={props.note}>{(note) => <p class="text-fs-1 text-fg-3">{note()}</p>}</Show>
-      <label class="flex flex-col gap-1 text-fs-1 text-fg-2">
+      <label for="bucket-dialog-name" class="flex flex-col gap-1 text-fs-1 text-fg-2">
         {t("org.bucketName")}
-        <input class="h-8 rounded-ui bg-surface-bar px-2 text-fs-2 text-fg-1 outline-none focus:ring-1 focus:ring-brand"
-          value={name()} onInput={(event) => setName(event.currentTarget.value)} maxLength={80} />
+        <Input id="bucket-dialog-name" value={name()} onInput={(event) => setName(event.currentTarget.value)} maxLength={80} />
       </label>
       <For each={rules().groups}>
         {(group, index) => <div class="flex flex-col gap-2 rounded-ui bg-surface-bar p-3">
@@ -213,6 +213,14 @@ export function BucketDialog(props: BucketDialogProps) {
         onClick={() => setRules((current) => ({
           groups: [...current.groups, ...emptyRuleDraft().groups],
         }))}>{t("org.addRuleGroup")}</Button>
+      {/*
+        删掉最后一组 = 停止自动收片、**保留已有成员**（规格 §5.1 要求「明确表现」）。
+        后端行为是对的（`rule_json` 变 NULL，成员不动），但界面必须说清楚，
+        否则用户会以为「规则清空了 = 桶也空了」。
+      */}
+      <Show when={rules().groups.length === 0 && (props.bucket?.rules.groups.length ?? 0) > 0}>
+        <p class="text-fs-1 text-fg-2" role="status">{t("org.rulesClearedHint")}</p>
+      </Show>
       <Show when={preview()}>{(result) =>
         <div class="space-y-1">
           <p class="text-fs-1 text-fg-3">{t("org.previewCount").replace("{n}", String(result().matches))}</p>

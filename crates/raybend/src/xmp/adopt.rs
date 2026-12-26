@@ -5,13 +5,17 @@ use rusqlite::{Connection, OptionalExtension};
 use super::ParsedSidecar;
 use crate::store::{assets, develop, issues, photo_tags, tags};
 
-/// 调用方仅传新登记的资产。关键词已经在 app.db 对齐成 ID。
+/// 调用方仅传新登记的资产。
 /// `false` 表示资产不存在、已有用户数据，或 sidecar 没有可采纳内容。
+///
+/// `keywords` 是**文字**而不是 app.db 的 id：词典满额时外壳层拿不到新词的 id，
+/// 按 id 挂就会把那些词悄悄丢掉（2026-12-23 排摸发现）。这里按文字落
+/// `tag_terms` + 手动来源行，词典里有的再补一条数字关联（`asset_tags`）。
 pub fn adopt(
     conn: &Connection,
     asset_id: i64,
     parsed: &ParsedSidecar,
-    tag_ids: &[i64],
+    keywords: &[String],
     now_ms: i64,
 ) -> crate::Result<bool> {
     // 未知来源扩展不能把 subject 中的 AI 静默变成手动标签。
@@ -94,8 +98,26 @@ pub fn adopt(
         photo_tags::restore_sidecar(&tx, asset_id, state, now_ms)?;
         adopted |= state.has_content();
     } else {
-        for id in tag_ids {
-            adopted |= tags::attach_tag(&tx, asset_id, *id, now_ms)?;
+        for name in keywords {
+            let key = crate::store::organization::ensure_term(&tx, name, None)?;
+            let legacy: Option<i64> = tx.query_row(
+                "SELECT legacy_tag_id FROM tag_terms WHERE tag_key=?1",
+                [&key],
+                |r| r.get(0),
+            )?;
+            let attached = match legacy {
+                Some(id) => tags::attach_tag(&tx, asset_id, id, now_ms)?,
+                // 词典里没有这个名字（满额被跳过）：只落文字，不丢词。
+                None => false,
+            };
+            if !attached {
+                tx.execute(
+                    "INSERT OR IGNORE INTO asset_tag_sources(asset_id,tag_key,source,tagged_at)
+                     VALUES(?1,?2,'manual',?3)",
+                    rusqlite::params![asset_id, key, now_ms],
+                )?;
+            }
+            adopted = true;
         }
     }
     tx.commit()?;
@@ -113,8 +135,11 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         crate::store::pragma::apply(&conn, false).unwrap();
         migration::apply(&mut conn, DbKind::Catalog, migration::Backups::none(), 1).unwrap();
-        conn.execute_batch("INSERT INTO assets(id, imported_at, updated_at) VALUES(1,1,1);")
-            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO assets(id, imported_at, updated_at) VALUES(1,1,1);
+             INSERT INTO tag_terms(tag_key,display_name,legacy_tag_id) VALUES('旅行','旅行',7);",
+        )
+        .unwrap();
         conn
     }
 
@@ -149,7 +174,7 @@ mod tests {
         let conn = db();
         let sidecar = parsed();
         crate::store::fts::rebuild(&conn).unwrap();
-        assert!(adopt(&conn, 1, &sidecar, &[7], 100).unwrap());
+        assert!(adopt(&conn, 1, &sidecar, &["旅行".to_string()], 100).unwrap());
         assert_eq!(develop::load(&conn, 1).unwrap(), sidecar.latest.unwrap());
         let issue = issues::list(&conn, 1).unwrap().remove(0);
         assert_eq!(
@@ -172,7 +197,7 @@ mod tests {
             .unwrap(),
             1
         );
-        assert!(!adopt(&conn, 1, &parsed(), &[7], 101).unwrap());
+        assert!(!adopt(&conn, 1, &parsed(), &["旅行".to_string()], 101).unwrap());
         assert_eq!(issues::list(&conn, 1).unwrap().len(), 1);
     }
 
@@ -186,7 +211,7 @@ mod tests {
         ] {
             let conn = db();
             conn.execute_batch(sql).unwrap();
-            assert!(!adopt(&conn, 1, &parsed(), &[7], 100).unwrap());
+            assert!(!adopt(&conn, 1, &parsed(), &["旅行".to_string()], 100).unwrap());
             assert!(develop::load(&conn, 1).unwrap().is_empty());
             assert!(issues::list(&conn, 1).unwrap().is_empty());
         }
@@ -206,7 +231,7 @@ mod tests {
         ] {
             let conn = db();
             develop::save(&conn, 1, &latest, 2).unwrap();
-            assert!(!adopt(&conn, 1, &parsed(), &[7], 100).unwrap());
+            assert!(!adopt(&conn, 1, &parsed(), &["旅行".to_string()], 100).unwrap());
             assert_eq!(develop::load(&conn, 1).unwrap(), latest);
         }
     }
@@ -215,7 +240,7 @@ mod tests {
     fn a_database_failure_rolls_back_the_entire_recovery() {
         let conn = db();
         conn.execute_batch("CREATE TRIGGER reject_tag BEFORE INSERT ON asset_tags BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;").unwrap();
-        assert!(adopt(&conn, 1, &parsed(), &[7], 100).is_err());
+        assert!(adopt(&conn, 1, &parsed(), &["旅行".to_string()], 100).is_err());
         assert!(develop::load(&conn, 1).unwrap().is_empty());
         assert!(issues::list(&conn, 1).unwrap().is_empty());
         assert!(tags::tags_of_asset(&conn, 1).unwrap().is_empty());
@@ -233,7 +258,7 @@ mod tests {
         let mut sidecar = parsed();
         sidecar.latest.as_mut().unwrap().lut_enabled = Some(true);
         sidecar.profiles[0].stack.lut_enabled = Some(true);
-        assert!(adopt(&conn, 1, &sidecar, &[7], 100).unwrap());
+        assert!(adopt(&conn, 1, &sidecar, &["旅行".to_string()], 100).unwrap());
         assert!(develop::load(&conn, 1).unwrap().is_empty());
         assert!(issues::list(&conn, 1).unwrap().is_empty());
         assert_eq!(tags::tags_of_asset(&conn, 1).unwrap(), [7]);
@@ -242,8 +267,19 @@ mod tests {
     #[test]
     fn absent_asset_and_empty_sidecar_are_noops() {
         let conn = db();
-        assert!(!adopt(&conn, 9, &parsed(), &[7], 100).unwrap());
+        assert!(!adopt(&conn, 9, &parsed(), &["旅行".to_string()], 100).unwrap());
         assert!(!adopt(&conn, 1, &ParsedSidecar::default(), &[], 100).unwrap());
+    }
+
+    /// 词典满额时新词拿不到 id；sidecar 关键词按**文字**落库，不能悄悄丢。
+    #[test]
+    fn keywords_without_a_dictionary_entry_still_land_as_text() {
+        let conn = db();
+        let mut sidecar = parsed();
+        sidecar.metadata.keywords = vec!["海".into()];
+        assert!(adopt(&conn, 1, &sidecar, &["海".to_string()], 100).unwrap());
+        assert!(tags::tags_of_asset(&conn, 1).unwrap().is_empty(), "没有词典 id 时不挂数字关联");
+        assert_eq!(photo_tags::effective_names(&conn, 1).unwrap(), ["海"]);
     }
 }
 
@@ -305,7 +341,7 @@ mod tag_source_tests {
         assert_eq!(parsed.tag_state, content.tag_state);
         assert_eq!(parsed.metadata.keywords, ["旅行 & <山>"]);
         let conn = db();
-        assert!(adopt(&conn, 1, &parsed, &[7, 8], 5).unwrap());
+        assert!(adopt(&conn, 1, &parsed, &[], 5).unwrap());
         let state = photo_tags::snapshot(&conn, 1).unwrap();
         assert_eq!(state.manual, ["旅行 & <山>"]);
         assert_eq!(state.ai, ["海"]);
@@ -343,7 +379,7 @@ mod tag_source_tests {
             let parsed = parse(&broken).unwrap().unwrap();
             assert!(!parsed.warnings.is_empty());
             let conn = db();
-            assert!(!adopt(&conn, 1, &parsed, &[7], 1).unwrap());
+            assert!(!adopt(&conn, 1, &parsed, &[], 1).unwrap());
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("中文.xmp");
             std::fs::write(&path, &broken).unwrap();

@@ -23669,7 +23669,7 @@
           "fill": "$fg-2",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "BROWSE.md §3.3：单张弹窗可增可删（每个标签右边带叉）；批量只能添加（自动去重）。标签输入组件输入即搜、0.6 秒防抖，不选而直接回车 = 创建新标签。 ",
+          "content": "单张：点标签名字开「来源 / 保留 / 屏蔽」面板，草稿里摘掉的标签留在列表并标「待移除」；批量只能添加（自动去重）。输入即搜、0.6 秒防抖：防抖期间保留上一批候选，空候选时显示「正在搜索…」；满额时「创建」行禁用并写明原因。",
           "fontFamily": "Inter",
           "fontSize": 13,
           "fontWeight": "normal"
@@ -23694,7 +23694,7 @@
                   "id": "sfaxs",
                   "name": "Label / 单张",
                   "fill": "$fg-1",
-                  "content": "① 单张：可增可删（每个标签右边带叉）",
+                  "content": "① 单张：可增可删（点标签名字开「来源 / 保留 / 屏蔽」面板）",
                   "fontFamily": "Inter",
                   "fontSize": 13,
                   "fontWeight": "normal"
@@ -23919,14 +23919,14 @@
                               "fontWeight": "normal"
                             },
                             {
-                              "type": "icon",
-                              "id": "h9itCQ",
-                              "name": "Glyph / x",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "x",
-                              "library": "lucide",
-                              "fill": "$fg-3"
+                              "type": "text",
+                              "id": "TgMeta1",
+                              "name": "ChipMeta",
+                              "fill": "$fg-3",
+                              "content": "手动 + AI",
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
                             }
                           ]
                         },
@@ -23955,14 +23955,14 @@
                               "fontWeight": "normal"
                             },
                             {
-                              "type": "icon",
-                              "id": "gQeIe",
-                              "name": "Glyph / x",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "x",
-                              "library": "lucide",
-                              "fill": "$fg-3"
+                              "type": "text",
+                              "id": "TgMeta2",
+                              "name": "ChipMeta",
+                              "fill": "$fg-3",
+                              "content": "AI 来源",
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
                             }
                           ]
                         },
@@ -23984,21 +23984,21 @@
                               "type": "text",
                               "id": "lZTqe",
                               "name": "ChipLabel",
-                              "fill": "$fg-1",
+                              "fill": "$fg-3",
                               "content": "朋友",
                               "fontFamily": "Inter",
                               "fontSize": 13,
                               "fontWeight": "normal"
                             },
                             {
-                              "type": "icon",
-                              "id": "Ukn5F",
-                              "name": "Glyph / x",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "x",
-                              "library": "lucide",
-                              "fill": "$fg-3"
+                              "type": "text",
+                              "id": "TgMeta3",
+                              "name": "ChipMeta",
+                              "fill": "$fg-3",
+                              "content": "待移除",
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
                             }
                           ]
                         }
@@ -24036,14 +24036,14 @@
                               "fontWeight": "normal"
                             },
                             {
-                              "type": "icon",
-                              "id": "LLaXq",
-                              "name": "Glyph / x",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "x",
-                              "library": "lucide",
-                              "fill": "$fg-3"
+                              "type": "text",
+                              "id": "TgMeta4",
+                              "name": "ChipMeta",
+                              "fill": "$fg-3",
+                              "content": "手动来源",
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
                             }
                           ]
                         },
@@ -24065,25 +24065,37 @@
                               "type": "text",
                               "id": "E65cRN",
                               "name": "ChipLabel",
-                              "fill": "$fg-1",
+                              "fill": "$brand",
                               "content": "2026",
                               "fontFamily": "Inter",
                               "fontSize": 13,
                               "fontWeight": "normal"
                             },
                             {
-                              "type": "icon",
-                              "id": "rIDWA",
-                              "name": "Glyph / x",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "x",
-                              "library": "lucide",
-                              "fill": "$fg-3"
+                              "type": "text",
+                              "id": "TgMeta5",
+                              "name": "ChipMeta",
+                              "fill": "$fg-3",
+                              "content": "手动来源",
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
                             }
                           ]
                         }
                       ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "TgSingleHint",
+                      "name": "SingleHint",
+                      "width": "fill_container",
+                      "fill": "$fg-3",
+                      "content": "点标签名字开来源面板；摘掉的标签留在列表并标「待移除」，可再点「保留为手动」撤回",
+                      "textGrowth": "fixed-width",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
                     },
                     {
                       "type": "frame",
@@ -24406,7 +24418,7 @@
                       "fill": "$fg-3",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "标签右边没有叉 —— 想移除请切回单张编辑",
+                      "content": "批量只能添加 —— 想移除请切回单张，点标签名字后选「移除手动来源」",
                       "fontFamily": "Inter",
                       "fontSize": 11,
                       "fontWeight": "normal"
@@ -24675,19 +24687,9 @@
                               "id": "o3QNxc",
                               "name": "ResultLabel",
                               "fill": "$fg-3",
-                              "content": "已达上限，不能新建",
+                              "content": "已达上限，不能新建；先清理未使用标签",
                               "fontFamily": "Inter",
                               "fontSize": 13,
-                              "fontWeight": "normal"
-                            },
-                            {
-                              "type": "text",
-                              "id": "UjCPf",
-                              "name": "ResultHint",
-                              "fill": "$fg-3",
-                              "content": "先清理",
-                              "fontFamily": "Inter",
-                              "fontSize": 11,
                               "fontWeight": "normal"
                             }
                           ]
@@ -24726,14 +24728,14 @@
                               "fontWeight": "normal"
                             },
                             {
-                              "type": "icon",
-                              "id": "skJwe",
-                              "name": "Glyph / x",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "x",
-                              "library": "lucide",
-                              "fill": "$fg-3"
+                              "type": "text",
+                              "id": "TgMeta6",
+                              "name": "ChipMeta",
+                              "fill": "$fg-3",
+                              "content": "手动 + AI",
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
                             }
                           ]
                         },
@@ -24762,14 +24764,14 @@
                               "fontWeight": "normal"
                             },
                             {
-                              "type": "icon",
-                              "id": "S1bDj",
-                              "name": "Glyph / x",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "x",
-                              "library": "lucide",
-                              "fill": "$fg-3"
+                              "type": "text",
+                              "id": "TgMeta7",
+                              "name": "ChipMeta",
+                              "fill": "$fg-3",
+                              "content": "AI 来源",
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
                             }
                           ]
                         },
@@ -24798,14 +24800,14 @@
                               "fontWeight": "normal"
                             },
                             {
-                              "type": "icon",
-                              "id": "LagaE",
-                              "name": "Glyph / x",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "x",
-                              "library": "lucide",
-                              "fill": "$fg-3"
+                              "type": "text",
+                              "id": "TgMeta8",
+                              "name": "ChipMeta",
+                              "fill": "$fg-3",
+                              "content": "手动来源",
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
                             }
                           ]
                         }
@@ -24843,14 +24845,14 @@
                               "fontWeight": "normal"
                             },
                             {
-                              "type": "icon",
-                              "id": "m0koM",
-                              "name": "Glyph / x",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "x",
-                              "library": "lucide",
-                              "fill": "$fg-3"
+                              "type": "text",
+                              "id": "TgMeta9",
+                              "name": "ChipMeta",
+                              "fill": "$fg-3",
+                              "content": "手动来源",
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
                             }
                           ]
                         },
@@ -24879,14 +24881,14 @@
                               "fontWeight": "normal"
                             },
                             {
-                              "type": "icon",
-                              "id": "B3J7l",
-                              "name": "Glyph / x",
-                              "width": 11,
-                              "height": 11,
-                              "icon": "x",
-                              "library": "lucide",
-                              "fill": "$fg-3"
+                              "type": "text",
+                              "id": "TgMeta10",
+                              "name": "ChipMeta",
+                              "fill": "$fg-3",
+                              "content": "手动来源",
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
                             }
                           ]
                         }
@@ -31285,7 +31287,7 @@
                       "id": "EH2gT",
                       "name": "GridCurrentDir",
                       "fill": "$fg-3",
-                      "content": "Kowloon Studio / 08-15 婚礼",
+                      "content": "本周精选",
                       "fontFamily": "Inter",
                       "fontSize": 13,
                       "fontWeight": "normal"
@@ -33798,6 +33800,50 @@
                 },
                 {
                   "type": "frame",
+                  "id": "TagUnloadedHint",
+                  "name": "未载入提示",
+                  "width": "fill_container",
+                  "height": 24,
+                  "gap": 6,
+                  "padding": [
+                    0,
+                    8
+                  ],
+                  "alignItems": "center",
+                  "fill": "$surface-bar",
+                  "cornerRadius": 4,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "TagUnlText",
+                      "name": "未载入提示文案",
+                      "fill": "$fg-2",
+                      "content": "有 3 个标签未载入词典",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "TagUnlSpacer",
+                      "name": "Spacer",
+                      "width": "fill_container",
+                      "height": 1
+                    },
+                    {
+                      "type": "icon",
+                      "id": "TagUnlChev",
+                      "name": "展开箭头",
+                      "width": 10,
+                      "height": 10,
+                      "fill": "$fg-3",
+                      "icon": "chevron-down",
+                      "library": "lucide"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
                   "id": "J96pCq",
                   "name": "标签树",
                   "clip": true,
@@ -35922,7 +35968,7 @@
                       "id": "j99RFU",
                       "name": "GridCurrentDir",
                       "fill": "$fg-3",
-                      "content": "Kowloon Studio / 08-15 婚礼",
+                      "content": "旅行",
                       "fontFamily": "Inter",
                       "fontSize": 13,
                       "fontWeight": "normal"
@@ -49410,12 +49456,1328 @@
           ]
         }
       ]
+    },
+    {
+      "type": "frame",
+      "id": "TgRename",
+      "name": "Components / 标签改名与确认",
+      "x": 1980,
+      "y": 4310,
+      "width": 1432,
+      "layout": "vertical",
+      "gap": 14,
+      "padding": 20,
+      "fill": "$surface-main",
+      "clip": true,
+      "children": [
+        {
+          "type": "text",
+          "id": "TgRenameT",
+          "name": "Title",
+          "fill": "$fg-1",
+          "content": "Components / 标签改名与确认",
+          "fontFamily": "Inter",
+          "fontSize": 15,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "TgRenameI",
+          "name": "Intro",
+          "fill": "$fg-2",
+          "content": "标签改名会跨库改写文字键、改自动桶规则并重扫、重写受影响照片的 sidecar，且不可撤销（AGENTS.md §2.31）。点「保存」先弹二次确认，取消 = 放弃本次改名；撞名时后端不改任何数据，弹窗原地换成「是否合并」。",
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal",
+          "width": "fill_container",
+          "textGrowth": "fixed-width"
+        },
+        {
+          "type": "frame",
+          "id": "TgRenameRow",
+          "name": "Row",
+          "width": "fill_container",
+          "gap": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "TgCol1",
+              "name": "Col",
+              "width": 440,
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "TgCol1l",
+                  "name": "Label",
+                  "fill": "$fg-1",
+                  "content": "① 改名：输入新名字（确认前不写库）",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "TgM1",
+                  "name": "Modal",
+                  "width": 420,
+                  "layout": "vertical",
+                  "gap": 14,
+                  "padding": 20,
+                  "fill": "$surface-layer",
+                  "cornerRadius": 6,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "TgM1t",
+                      "name": "ModalTitle",
+                      "fill": "$fg-1",
+                      "content": "重命名标签",
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "TgM1f",
+                      "name": "FieldLabel",
+                      "fill": "$fg-2",
+                      "content": "标签名",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "TgM1i",
+                      "name": "Input",
+                      "height": 32,
+                      "padding": [
+                        0,
+                        10
+                      ],
+                      "alignItems": "center",
+                      "fill": "$surface-track",
+                      "cornerRadius": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "TgM1it",
+                          "name": "FieldText",
+                          "fill": "$fg-1",
+                          "content": "旅行",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal",
+                          "width": "fill_container"
+                        }
+                      ],
+                      "width": "fill_container"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "TgM1b",
+                      "name": "Buttons",
+                      "width": "fill_container",
+                      "height": 32,
+                      "gap": 8,
+                      "alignItems": "center",
+                      "justifyContent": "end",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "TgM1c",
+                          "name": "Button / 取消",
+                          "height": 32,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "justifyContent": "center",
+                          "fill": "$surface-track",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "TgM1ct",
+                              "name": "ButtonLabel",
+                              "fill": "$fg-1",
+                              "content": "取消",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "TgM1p",
+                          "name": "Button / 保存",
+                          "height": 32,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "justifyContent": "center",
+                          "fill": "$brand",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "TgM1pt",
+                              "name": "ButtonLabel",
+                              "fill": "$fg-on-brand",
+                              "content": "保存",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "TgCol2",
+              "name": "Col",
+              "width": 440,
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "TgCol2l",
+                  "name": "Label",
+                  "fill": "$fg-1",
+                  "content": "② 二次确认：取消 = 放弃本次改名",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "TgM2",
+                  "name": "Modal",
+                  "width": 420,
+                  "layout": "vertical",
+                  "gap": 14,
+                  "padding": 20,
+                  "fill": "$surface-layer",
+                  "cornerRadius": 6,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "TgM2t",
+                      "name": "ModalTitle",
+                      "fill": "$fg-1",
+                      "content": "确认改名",
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "TgM2m",
+                      "name": "ModalBody",
+                      "fill": "$fg-2",
+                      "content": "把标签改成「远行」会：改写所有库里这个词的文字、自动桶规则里的它跟着改并重扫、受影响照片的 sidecar 重写。这一步不可撤销。",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal",
+                      "width": "fill_container",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "TgM2b",
+                      "name": "Buttons",
+                      "width": "fill_container",
+                      "height": 32,
+                      "gap": 8,
+                      "alignItems": "center",
+                      "justifyContent": "end",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "TgM2c",
+                          "name": "Button / 取消",
+                          "height": 32,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "justifyContent": "center",
+                          "fill": "$surface-track",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "TgM2ct",
+                              "name": "ButtonLabel",
+                              "fill": "$fg-1",
+                              "content": "取消",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "TgM2p",
+                          "name": "Button / 确认改名",
+                          "height": 32,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "justifyContent": "center",
+                          "fill": "$brand",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "TgM2pt",
+                              "name": "ButtonLabel",
+                              "fill": "$fg-on-brand",
+                              "content": "确认改名",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "TgCol3",
+              "name": "Col",
+              "width": 440,
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "TgCol3l",
+                  "name": "Label",
+                  "fill": "$fg-1",
+                  "content": "③ 撞名：不改数据，问是否合并",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "TgM3",
+                  "name": "Modal",
+                  "width": 420,
+                  "layout": "vertical",
+                  "gap": 14,
+                  "padding": 20,
+                  "fill": "$surface-layer",
+                  "cornerRadius": 6,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "TgM3t",
+                      "name": "ModalTitle",
+                      "fill": "$fg-1",
+                      "content": "已存在同名标签",
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "TgM3m",
+                      "name": "ModalBody",
+                      "fill": "$fg-2",
+                      "content": "已有同名标签「远行」。合并后，两张标签上的照片、目录与禁止项都会归到「远行」，原来的标签会被删除。",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal",
+                      "width": "fill_container",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "TgM3b",
+                      "name": "Buttons",
+                      "width": "fill_container",
+                      "height": 32,
+                      "gap": 8,
+                      "alignItems": "center",
+                      "justifyContent": "end",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "TgM3c",
+                          "name": "Button / 取消改名",
+                          "height": 32,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "justifyContent": "center",
+                          "fill": "$surface-track",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "TgM3ct",
+                              "name": "ButtonLabel",
+                              "fill": "$fg-1",
+                              "content": "取消改名",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "TgM3p",
+                          "name": "Button / 合并",
+                          "height": 32,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "justifyContent": "center",
+                          "fill": "$brand",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "TgM3pt",
+                              "name": "ButtonLabel",
+                              "fill": "$fg-on-brand",
+                              "content": "合并",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "BucketRename",
+      "name": "Components / 相片桶改名",
+      "x": 3470,
+      "y": 4310,
+      "width": 960,
+      "layout": "vertical",
+      "gap": 14,
+      "padding": 20,
+      "fill": "$surface-main",
+      "clip": true,
+      "children": [
+        {
+          "type": "text",
+          "id": "BkRenameT",
+          "name": "Title",
+          "fill": "$fg-1",
+          "content": "Components / 相片桶改名",
+          "fontFamily": "Inter",
+          "fontSize": 15,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "BkRenameI",
+          "name": "Intro",
+          "fill": "$fg-2",
+          "content": "桶卡片菜单 →「重命名相片桶」。只改桶名（名字唯一；撞名 / 失败在弹窗内联报错，不丢已输入的内容）；原名未变时「保存」禁用；写入中不关窗。",
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal",
+          "width": "fill_container",
+          "textGrowth": "fixed-width"
+        },
+        {
+          "type": "frame",
+          "id": "BkRenameRow",
+          "name": "Row",
+          "width": "fill_container",
+          "gap": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "BkCol1",
+              "name": "Col",
+              "width": 440,
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "BkCol1l",
+                  "name": "Label",
+                  "fill": "$fg-1",
+                  "content": "① 默认：输入新名字",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "BkM1",
+                  "name": "Modal",
+                  "width": 420,
+                  "layout": "vertical",
+                  "gap": 14,
+                  "padding": 20,
+                  "fill": "$surface-layer",
+                  "cornerRadius": 6,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "BkM1t",
+                      "name": "ModalTitle",
+                      "fill": "$fg-1",
+                      "content": "重命名相片桶",
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "BkM1f",
+                      "name": "FieldLabel",
+                      "fill": "$fg-2",
+                      "content": "相片桶名称",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "BkM1i",
+                      "name": "Input",
+                      "height": 32,
+                      "padding": [
+                        0,
+                        10
+                      ],
+                      "alignItems": "center",
+                      "fill": "$surface-track",
+                      "cornerRadius": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "BkM1it",
+                          "name": "FieldText",
+                          "fill": "$fg-1",
+                          "content": "海边日落",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal",
+                          "width": "fill_container"
+                        }
+                      ],
+                      "width": "fill_container"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "BkM1b",
+                      "name": "Buttons",
+                      "width": "fill_container",
+                      "height": 32,
+                      "gap": 8,
+                      "alignItems": "center",
+                      "justifyContent": "end",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "BkM1c",
+                          "name": "Button / 取消",
+                          "height": 32,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "justifyContent": "center",
+                          "fill": "$surface-track",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "BkM1ct",
+                              "name": "ButtonLabel",
+                              "fill": "$fg-1",
+                              "content": "取消",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "BkM1p",
+                          "name": "Button / 保存",
+                          "height": 32,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "justifyContent": "center",
+                          "fill": "$brand",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "BkM1pt",
+                              "name": "ButtonLabel",
+                              "fill": "$fg-on-brand",
+                              "content": "保存",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "BkCol2",
+              "name": "Col",
+              "width": 440,
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "BkCol2l",
+                  "name": "Label",
+                  "fill": "$fg-1",
+                  "content": "② 撞名 / 失败：弹窗内联报错",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "BkM2",
+                  "name": "Modal",
+                  "width": 420,
+                  "layout": "vertical",
+                  "gap": 14,
+                  "padding": 20,
+                  "fill": "$surface-layer",
+                  "cornerRadius": 6,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "BkM2t",
+                      "name": "ModalTitle",
+                      "fill": "$fg-1",
+                      "content": "重命名相片桶",
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "BkM2f",
+                      "name": "FieldLabel",
+                      "fill": "$fg-2",
+                      "content": "相片桶名称",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "BkM2i",
+                      "name": "Input",
+                      "height": 32,
+                      "padding": [
+                        0,
+                        10
+                      ],
+                      "alignItems": "center",
+                      "fill": "$surface-track",
+                      "cornerRadius": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "BkM2it",
+                          "name": "FieldText",
+                          "fill": "$fg-1",
+                          "content": "山野",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal",
+                          "width": "fill_container"
+                        }
+                      ],
+                      "stroke": "$brand",
+                      "strokeWidth": 1,
+                      "width": "fill_container"
+                    },
+                    {
+                      "type": "text",
+                      "id": "BkM2e",
+                      "name": "Error",
+                      "fill": "$danger",
+                      "content": "已存在同名相片桶：山野",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal",
+                      "width": "fill_container",
+                      "textGrowth": "fixed-width"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "BkM2b",
+                      "name": "Buttons",
+                      "width": "fill_container",
+                      "height": 32,
+                      "gap": 8,
+                      "alignItems": "center",
+                      "justifyContent": "end",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "BkM2c",
+                          "name": "Button / 取消",
+                          "height": 32,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "justifyContent": "center",
+                          "fill": "$surface-track",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "BkM2ct",
+                              "name": "ButtonLabel",
+                              "fill": "$fg-1",
+                              "content": "取消",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "BkM2p",
+                          "name": "Button / 保存",
+                          "height": 32,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "justifyContent": "center",
+                          "fill": "$brand",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "BkM2pt",
+                              "name": "ButtonLabel",
+                              "fill": "$fg-on-brand",
+                              "content": "保存",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "DirTags",
+      "name": "Components / 目录标签弹窗",
+      "x": 1980,
+      "y": 4980,
+      "width": 1432,
+      "layout": "vertical",
+      "gap": 14,
+      "padding": 20,
+      "fill": "$surface-main",
+      "clip": true,
+      "children": [
+        {
+          "type": "text",
+          "id": "DirTagsT",
+          "name": "Title",
+          "fill": "$fg-1",
+          "content": "Components / 目录标签弹窗",
+          "fontFamily": "Inter",
+          "fontSize": 15,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "DirTagsI",
+          "name": "Intro",
+          "fill": "$fg-2",
+          "content": "库目录树的目录行菜单 →「目录标签」。目录标签只描述目录、不向照片传播；挑已有词用与筛选 / 桶规则同一个 TagPickerMenu（打开聚焦搜索框、关闭清查询），移除用禁行图标（不用叉号）；写入途中点外 / 按 Esc 不关窗。",
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal",
+          "width": "fill_container",
+          "textGrowth": "fixed-width"
+        },
+        {
+          "type": "frame",
+          "id": "DirTagsRow",
+          "name": "Row",
+          "width": "fill_container",
+          "gap": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "DirCol1",
+              "name": "Col",
+              "width": 440,
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "DirCol1l",
+                  "name": "Label",
+                  "fill": "$fg-1",
+                  "content": "① 目录标签弹窗：已挂标签 + 从词典选择 + 新建",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "DirM1",
+                  "name": "Modal",
+                  "width": 420,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 20,
+                  "fill": "$surface-layer",
+                  "cornerRadius": 6,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "DirM1t",
+                      "name": "ModalTitle",
+                      "fill": "$fg-1",
+                      "content": "目录标签",
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "DirM1d",
+                      "name": "ModalDesc",
+                      "fill": "$fg-3",
+                      "content": "photos/2026-08-15",
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "DirM1chips",
+                      "name": "ChipRow",
+                      "width": "fill_container",
+                      "gap": 6,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "DirChip1",
+                          "name": "Chip / 旅行",
+                          "height": 24,
+                          "gap": 4,
+                          "padding": [
+                            0,
+                            4,
+                            0,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "fill": "$surface-bar",
+                          "cornerRadius": 999,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "DirChip1t",
+                              "name": "ChipLabel",
+                              "fill": "$fg-1",
+                              "content": "旅行",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "DirChip1x",
+                              "name": "Glyph / ban",
+                              "width": 12,
+                              "height": 12,
+                              "fill": "$fg-3",
+                              "icon": "ban",
+                              "library": "lucide"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "DirChip2",
+                          "name": "Chip / 外景",
+                          "height": 24,
+                          "gap": 4,
+                          "padding": [
+                            0,
+                            4,
+                            0,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "fill": "$surface-bar",
+                          "cornerRadius": 999,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "DirChip2t",
+                              "name": "ChipLabel",
+                              "fill": "$fg-1",
+                              "content": "外景",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "icon",
+                              "id": "DirChip2x",
+                              "name": "Glyph / ban",
+                              "width": 12,
+                              "height": 12,
+                              "fill": "$fg-3",
+                              "icon": "ban",
+                              "library": "lucide"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "DirM1pick",
+                      "name": "Picker",
+                      "width": "fill_container",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "DirPick1",
+                          "name": "Button / 从词典选择",
+                          "height": 32,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "justifyContent": "center",
+                          "fill": "$surface-track",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "DirPick1t",
+                              "name": "ButtonLabel",
+                              "fill": "$fg-1",
+                              "content": "从词典选择",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "DirM1add",
+                      "name": "AddRow",
+                      "width": "fill_container",
+                      "gap": 8,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "DirAdd1",
+                          "name": "Input",
+                          "height": 32,
+                          "padding": [
+                            0,
+                            10
+                          ],
+                          "alignItems": "center",
+                          "fill": "$surface-track",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "DirAdd1t",
+                              "name": "FieldText",
+                              "fill": "$fg-3",
+                              "content": "添加目录标签",
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal",
+                              "width": "fill_container"
+                            }
+                          ],
+                          "width": "fill_container"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "DirAddB",
+                          "name": "Button / 添加",
+                          "height": 32,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "justifyContent": "center",
+                          "fill": "$brand",
+                          "cornerRadius": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "DirAddBt",
+                              "name": "ButtonLabel",
+                              "fill": "$fg-on-brand",
+                              "content": "添加",
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "DirCol2",
+              "name": "Col",
+              "width": 440,
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "DirCol2l",
+                  "name": "Label",
+                  "fill": "$fg-1",
+                  "content": "② 从词典选择：同一个 TagPickerMenu（搜索 + 已选置顶 + 多选不关）",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "DirMenu",
+                  "name": "Menu / 标签选择",
+                  "width": 320,
+                  "layout": "vertical",
+                  "gap": 4,
+                  "padding": 6,
+                  "fill": "$surface-layer",
+                  "cornerRadius": 4,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "DirSearch",
+                      "name": "SearchField",
+                      "width": "fill_container",
+                      "height": 28,
+                      "gap": 6,
+                      "padding": [
+                        0,
+                        8
+                      ],
+                      "alignItems": "center",
+                      "fill": "$surface-bar",
+                      "cornerRadius": 4,
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "DirSearchI",
+                          "name": "Glyph / search",
+                          "width": 12,
+                          "height": 12,
+                          "fill": "$fg-3",
+                          "icon": "search",
+                          "library": "lucide"
+                        },
+                        {
+                          "type": "text",
+                          "id": "DirSearchT",
+                          "name": "FieldText",
+                          "fill": "$fg-3",
+                          "content": "搜索标签…",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "DirSearchH",
+                      "name": "SearchHint",
+                      "fill": "$fg-3",
+                      "content": "共 1 284 个标签 · 输入以搜索",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "DirItem1",
+                      "name": "Item / 旅行",
+                      "width": "fill_container",
+                      "height": 28,
+                      "gap": 8,
+                      "padding": [
+                        0,
+                        8
+                      ],
+                      "alignItems": "center",
+                      "fill": "$state-selected",
+                      "cornerRadius": 4,
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "DirItem1i",
+                          "name": "Glyph / tag",
+                          "width": 14,
+                          "height": 14,
+                          "fill": "$fg-1",
+                          "icon": "tag",
+                          "library": "lucide"
+                        },
+                        {
+                          "type": "text",
+                          "id": "DirItem1t",
+                          "name": "Label",
+                          "fill": "$fg-1",
+                          "content": "旅行",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "DirItem1s",
+                          "name": "Spacer",
+                          "width": "fill_container",
+                          "height": 1
+                        },
+                        {
+                          "type": "text",
+                          "id": "DirItem1k",
+                          "name": "Check",
+                          "fill": "$fg-3",
+                          "content": "已选",
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "DirItem2",
+                      "name": "Item / 家人",
+                      "width": "fill_container",
+                      "height": 28,
+                      "gap": 8,
+                      "padding": [
+                        0,
+                        8
+                      ],
+                      "alignItems": "center",
+                      "fill": "$surface-layer",
+                      "cornerRadius": 4,
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "DirItem2i",
+                          "name": "Glyph / tag",
+                          "width": 14,
+                          "height": 14,
+                          "fill": "$fg-2",
+                          "icon": "tag",
+                          "library": "lucide"
+                        },
+                        {
+                          "type": "text",
+                          "id": "DirItem2t",
+                          "name": "Label",
+                          "fill": "$fg-2",
+                          "content": "家人",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "DirItem3",
+                      "name": "Item / 飞鸟",
+                      "width": "fill_container",
+                      "height": 28,
+                      "gap": 8,
+                      "padding": [
+                        0,
+                        8
+                      ],
+                      "alignItems": "center",
+                      "fill": "$surface-layer",
+                      "cornerRadius": 4,
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "DirItem3i",
+                          "name": "Glyph / tag",
+                          "width": 14,
+                          "height": 14,
+                          "fill": "$fg-2",
+                          "icon": "tag",
+                          "library": "lucide"
+                        },
+                        {
+                          "type": "text",
+                          "id": "DirItem3t",
+                          "name": "Label",
+                          "fill": "$fg-2",
+                          "content": "飞鸟",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "DirItem4",
+                      "name": "Item / 夜景",
+                      "width": "fill_container",
+                      "height": 28,
+                      "gap": 8,
+                      "padding": [
+                        0,
+                        8
+                      ],
+                      "alignItems": "center",
+                      "fill": "$surface-layer",
+                      "cornerRadius": 4,
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "DirItem4i",
+                          "name": "Glyph / tag",
+                          "width": 14,
+                          "height": 14,
+                          "fill": "$fg-2",
+                          "icon": "tag",
+                          "library": "lucide"
+                        },
+                        {
+                          "type": "text",
+                          "id": "DirItem4t",
+                          "name": "Label",
+                          "fill": "$fg-2",
+                          "content": "夜景",
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "DirMenuNote",
+                  "name": "MenuNote",
+                  "fill": "$fg-3",
+                  "content": "打开即聚焦搜索框；关闭再开自动清空上次输入；点选不关菜单（多选）。",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "normal",
+                  "width": "fill_container",
+                  "textGrowth": "fixed-width"
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   ],
   "x-paintress": {
     "spec": "1",
-    "generator": "paintress/0.8.1",
-    "updated_at": "2026-11-16T15:38:51.397Z",
+    "generator": "paintress/0.11.0",
+    "updated_at": "2026-12-26T11:11:43.827Z",
     "created_at": "2026-11-16T15:38:51.397Z"
   }
 }

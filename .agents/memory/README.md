@@ -26,6 +26,8 @@ while `AGENTS.md` at the repository root is the entry point and index.
 | `TERMS.md` | Glossary and the rules that tell look-alike terms apart | visual specs |
 | `REVIEW.md` | Review ledger: judgement, trade-off, destination | a second copy of a spec |
 | `DEBUGGING.md` | Runtime diagnosis runbook | code facts |
+| `LIMITS.md` | Hard limits register: the one index of business / capacity / technical caps | the reasons in full (those live with the code) |
+| `IMPERFECT.md` | Known-imperfect handling: what we do today, the cost, why it is good enough, when to redo it | to-do lists, real bugs, "already fixed" tombstones |
 | `FUNCTION-<MODULE>.md` | One module's functional rules | copies of another module's rules |
 
 No file is created before it has content. Files not listed here are not memory.

@@ -33,6 +33,9 @@ import { ScrollBox } from "../../components/ui/ScrollBar.tsx";
 import { RepositoryCard } from "../../components/ui/RepositoryCard.tsx";
 import { ConfirmDialog, Dialog } from "../../components/ui/Dialog.tsx";
 import { Input } from "../../components/ui/Form.tsx";
+import { RemoveButton } from "../../components/ui/RemoveButton.tsx";
+import { TagPickerMenu } from "./TagPickerMenu.tsx";
+import { tagKey } from "./tag-draft.ts";
 import type { AssetItem, DirDeleteCheckView, EditableTextField, FileExif, RepositoryView } from "../../api/types.ts";
 import type { IssueLibrary } from "../../api/issues.ts";
 import { openExternalUrl } from "../../api/external.ts";
@@ -102,6 +105,13 @@ export interface BrowseLeftColumnProps {
    * 组织视图那边要据此把「按目录筛选」清掉，否则它会一直指着一个已经不在范围里的目录。
    */
   onSelectDirectory?: (repositoryId: string, path: string | null) => void;
+  /**
+   * 目录标签改了（增 / 删）之后调一次。
+   *
+   * 目录标签**不产生组织事件**（规格 §6.3），所以自动桶补扫不会顺手刷新标签面板 ——
+   * 必须显式通知，否则用户在这里给目录打了标签、切到「标签」面板却看不到那个目录。
+   */
+  onChanged?: () => void;
   /** 点离线图标：对登记过的路径重新找一遍（与导入侧同一套语义）。 */
   onRemount?: (repositoryId: string) => void;
   /** 照片刚被移动过（每次成功 +1）：目录的「能不能删」缓存要跟着作废。 */
@@ -727,7 +737,15 @@ export function BrowseLeftColumn(props: BrowseLeftColumnProps) {
     setDirectoryTagName(""); setFormError(null);
     try { setDirectoryTags(await tagsForDirectory(repositoryId, path)); }
     catch (error) { setFormError(String(error)); }
+    // 挑已有标签要词典；没读过就现读一次（store 自己有缓存，不会重复拉）。
+    void store.loadTags();
   }
+
+  /** 词典里的标签 → 选择器候选（键是折叠名，与 `TagPickerMenu` / 规则弹窗同一口径）。 */
+  const directoryTagChoices = createMemo(() =>
+    (store.tags() ?? []).map((tag) => ({ key: tagKey(tag.name), label: tag.name })));
+  /** 这个目录当前挂着的标签（折叠名）。 */
+  const directoryTagKeys = createMemo(() => directoryTags().map(tagKey));
 
   async function changeDirectoryTag(name: string, enabled: boolean): Promise<void> {
     const target = tagTarget();
@@ -737,6 +755,7 @@ export function BrowseLeftColumn(props: BrowseLeftColumnProps) {
       await setDirectoryTag(target.repositoryId, target.path, name, enabled);
       setDirectoryTags(await tagsForDirectory(target.repositoryId, target.path));
       setDirectoryTagName("");
+      props.onChanged?.();
     } catch (error) { setFormError(String(error)); }
     finally { setBusy(false); }
   }
@@ -985,17 +1004,36 @@ export function BrowseLeftColumn(props: BrowseLeftColumnProps) {
           <p class="text-fs-0 text-fg-2">{formError()}</p>
         </Show>
       </Dialog>
-      <Dialog open={tagTarget() !== null} onOpenChange={(open) => { if (!open) setTagTarget(null); }}
+      <Dialog open={tagTarget() !== null} onOpenChange={(open) => { if (!open && !busy()) setTagTarget(null); }}
         title={t("org.directoryTags")} description={tagTarget()?.path}>
-        <div class="flex flex-wrap gap-2">
+        <div class="flex flex-wrap items-center gap-1">
           <For each={directoryTags()} fallback={<p class="text-fg-3">{t("org.noDirectoryTags")}</p>}>
-            {(name) => <button type="button" disabled={busy()} class="rounded-ui bg-surface-bar px-2 py-1 text-fg-1 hover:bg-state-hover"
-              title={t("org.removeDirectoryTag")} onClick={() => void changeDirectoryTag(name, false)}>{name} ×</button>}
+            {(name) => <span class="flex items-center gap-1 rounded-ui bg-surface-bar pl-2 text-fg-1">
+              {name}
+              {/* 移除 = 禁行图标（AGENTS.md §11.3：不用叉号） */}
+              <RemoveButton label={t("org.removeDirectoryTag")} disabled={busy()}
+                onClick={() => void changeDirectoryTag(name, false)} />
+            </span>}
           </For>
         </div>
         <div class="mt-3 flex gap-2">
+          {/* 挑已有标签：与筛选 / 桶规则**同一个**选择器（design/browse.md §2.0） */}
+          <TagPickerMenu
+            label={t("org.pickDirectoryTag")}
+            choices={directoryTagChoices()}
+            selected={directoryTagKeys()}
+            onToggle={(key) => {
+              const found = directoryTagChoices().find((choice) => choice.key === key);
+              if (found) void changeDirectoryTag(found.label, !directoryTagKeys().includes(key));
+            }}
+            trigger={(trigger) => (
+              <Button {...trigger} variant="secondary" disabled={busy()}>{t("org.pickDirectoryTag")}</Button>
+            )}
+          />
+        </div>
+        <div class="mt-2 flex gap-2">
           <Input value={directoryTagName()} onInput={(event) => setDirectoryTagName(event.currentTarget.value)}
-            placeholder={t("org.newDirectoryTag")} aria-label={t("org.newDirectoryTag")}
+            placeholder={t("org.newDirectoryTag")} aria-label={t("org.newDirectoryTag")} class="min-w-0 flex-1"
             onKeyDown={(event) => { if (event.key === "Enter" && directoryTagName().trim()) void changeDirectoryTag(directoryTagName().trim(), true); }} />
           <Button variant="primary" disabled={busy() || !directoryTagName().trim()}
             onClick={() => void changeDirectoryTag(directoryTagName().trim(), true)}>{t("org.addDirectoryTag")}</Button>

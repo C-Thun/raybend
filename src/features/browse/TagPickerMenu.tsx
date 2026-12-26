@@ -33,12 +33,14 @@ export function TagPickerMenu(props: TagPickerMenuProps): JSX.Element {
   const [query, setQuery] = createSignal("");
   const items = createMemo(() => filterChoices(props.choices, props.selected, query()));
   const picked = createMemo(() => new Set(props.selected));
+  let inputEl: HTMLInputElement | undefined;
 
   const header = (
     <div class="flex flex-col gap-1">
       <div class="flex h-7 items-center gap-1.5 rounded-ui bg-surface-bar px-2">
         <IconSearch size={12} class="shrink-0 text-fg-3" aria-hidden="true" />
         <input
+          ref={inputEl}
           class="min-w-0 flex-1 bg-transparent text-fs-2 text-fg-1 outline-none placeholder:text-fg-3"
           placeholder={t("tags.searchPlaceholder")}
           aria-label={t("tags.searchPlaceholder")}
@@ -71,6 +73,16 @@ export function TagPickerMenu(props: TagPickerMenuProps): JSX.Element {
       label={props.label}
       closeOnSelect={false}
       header={header}
+      /*
+       * 打开时：清掉上一次的查询（否则关掉再开还带着旧词），并把焦点放进搜索框 ——
+       * 「输入即搜」是它的主要用法，焦点不在框里就得先点一下。
+       * 延到下一个宏任务：菜单是 lazyMount + portal，`onOpenChange` 那一刻 ref 还没挂上。
+       */
+      onOpenChange={(open) => {
+        if (!open) return;
+        setQuery("");
+        setTimeout(() => inputEl?.focus(), 0);
+      }}
       items={items().map((choice) => ({
         value: choice.key,
         label: choice.label,

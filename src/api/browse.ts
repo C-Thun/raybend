@@ -201,6 +201,37 @@ export async function tagEnsure(name: string): Promise<Tag | null> {
   return call<Tag>("tag_ensure", { name });
 }
 
+/** 一批同类样本（计数 + 前几个样例）。 */
+export interface UnloadedSample<T> { count: number; samples: T[] }
+
+export interface RepositoryUnloaded {
+  repositoryId: string;
+  name: string;
+  /** 照片上有效、但词典里没有的文字。 */
+  unloadedTerms: UnloadedSample<string>;
+  /** 有数字关联、`tag_terms` 没映射的 tag id。 */
+  unnamedTagIds: UnloadedSample<number>;
+}
+
+export interface TagUnloaded {
+  atLimit: boolean;
+  total: number;
+  limit: number;
+  repositories: RepositoryUnloaded[];
+}
+
+/**
+ * 「部分标签未载入」的只读快照。
+ *
+ * 只看**已经打开**的库（后端不挂载任何库），所以启动 / 挂载 / 卸载后都可以放心调。
+ * 非空说明：有些标签在照片上有效却不在词典里（词典满额，或关联缺名字），
+ * 这些照片的导出与 sidecar 写出可能被跳过。
+ */
+export async function tagUnloaded(repositoryIds: readonly string[]): Promise<TagUnloaded> {
+  if (!isTauriRuntime()) return { atLimit: false, total: 0, limit: 5000, repositories: [] };
+  return call<TagUnloaded>("tag_unloaded", { repositoryIds: [...repositoryIds] });
+}
+
 export async function browseUndo(repositoryId: string): Promise<MarkResult> {
   if (!isTauriRuntime()) return NO_BACKEND_MARK;
   return call<MarkResult>("browse_undo", { repositoryId });

@@ -9,7 +9,7 @@
  * │ ┌ 搜索结果 ──────────────────────────┐ │   ← 上下键选，回车第一个；不选而回车 = 创建
  * │ │ 婚礼 / wedding 外景 / 创建「wed」   │ │
  * │ └───────────────────────────────────┘ │
- * │ (婚礼 ×) (外景 ×) (朋友 ×)   ← 单张：每个标签右边带叉（点叉移除）
+ * │ (婚礼 ×) (外景 ×) (朋友 ×)   ← 单张：点名字开「来源 / 保留 / 屏蔽」面板
  * │                        [取消] [保存]   │
  * └───────────────────────────────────────┘
  * ```
@@ -17,11 +17,19 @@
  * ## 两条硬规则
  *
  * 1. **单张可增可删、批量只能加**（人类的原话）。
- *    批量时标签右边**不给叉**，并且写一句「想移除请切回单张编辑」——
- *    少了叉却不说原因，人会以为界面坏了（画布上就画着这句提示）。
+ *    批量时标签旁边**不给移除按钮**，并且写一句「想移除请切回单张编辑」——
+ *    少了入口却不说原因，人会以为界面坏了（画布上就画着这句提示）。
+ *    单张模式的移除不在标签旁边（见下），而是点名字开面板。
  * 2. **输入与提交分开**：这个弹窗是「编辑一份草稿，按保存才落库」——
  *    于是「加三个标签 + 摘一个」是**一步撤销**，而不是四次点错的来源。
  *    取消 = 整份草稿丢掉。
+ *
+ * ## 单张模式的移除为什么在面板里
+ *
+ * 单张要同时表达「手动 / AI / 屏蔽」三种来源（AI 标签不能当手动摘掉），
+ * 一颗移除按钮说不清。草稿里被摘掉的行**留在列表里并标成「待移除」**
+ * （`tag-draft.ts` 的 `removing`）—— 以前它会当场消失，用户看不到自己改了什么，
+ * 也没有地方反悔（只能整窗取消）。
  *
  * ## 回车到底做什么（人类特意强调的那条）
  *
@@ -47,6 +55,7 @@ import { tagEnsure, tagList, tagListAll, tagPruneUnused, tagStats } from "../../
 import type { MarkResult, Tag, TagStats } from "../../api/types.ts";
 import { Button } from "../../components/ui/Button.tsx";
 import { Dialog } from "../../components/ui/Dialog.tsx";
+import { Input } from "../../components/ui/Form.tsx";
 import { t } from "../../i18n/index.ts";
 import type { BrowseStore } from "./store.ts";
 
@@ -83,6 +92,8 @@ export function TagDialog(props: TagDialogProps): JSX.Element {
   const [sourceLoading, setSourceLoading] = createSignal(false);
   const [loadRevision, setLoadRevision] = createSignal(0);
   const [saveError, setSaveError] = createSignal<string | null>(null);
+  /** 搜索在飞 / 防抖中（候选区要显示加载态，而不是「没有匹配的标签」）。 */
+  const [searching, setSearching] = createSignal(false);
   const rows = createMemo(() => sources() ? tagDraftRows(sources()!, edits()) : []);
   const stage = (name: string, manual: boolean | null, masked: boolean | null) => setEdits((current) => stageTagEdit(current, { name, manual, masked }));
   let dialogEpoch = 0;
@@ -115,16 +126,23 @@ export function TagDialog(props: TagDialogProps): JSX.Element {
   };
 
   /** 已经挂上的（扣掉草稿里要摘的）+ 草稿里要加的 —— 这就是界面上的那把标签 */
-  const shownTags = createMemo<{ id: number; name: string; staged: boolean }[]>(() => {
-    if (single() && sources()) return rows().filter((row) => !row.masked).map((row, index) => ({ id: dictionary().find((tag) => tagKey(tag.name) === tagKey(row.name))?.id ?? -index - 1, name: row.name, staged: edits().some((edit) => tagKey(edit.name) === tagKey(row.name)) }));
-    const out: { id: number; name: string; staged: boolean }[] = [];
+  const shownTags = createMemo<{ id: number; name: string; staged: boolean; removing: boolean }[]>(() => {
+    if (single() && sources()) {
+      return rows().filter((row) => !row.masked).map((row, index) => ({
+        id: dictionary().find((tag) => tagKey(tag.name) === tagKey(row.name))?.id ?? -index - 1,
+        name: row.name,
+        staged: row.staged,
+        removing: row.removing,
+      }));
+    }
+    const out: { id: number; name: string; staged: boolean; removing: boolean }[] = [];
     for (const id of existingIds()) {
       if (removing().includes(id)) continue;
-      out.push({ id, name: nameOf(id), staged: false });
+      out.push({ id, name: nameOf(id), staged: false, removing: false });
     }
     for (const tag of adding()) {
       if (out.some((item) => item.id === tag.id)) continue;
-      out.push({ id: tag.id, name: tag.name, staged: true });
+      out.push({ id: tag.id, name: tag.name, staged: true, removing: false });
     }
     return out;
   });
@@ -132,11 +150,13 @@ export function TagDialog(props: TagDialogProps): JSX.Element {
   let searchRevision = 0;
   async function refreshSearch(text: string): Promise<void> {
     const revision = ++searchRevision;
+    setSearching(true);
     try {
       const found = await tagList(text, SEARCH_LIMIT);
       if (!props.open || revision !== searchRevision || text !== query()) return;
       setResults(found); setHighlight(-1);
     } catch (error) { if (props.open && revision === searchRevision) setSaveError(String(error)); }
+    finally { if (revision === searchRevision) setSearching(false); }
   }
 
   createEffect(() => {
@@ -177,9 +197,13 @@ export function TagDialog(props: TagDialogProps): JSX.Element {
   });
 
   // 输入即搜：**0.6 秒防抖**（每敲一个字都发一次 IPC 是浪费，也确实会抖）
+  //
+  // 防抖期间候选区显示加载态、**保留上一批结果** —— 旧实现一输入就清空候选，
+  // 于是每敲一个字都要闪 0.6 秒「没有匹配的标签」（假空态）。
   createEffect(() => {
     const text = query();
     if (!props.open) return;
+    setSearching(true);
     const timer = setTimeout(() => void refreshSearch(text), TAG_SEARCH_DEBOUNCE_MS);
     onCleanup(() => clearTimeout(timer));
   });
@@ -357,15 +381,16 @@ export function TagDialog(props: TagDialogProps): JSX.Element {
         <Show when={notice()}>{(message) => <p class="text-fs-1 text-fg-3" role="status">{message()}</p>}</Show>
         <fieldset class="contents" disabled={busy() || sourceLoading() || sourceError() !== null}>
         {/* 输入即搜 */}
-        <div class="flex h-8 items-center gap-2 rounded-ui bg-surface-bar px-2">
+        <div class="flex shrink-0 items-center gap-2">
           <IconSearch size={14} class="shrink-0 text-fg-3" aria-hidden="true" />
-          <input
+          <Input
             ref={inputEl}
-            class="min-w-0 flex-1 bg-transparent text-fs-2 text-fg-1 outline-none placeholder:text-fg-3"
+            class="min-w-0 flex-1"
             placeholder={t("browse.tagsPlaceholder")}
             value={query()}
             aria-label={t("browse.tagsPlaceholder")}
-            onInput={(event) => { setQuery(event.currentTarget.value); setHighlight(-1); setResults([]); }}
+            // 候选**不清空**：防抖期间保留上一批结果，候选区显示加载态。
+            onInput={(event) => { setQuery(event.currentTarget.value); setHighlight(-1); }}
             onKeyDown={onInputKeyDown}
           />
         </div>
@@ -397,7 +422,7 @@ export function TagDialog(props: TagDialogProps): JSX.Element {
         <div class="rounded-ui bg-surface-bar p-2" data-tag-results="open">
           <Show
             when={results().length > 0}
-            fallback={<p class="text-fs-2 text-fg-3">{t("browse.tagsNoMatch")}</p>}
+            fallback={<p class="text-fs-2 text-fg-3">{searching() ? t("browse.tagsSearching") : t("browse.tagsNoMatch")}</p>}
           >
             <ul class="flex max-h-40 flex-col gap-0.5 overflow-y-auto">
               <For each={results()}>
@@ -435,26 +460,27 @@ export function TagDialog(props: TagDialogProps): JSX.Element {
               onClick={() => void commitInput().catch((error: unknown) => setSaveError(String(error)))}
             >
               <IconPlus size={12} aria-hidden="true" />
-              {t("browse.tagsCreate").replace("{name}", query().trim())}
+              {atLimit() ? t("tags.createBlocked") : t("browse.tagsCreate").replace("{name}", query().trim())}
             </button>
           </Show>
         </div>
 
-        {/* 袋里的标签（瀑布流）：单张带叉、批量不带 */}
+        {/* 袋里的标签（瀑布流）：单张点名字开面板（来源 / 保留 / 屏蔽），批量没有移除入口 */}
         <div class="flex flex-wrap gap-1.5" data-tag-chips={shownTags().length}>
           <For each={shownTags()}>
             {(tag) => (
               <span
                 class={[
                   "inline-flex h-6 items-center gap-1 rounded-full bg-surface-bar pl-2 text-fs-2",
-                  tag.staged ? "text-brand" : "text-fg-1",
+                  tag.removing ? "text-fg-3 line-through" : tag.staged ? "text-brand" : "text-fg-1",
                   single() ? "pr-1" : "pr-2",
                 ].join(" ")}
                 data-tag-chip={tag.id}
                 data-tag-staged={tag.staged ? "true" : undefined}
+                data-tag-removing={tag.removing ? "true" : undefined}
               >
                 <button type="button" class="rounded-full px-1 hover:bg-state-hover" onClick={() => setDetail(tag.name)}>{tag.name}</button>
-                <Show when={single() && sources()}><span class="pr-2 text-fs-0 text-fg-3">{t(rows().find((row) => tagKey(row.name) === tagKey(tag.name))?.manual ? rows().find((row) => tagKey(row.name) === tagKey(tag.name))?.ai ? "ai.both" : "ai.manual" : "ai.source")}</span></Show>
+                <Show when={single() && sources()}><span class="pr-2 text-fs-0 text-fg-3">{tag.removing ? t("tags.pendingRemoval") : t(rows().find((row) => tagKey(row.name) === tagKey(tag.name))?.manual ? rows().find((row) => tagKey(row.name) === tagKey(tag.name))?.ai ? "ai.both" : "ai.manual" : "ai.source")}</span></Show>
                 <Show when={single() && !sources()}>
                   <button
                     type="button"

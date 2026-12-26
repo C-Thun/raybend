@@ -190,6 +190,13 @@ export function BrowseWorkspace(props: BrowseWorkspaceProps) {
     if (organizationSelection()?.kind !== "bucket") setSelectedBucket(null);
   });
   const organizationPhotos = () => organizationSelection()?.kind === "tag" || organizationSelection()?.kind === "bucket";
+  /** tiles 控制条上的「当前在看什么」：标签的显示名 / 桶名（规格 §2.1 要求以名称明确显示）。 */
+  const organizationLead = createMemo(() => {
+    const selected = organizationSelection();
+    if (selected?.kind === "tag") return selected.name;
+    if (selected?.kind === "bucket") return selectedBucket()?.name ?? t("org.buckets");
+    return t("org.tags");
+  });
   const organizationInfoAligned = () => {
     const id = organization.selection().anchor;
     const entry = id ? organization.entryById(id) : null;
@@ -214,6 +221,13 @@ export function BrowseWorkspace(props: BrowseWorkspaceProps) {
   const setTileStep = setBrowseDisplayTileStep;
   const grouped = browseDisplayByTime;
   const setGrouped = setBrowseDisplayByTime;
+  /**
+   * 组织视图（标签 / 桶）自己的「按时间」开关 —— 与浏览目录的偏好分开。
+   *
+   * 以前这里写死 `false`：开关渲染出来了却永远不生效（2026-12-23 排摸发现）。
+   * 规格 §5.2 要求多库照片作为同一个 TilesSource 呈现、复用既有排序 / 按时间分组。
+   */
+  const [organizationByTime, setOrganizationByTime] = createSignal(false);
   /**
    * 库列表是否展开（`.agents/memory/FUNCTION-BROWSE.md` §4.2）。
    *
@@ -335,6 +349,7 @@ export function BrowseWorkspace(props: BrowseWorkspaceProps) {
     setTileStep,
     commitTileStep: commitBrowseDisplayTileStep,
     infoMode: browseInfoMode,
+    grouped: organizationByTime,
     filter: store.filter,
     onPartialFailure: (repositoryIds) => props.toast?.show({ tone: "danger",
       message: t("org.queryPartial").replace("{n}", String(repositoryIds.length)) }),
@@ -1062,7 +1077,7 @@ export function BrowseWorkspace(props: BrowseWorkspaceProps) {
               refreshKey={props.organizationRevision}
               repositories={repositories()}
               selection={organizationSelection()}
-              onSelectTag={(tag) => { setSelectedBucket(null); setOrganizationSelection({ kind: "tag", key: tag.name.normalize("NFC").toLowerCase() }); }}
+              onSelectTag={(tag) => { setSelectedBucket(null); setOrganizationSelection({ kind: "tag", key: tag.name.normalize("NFC").toLowerCase(), name: tag.name }); }}
               onSelectBucket={(bucket) => { setSelectedBucket(bucket); setOrganizationSelection({ kind: "bucket", id: bucket.id }); }}
               onSelectDirectory={(repositoryId, path) => {
                 setSelectedBucket(null);
@@ -1097,6 +1112,7 @@ export function BrowseWorkspace(props: BrowseWorkspaceProps) {
             repositories={repositories()}
             reposLoading={reposLoading()}
             reposError={reposError()}
+            onChanged={props.onOrganizationChanged}
             libsExpanded={libsExpanded()}
             onExpandLibs={() => setLibsExpanded(true)}
             onCollapseLibs={() => setLibsExpanded(false)}
@@ -1185,10 +1201,10 @@ export function BrowseWorkspace(props: BrowseWorkspaceProps) {
           tilesBar={{
             count: gridSource().count(),
             selectedCount: gridSource().selection().ids.size,
-            label: organizationPhotos() ? (organizationSelection()?.kind === "tag" ? t("org.tags") : t("org.buckets")) : currentLead(),
+            label: organizationPhotos() ? organizationLead() : currentLead(),
             fileName: organizationPhotos() ? organization.itemById(gridSource().selection().anchor ?? "")?.fileName ?? null : anchor()?.fileName ?? null,
-            byTime: organizationPhotos() ? false : grouped(),
-            onByTimeChange: (value) => setGrouped(value),
+            byTime: organizationPhotos() ? organizationByTime() : grouped(),
+            onByTimeChange: (value) => { if (organizationPhotos()) setOrganizationByTime(value); else setGrouped(value); },
             infoMode: browseInfoMode(),
             onInfoToggle: cycleBrowseTileInfo,
             tileStep: tileStep(),

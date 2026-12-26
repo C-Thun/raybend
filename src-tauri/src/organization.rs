@@ -95,6 +95,26 @@ fn resolve_refs<R: Runtime>(app: &AppHandle<R>, photos: &[AssetIdentity]) -> Res
     Ok(out)
 }
 
+/// 同上，但**跳过已失效的照片**：某张照片已经不在库里不影响其余照片。
+///
+/// 库级故障（库打不开、读库失败）仍然直接返回错误，不能把它换算成「每张照片都失效」，
+/// 更不能在失败之后对每张照片重新租一次库。
+fn resolve_refs_lenient<R: Runtime>(app: &AppHandle<R>, photos: &[AssetIdentity]) -> Result<Vec<PhotoRef>, String> {
+    let state = app.state::<BrowseState>();
+    let mut out = Vec::with_capacity(photos.len());
+    let mut by_repository = std::collections::BTreeMap::<String, Vec<i64>>::new();
+    for photo in photos {
+        by_repository.entry(photo.repository_id.clone()).or_default().push(photo.asset_id);
+    }
+    for (repository_id, asset_ids) in by_repository {
+        out.extend(state.with_catalog(app, &repository_id, |db| {
+            db.read(|conn| organization::existing_photo_refs(conn, &repository_id, &asset_ids))
+                .map_err(|e| e.to_string())
+        })?);
+    }
+    Ok(out)
+}
+
 #[tauri::command]
 pub async fn organization_bucket_add<R: Runtime>(app: AppHandle<R>, bucket_id: i64, photos: Vec<AssetIdentity>) -> Result<usize, String> {
     blocking(move || {
@@ -115,6 +135,31 @@ pub async fn organization_bucket_remove<R: Runtime>(app: AppHandle<R>, bucket_id
             db.write(move |conn| organization::remove_member(conn, bucket_id, &reference, time::now_millis()))
                 .map_err(|e| e.to_string())
         })
+    }).await
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveFromBucketOutcome {
+    pub removed: usize,
+    /// 引用已失效（照片不在库里了）、没能移出的张数。
+    pub failed: usize,
+}
+
+/// 批量从桶里移出。**一次 IPC、一个 app.db 事务** —— 以前是每张照片一次调用
+/// （加入是批量的，移出不是），选几千张就是几千次往返。
+#[tauri::command]
+pub async fn organization_bucket_remove_many<R: Runtime>(
+    app: AppHandle<R>, bucket_id: i64, photos: Vec<AssetIdentity>,
+) -> Result<RemoveFromBucketOutcome, String> {
+    blocking(move || {
+        let refs = resolve_refs_lenient(&app, &photos)?;
+        let failed = photos.len().saturating_sub(refs.len());
+        let removed = app.state::<DbState>().with(&app, |db| {
+            db.write(move |conn| organization::remove_members(conn, bucket_id, &refs, time::now_millis()))
+                .map_err(|e| e.to_string())
+        })?;
+        Ok(RemoveFromBucketOutcome { removed, failed })
     }).await
 }
 
@@ -161,13 +206,12 @@ pub async fn organization_bucket_prune<R: Runtime>(
     }).await
 }
 
-/// 标签面板进入时同步旧数字 ID 的文字。找不到词典名的旧记录保留在 asset_tags。
+/// 标签面板进入时同步旧数字 ID 的文字（**词典没变就整趟跳过**）。找不到词典名的旧记录保留在 asset_tags。
 #[tauri::command]
 pub async fn organization_tag_sync<R: Runtime>(app: AppHandle<R>, repository_id: String) -> Result<usize, String> {
     blocking(move || {
-        let dictionary = app.state::<DbState>().with(&app, |db| db.read(tags::list_all).map_err(|e| e.to_string()))?;
         app.state::<BrowseState>().with_catalog(&app, &repository_id, |db| {
-            db.write(move |conn| organization::sync_legacy_terms(conn, &dictionary)).map_err(|e| e.to_string())
+            crate::tags::sync_legacy_terms_if_stale(&app, db).map(usize::from)
         })
     }).await
 }
@@ -179,9 +223,14 @@ pub async fn organization_directory_tag<R: Runtime>(
     blocking(move || {
         if enabled {
             let name_for_dictionary = name.clone();
-            app.state::<DbState>().with(&app, |db| {
-                db.write(move |conn| tags::ensure_tag(conn, &name_for_dictionary, time::now_millis())).map_err(|e| e.to_string())
+            // 满额时**不失败**：目录标签照样按文字落进 catalog，由「未载入」提示告知用户。
+            let outcome = app.state::<DbState>().with(&app, |db| {
+                Ok(db.write(move |conn| tags::ensure_tag(conn, &name_for_dictionary, time::now_millis())))
             })?;
+            match outcome {
+                Ok(_) | Err(raybend::Error::TagLimit { .. }) => {}
+                Err(error) => return Err(error.to_string()),
+            }
         }
         app.state::<BrowseState>().with_catalog(&app, &repository_id, |db| {
             db.write(move |conn| organization::set_directory_tag(conn, &directory_key, &name, enabled, time::now_millis()))
@@ -298,6 +347,10 @@ pub struct RulesPreview {
 }
 
 /// 完整规则预览。仅在弹窗用户操作后请求，不加入后台热路径。
+///
+/// 计数走 `query::count_any`（一条 `SELECT count(*)`）—— 以前是逐组跑
+/// `timeline(…, 0)` 把**全部匹配行**（id + 拍摄时间 + 相对路径）物化进内存再数，
+/// 十万级库上每改一次规则（300ms 防抖）就跑一遍。
 #[tauri::command]
 pub async fn organization_rules_preview<R: Runtime>(
     app: AppHandle<R>, rules: RuleSet,
@@ -310,22 +363,15 @@ pub async fn organization_rules_preview<R: Runtime>(
         for id in repositories {
             let count = app.state::<BrowseState>().with_catalog(&app, &id, |db| {
                 db.read(|conn| {
-                    let mut matched = std::collections::BTreeSet::new();
-                    for group in &rules.groups {
-                        if !group.repository_ids.contains(&id) { continue; }
-                        let q = Query {
-                            scope: Scope::Repository,
-                            filter: organization::filter_for_group(group),
-                            sort: query::Sort::default(),
-                            visibility: query::Visibility::Live,
-                        };
-                        matched.extend(query::timeline(conn, &q, 0)?.into_iter().map(|row| row.id));
-                    }
-                    Ok(matched.len())
+                    let groups: Vec<query::Filter> = rules.groups.iter()
+                        .filter(|group| group.repository_ids.contains(&id))
+                        .map(organization::filter_for_group)
+                        .collect();
+                    query::count_any(conn, query::Visibility::Live, &groups)
                 }).map_err(|e| e.to_string())
             });
             match count {
-                Ok(count) => result.matches += count,
+                Ok(count) => result.matches += count as usize,
                 Err(_) => result.failed_repositories.push(id),
             }
         }
@@ -376,9 +422,9 @@ pub async fn organization_reconcile<R: Runtime>(
 #[tauri::command]
 pub async fn organization_photo_tag_state<R:Runtime>(app:AppHandle<R>,repository_id:String,asset_id:i64)->Result<raybend::store::photo_tags::TagState,String> {
     blocking(move || {
-        let dictionary=app.state::<DbState>().with(&app,|db|db.read(tags::list_all).map_err(|e|e.to_string()))?;
         let catalog=app.state::<BrowseState>().lease(&app,&repository_id)?;
-        catalog.write(move|conn|organization::sync_legacy_terms(conn,&dictionary)).map_err(|e|e.to_string())?;
+        // 读路径上不再无条件写：词典没变就整趟跳过（位点见 `sync_legacy_terms_if_stale`）。
+        crate::tags::sync_legacy_terms_if_stale(&app, catalog.as_ref())?;
         catalog.read(move|conn|raybend::store::photo_tags::snapshot(conn,asset_id)).map_err(|e|e.to_string())
     }).await
 }

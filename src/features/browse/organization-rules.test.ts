@@ -12,6 +12,14 @@ test("AND remains one group with the current library scope", () => {
   }] } });
 });
 
+test("rule tag keys are folded so the shared picker marks them selected", () => {
+  // 显示名 ≠ 折叠名的词：规则里必须存折叠名，否则 TagPickerMenu 判不出「已选」。
+  const cased = [{ id: 9, name: "Trip", useCount: 1 }];
+  assert.deepEqual(rulesFromBrowseFilter({ tags: [9] }, cased, ["A"]), {
+    ok: true, rules: { groups: [{ repositoryIds: ["A"], tagKeys: ["trip"] }] },
+  });
+});
+
 test("OR becomes separate groups without expanding values", () => {
   assert.deepEqual(rulesFromBrowseFilter({
     minRating: 4, colors: ["red", "yellow"], combinator: "or",

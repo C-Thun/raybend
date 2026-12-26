@@ -25,7 +25,6 @@ use raybend::store::query::{
     Visibility,
 };
 use raybend::store::repository;
-use raybend::store::organization;
 use raybend::store::tags;
 use raybend::store::time;
 use serde::{Deserialize, Serialize};
@@ -110,6 +109,15 @@ impl BrowseState {
         let backups = crate::db::data_dir(app)
             .map_err(raybend::Error::Unsupported)?
             .join(raybend::store::db::BACKUPS_DIR);
+        /*
+         * `acquire_session` 每次 `lease` 都会走到（不只是新开库）。
+         * 词典对齐要扫 `asset_tags` 全表的 distinct tag_id，不能每个命令都跑一次 ——
+         * 只在代次变了（真的新开了一个会话）时做。
+         */
+        let before_generation = self
+            .sessions
+            .with_current(id, |db| Ok(db.map(|db| db.generation())))
+            .unwrap_or(None);
         let db = self.sessions.acquire(
             id,
             || {
@@ -127,6 +135,10 @@ impl BrowseState {
         )?;
         // 改名 / 合并的日志重放：库当时打不开就会留在这里，打开时补上（幂等）。
         crate::tags::apply_pending_tag_text(app, &db);
+        if before_generation != Some(db.generation()) {
+            // 词典对齐：本库用到、但 app.db 里查不到的 tag id 按占位名补登记（补不上的只记日志）。
+            crate::tags::align_dictionary(app, &db);
+        }
         self.maybe_backfill_sizes(&db);
         Ok(db)
     }
@@ -1220,6 +1232,8 @@ pub async fn browse_markings<R: Runtime>(
             let markings = db
                 .read(|conn| {
                     let rows = marking::read_markings(conn, &ids)?;
+                    // 标签 id 一次分块查完（不是每张一次点查）—— 全选十万级库时这里是热点
+                    let tag_ids = raybend::store::photo_tags::effective_ids_batch(conn, &ids)?;
                     let mut out = Vec::with_capacity(rows.len());
                     for (id, m) in rows {
                         out.push(MarkingItem {
@@ -1228,8 +1242,7 @@ pub async fn browse_markings<R: Runtime>(
                             color_label: m.color_label,
                             like_state: m.like_state,
                             lock_level: i64::from(m.lock_level),
-                            // 一次动作最多是「一屏里选中的那些」，逐张读关联足够快
-                            tag_ids: raybend::store::photo_tags::effective_ids(conn, id)?,
+                            tag_ids: tag_ids.get(&id).map(|set| set.iter().copied().collect()).unwrap_or_default(),
                         });
                     }
                     Ok(out)
@@ -1263,30 +1276,48 @@ pub async fn browse_mark<R: Runtime>(
     ids: Vec<i64>,
     action: MarkActionDto,
 ) -> Result<MarkResult, String> {
+    /*
+     * 单次张数上限：分块修掉了「变量上限报错」之后，「全选 15 万张再打一个标签」
+     * 会变成占住 catalog 单写者十几秒 —— 那比报错更糟。超出就明确拒绝，不做部分写入。
+     * 上限与理由见 `store::marking::MAX_MARK_BATCH` 与 `.agents/memory/LIMITS.md`。
+     */
+    if ids.len() > raybend::store::marking::MAX_MARK_BATCH {
+        return Err(format!(
+            "一次最多标记 {} 张照片（当前选了 {} 张）；请缩小选择范围后再试",
+            raybend::store::marking::MAX_MARK_BATCH,
+            ids.len()
+        ));
+    }
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<BrowseState>();
         let id = repository_id.clone();
-        let attached_terms = match &action {
-            MarkActionDto::AttachTags { tag_ids } => Some(
-                handle.state::<DbState>().with(&handle, |db| {
-                    db.read(|conn| tags::tags_by_ids(conn, tag_ids)).map_err(|e| e.to_string())
-                })?
-            ),
-            MarkActionDto::PhotoTags { edits } => { let edits=edits.clone(); Some(handle.state::<DbState>().with(&handle,|db| {
-                db.write(move |conn| {let mut dictionary=Vec::new();for e in edits {let id=tags::ensure_tag(conn,&e.name,raybend::store::time::now_millis())?;dictionary.push(tags::tag_by_id(conn,id)?.ok_or_else(||raybend::Error::Unsupported("标签词典创建失败".into()))?);}Ok(dictionary)}).map_err(|e|e.to_string())
-            })?) },
-            _ => None,
-        };
+        /*
+         * 标签草稿里的新词先在 app.db 建出来（满额时**不失败**：catalog 侧会把这个词
+         * 落成文字标签，由「未载入」提示告知用户）。建完触发器会 bump 词典位点，
+         * 下面的 `sync_legacy_terms_if_stale` 因此一定会真跑一遍投影。
+         */
+        if let MarkActionDto::PhotoTags { edits } = &action {
+            let edits = edits.clone();
+            handle.state::<DbState>().with(&handle, |db| {
+                db.write(move |conn| {
+                    for e in &edits {
+                        match tags::ensure_tag(conn, &e.name, raybend::store::time::now_millis()) {
+                            Ok(_) | Err(raybend::Error::TagLimit { .. }) => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    Ok(())
+                }).map_err(|e| e.to_string())
+            })?;
+        }
+        let sync_handle = handle.clone();
         /*
          * 「读旧值 → 写新值」必须在**同一个写事务**里：分成两次调用的话，
          * 两次之间别人改了这张照片，撤销栈里记的就是错的旧值。
          */
         let (applied, change) = state.with_catalog(&handle, &repository_id, move |db| {
-            if let Some(dictionary) = attached_terms {
-                db.write(move |conn| organization::sync_legacy_terms(conn, &dictionary))
-                    .map_err(|e| e.to_string())?;
-            }
+            crate::tags::sync_legacy_terms_if_stale(&sync_handle, db)?;
             // 写事务的闭包要求 `Send + 'static` —— 参数要先克隆一份进去
             let action = action.clone();
             let ids = ids.clone();

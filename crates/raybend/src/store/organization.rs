@@ -117,10 +117,59 @@ pub struct Bucket {
 }
 
 /// 桶查询的列（`list_buckets` 与 `bucket_by_id` 共用一份，避免两处口径漂移）。
+///
+/// ⚠️ 末两列是**按成员总数线性扫**的相关子查询，只给用户可见的列表 / 卡片用；
+/// 补扫与事件重放的热路径走 [`BUCKET_RULE_COLUMNS`]。
 const BUCKET_COLUMNS: &str = "b.id, b.name, b.pinned, b.paused, b.rule_json, b.rule_revision, \
     (SELECT count(*) FROM photo_bucket_members m WHERE m.bucket_id = b.id), \
     COALESCE((SELECT json_group_object(repository_id, n) FROM (\
         SELECT repository_id, count(*) AS n FROM photo_bucket_members m\n         WHERE m.bucket_id = b.id GROUP BY repository_id)), '{}')";
+
+/// 桶的**规则侧**快照 —— 不含成员计数。
+///
+/// 补扫 / 事件重放每批（256 张 / 256 个事件）都要读一次桶的规则与 revision，
+/// 带上计数子查询就是**每批扫一遍全部成员**（十万级桶 → 千万级行扫）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BucketRules {
+    pub id: i64,
+    pub name: String,
+    pub pinned: bool,
+    pub paused: bool,
+    pub rules: RuleSet,
+    pub rule_revision: i64,
+}
+
+/// 轻量列：**没有**按成员数线性扫的子查询。
+const BUCKET_RULE_COLUMNS: &str = "b.id, b.name, b.pinned, b.paused, b.rule_json, b.rule_revision";
+
+fn bucket_rule_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BucketRules> {
+    let json: Option<String> = row.get(4)?;
+    Ok(BucketRules {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        pinned: row.get::<_, i64>(2)? != 0,
+        paused: row.get::<_, i64>(3)? != 0,
+        rules: json.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default(),
+        rule_revision: row.get(5)?,
+    })
+}
+
+/// 全部桶的规则侧快照（不带成员计数）。
+pub fn list_bucket_rules(conn: &Connection) -> Result<Vec<BucketRules>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {BUCKET_RULE_COLUMNS} FROM photo_buckets b ORDER BY b.id"
+    ))?;
+    let rows = stmt.query_map([], bucket_rule_row)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// 单个桶的规则侧快照（不带成员计数）。
+pub fn bucket_rules_by_id(conn: &Connection, id: i64) -> Result<Option<BucketRules>> {
+    Ok(conn.query_row(
+        &format!("SELECT {BUCKET_RULE_COLUMNS} FROM photo_buckets b WHERE b.id = ?1"),
+        [id], bucket_rule_row,
+    ).optional()?)
+}
 
 fn bucket_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bucket> {
     let json: Option<String> = row.get(4)?;
@@ -163,11 +212,20 @@ fn clean_bucket_name(input: &str) -> Result<String> {
 
 /// 在已有事务里插入桶本体与待补扫范围；组合操作（创建+加入）共用这一段。
 fn insert_bucket_tx(transaction: &Connection, name: &str, rules: &RuleSet, now: i64) -> Result<i64> {
+    let folded = tags::fold_name(name);
+    let taken: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM photo_buckets WHERE name_folded = ?1)",
+        [&folded],
+        |row| row.get(0),
+    )?;
+    if taken {
+        return Err(Error::Unsupported(format!("已存在同名相片桶：{name}")));
+    }
     let text = (!rules.groups.is_empty()).then(|| serde_json::to_string(rules).expect("规则可序列化"));
     transaction.execute(
         "INSERT INTO photo_buckets(name, name_folded, rule_json, rule_revision, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-        params![name, tags::fold_name(name), text, i64::from(!rules.groups.is_empty()), now],
+        params![name, folded, text, i64::from(!rules.groups.is_empty()), now],
     )?;
     let id = transaction.last_insert_rowid();
     if !rules.groups.is_empty() {
@@ -194,9 +252,17 @@ pub fn create_bucket(conn: &Connection, name: &str, rules: RuleSet, now: i64) ->
 
 pub fn rename_bucket(conn: &Connection, id: i64, name: &str, now: i64) -> Result<bool> {
     let name = clean_bucket_name(name)?;
+    let folded = tags::fold_name(&name);
+    let owner: Option<i64> = conn
+        .query_row("SELECT id FROM photo_buckets WHERE name_folded = ?1", [&folded], |row| row.get(0))
+        .optional()?;
+    if owner.is_some_and(|other| other != id) {
+        // 撞名时给一句人话，而不是把 SQLite 的 UNIQUE 约束错误原样抛给界面。
+        return Err(Error::Unsupported(format!("已存在同名相片桶：{name}")));
+    }
     Ok(conn.execute(
         "UPDATE photo_buckets SET name = ?1, name_folded = ?2, updated_at = ?3 WHERE id = ?4",
-        params![name, tags::fold_name(&name), now, id],
+        params![name, folded, now, id],
     )? > 0)
 }
 
@@ -211,7 +277,7 @@ pub fn set_bucket_paused(conn: &Connection, id: i64, paused: bool, now: i64) -> 
         params![paused, now, id],
     )? > 0;
     if changed && !paused
-        && let Some(bucket) = bucket_by_id(&transaction, id)? {
+        && let Some(bucket) = bucket_rules_by_id(&transaction, id)? {
             let repos: BTreeSet<&str> = bucket.rules.groups.iter()
                 .flat_map(|group| group.repository_ids.iter().map(String::as_str)).collect();
             for repo in repos {
@@ -244,6 +310,17 @@ pub fn set_bucket_rules(conn: &Connection, id: i64, name: &str, rules: RuleSet, 
     )?;
     if changed == 0 { return Ok(None); }
     transaction.execute("DELETE FROM photo_bucket_scans WHERE bucket_id = ?1", [id])?;
+    if rules.groups.is_empty() {
+        /*
+         * 自动桶改回普通桶：桶级排除必须一起清掉。
+         *
+         * 排除只在「有规则」时才写（`remove_member` 里的 `rule_json IS NOT NULL` 判据），
+         * 规格 §5.1 也要求「普通桶移出不预造排除，后续升级自动桶时按新规则正常补收」。
+         * 不清的话，自动 → 普通 → 自动 往返之后，历史排除会把一批照片永久挡在桶外，
+         * 而用户看到的只是「规则明明匹配却不收」。
+         */
+        transaction.execute("DELETE FROM photo_bucket_exclusions WHERE bucket_id = ?1", [id])?;
+    }
     let revision: i64 = transaction.query_row("SELECT rule_revision FROM photo_buckets WHERE id = ?1", [id], |r| r.get(0))?;
     let repos: BTreeSet<&str> = rules.groups.iter().flat_map(|group| group.repository_ids.iter().map(String::as_str)).collect();
     for repo in repos {
@@ -322,22 +399,34 @@ pub fn add_auto_member(conn: &Connection, bucket_id: i64, revision: i64, photo: 
     )? > 0)
 }
 
-pub fn remove_member(conn: &Connection, bucket_id: i64, photo: &PhotoRef, now: i64) -> Result<bool> {
-    validate_refs(std::slice::from_ref(photo))?;
+/// 批量移出：逐张「删成员 +（自动桶）写排除」在**同一个事务**里。返回真的移出了几张。
+///
+/// 界面以前是**每张照片一次 IPC**（加入是批量的，移出不是）；这里把整批放进一个事务，
+/// 外壳层一次调用就够。
+pub fn remove_members(conn: &Connection, bucket_id: i64, photos: &[PhotoRef], now: i64) -> Result<usize> {
+    validate_refs(photos)?;
     let transaction = conn.unchecked_transaction()?;
-    let removed = transaction.execute(
-        "DELETE FROM photo_bucket_members WHERE bucket_id = ?1 AND repository_id = ?2 AND photo_uid = ?3",
-        params![bucket_id, photo.repository_id, photo.photo_uid],
-    )? > 0;
-    if removed {
-        transaction.execute(
-            "INSERT OR IGNORE INTO photo_bucket_exclusions(bucket_id, repository_id, photo_uid, excluded_at)
-             SELECT id, ?2, ?3, ?4 FROM photo_buckets WHERE id = ?1 AND rule_json IS NOT NULL",
-            params![bucket_id, photo.repository_id, photo.photo_uid, now],
-        )?;
+    let mut removed = 0usize;
+    for photo in photos {
+        let gone = transaction.execute(
+            "DELETE FROM photo_bucket_members WHERE bucket_id = ?1 AND repository_id = ?2 AND photo_uid = ?3",
+            params![bucket_id, photo.repository_id, photo.photo_uid],
+        )? > 0;
+        if gone {
+            removed += 1;
+            transaction.execute(
+                "INSERT OR IGNORE INTO photo_bucket_exclusions(bucket_id, repository_id, photo_uid, excluded_at)
+                 SELECT id, ?2, ?3, ?4 FROM photo_buckets WHERE id = ?1 AND rule_json IS NOT NULL",
+                params![bucket_id, photo.repository_id, photo.photo_uid, now],
+            )?;
+        }
     }
     transaction.commit()?;
     Ok(removed)
+}
+
+pub fn remove_member(conn: &Connection, bucket_id: i64, photo: &PhotoRef, now: i64) -> Result<bool> {
+    Ok(remove_members(conn, bucket_id, std::slice::from_ref(photo), now)? > 0)
 }
 
 /// 清掉一批**已失效**成员（照片已从库里真删 / UID 已不在 catalog）。
@@ -373,14 +462,53 @@ pub fn member_refs(conn: &Connection, bucket_id: i64, repository_id: &str) -> Re
 }
 
 /// catalog 中仍然指向同一 UID 的成员才能出现在 tiles；离线/删除不清 app 记录。
+///
+/// 按 [`super::marking::ID_CHUNK`] 分块一次取一批（`IN`），不再逐成员点查 ——
+/// 五万成员的桶就是五万次往返。
 pub fn valid_member_refs(catalog: &Connection, refs: Vec<PhotoRef>) -> Result<Vec<PhotoRef>> {
-    let mut stmt = catalog.prepare("SELECT organization_uid FROM assets WHERE id = ?1")?;
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut valid = Vec::with_capacity(refs.len());
-    for reference in refs {
-        let current: Option<String> = stmt.query_row([reference.asset_id], |row| row.get::<_, Option<String>>(0)).optional()?.flatten();
-        if current.as_deref() == Some(reference.photo_uid.as_str()) { valid.push(reference); }
+    for chunk in refs.chunks(super::marking::ID_CHUNK) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!("SELECT id, organization_uid FROM assets WHERE id IN ({placeholders})");
+        let params: Vec<rusqlite::types::Value> = chunk
+            .iter()
+            .map(|reference| rusqlite::types::Value::Integer(reference.asset_id))
+            .collect();
+        let mut stmt = catalog.prepare(&sql)?;
+        let mut uids: std::collections::HashMap<i64, Option<String>> =
+            std::collections::HashMap::with_capacity(chunk.len());
+        let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+        while let Some(row) = rows.next()? {
+            uids.insert(row.get(0)?, row.get(1)?);
+        }
+        for reference in chunk {
+            let current = uids.get(&reference.asset_id).and_then(|uid| uid.as_deref());
+            if current == Some(reference.photo_uid.as_str()) {
+                valid.push(reference.clone());
+            }
+        }
     }
     Ok(valid)
+}
+
+/// 本库已经把词典投影（[`sync_legacy_terms`]）到哪一版；`None` = 从没同步过。
+pub fn synced_dictionary_epoch(conn: &Connection) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row("SELECT dictionary_epoch FROM tag_sync_state WHERE id = 1", [], |r| r.get(0))
+        .optional()?)
+}
+
+/// 记下「本库的词典投影已经追到这一版」。
+pub fn mark_dictionary_synced(conn: &Connection, epoch: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO tag_sync_state(id, dictionary_epoch) VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET dictionary_epoch = excluded.dictionary_epoch",
+        params![epoch],
+    )?;
+    Ok(())
 }
 
 /// 旧数字标签词典映射进 catalog，保留无法命名的旧关联等待之后补齐。
@@ -737,9 +865,26 @@ pub fn photo_refs(conn: &Connection, repository_id: &str, asset_ids: &[i64]) -> 
     Ok(refs)
 }
 
+/// 与 [`photo_refs`] 同口径，但**跳过已经不在库里的照片**，让其余照片继续处理。
+///
+/// 批量移出桶用：选中之后可能有照片被别处删掉，不能让其中一张拖垮整批。
+/// catalog 本身打不开时仍然返回错误 —— 那是库级故障，不是「每张照片都失效」。
+pub fn existing_photo_refs(conn: &Connection, repository_id: &str, asset_ids: &[i64]) -> Result<Vec<PhotoRef>> {
+    let mut stmt = conn.prepare("SELECT organization_uid FROM assets WHERE id = ?1")?;
+    let mut refs = Vec::with_capacity(asset_ids.len());
+    for &asset_id in asset_ids {
+        if asset_id <= 0 { continue; }
+        let uid: Option<String> = stmt.query_row([asset_id], |row| row.get(0)).optional()?.flatten();
+        if let Some(photo_uid) = uid {
+            refs.push(PhotoRef { repository_id: repository_id.into(), photo_uid, asset_id });
+        }
+    }
+    Ok(refs)
+}
+
 const RECONCILE_BATCH: usize = 256;
 
-fn matching_ids(conn: &Connection, bucket: &Bucket, repository_id: &str, candidates: &[i64]) -> Result<BTreeSet<i64>> {
+fn matching_ids(conn: &Connection, bucket: &BucketRules, repository_id: &str, candidates: &[i64]) -> Result<BTreeSet<i64>> {
     let mut found = BTreeSet::new();
     if candidates.is_empty() { return Ok(found); }
     for group in &bucket.rules.groups {
@@ -770,7 +915,8 @@ pub fn reconcile_scan_batch(app: &Connection, catalog: &Connection, repository_i
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).optional()?;
     let Some((bucket_id, revision, after)) = pending else { return Ok(false); };
-    let Some(bucket) = bucket_by_id(app, bucket_id)? else { return Ok(false); };
+    // 轻量列：补扫每批都要读一次桶，带计数子查询就是每批扫一遍全部成员。
+    let Some(bucket) = bucket_rules_by_id(app, bucket_id)? else { return Ok(false); };
     if bucket.rule_revision != revision {
         app.execute(
             "DELETE FROM photo_bucket_scans WHERE bucket_id = ?1 AND repository_id = ?2 AND rule_revision = ?3",
@@ -816,7 +962,7 @@ pub fn reconcile_events_batch(app: &Connection, catalog: &Connection, repository
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if events.is_empty() { return Ok(false); }
     let ids: Vec<i64> = events.iter().map(|(_, id)| *id).collect::<BTreeSet<_>>().into_iter().collect();
-    let buckets = list_buckets(app)?;
+    let buckets = list_bucket_rules(app)?;
     let mut additions = Vec::new();
     for bucket in buckets.iter().filter(|bucket| !bucket.paused && !bucket.rules.groups.is_empty()) {
         for id in matching_ids(catalog, bucket, repository_id, &ids)? {
@@ -1154,6 +1300,46 @@ mod tests {
     }
 
     #[test]
+    fn bucket_names_stay_unique_and_report_a_readable_error() {
+        let app = db(DbKind::App);
+        let first = create_bucket(&app, "海边", RuleSet::default(), 1).unwrap();
+        let second = create_bucket(&app, "山野", RuleSet::default(), 2).unwrap();
+
+        assert!(rename_bucket(&app, second.id, "山间", 3).unwrap());
+        let err = rename_bucket(&app, second.id, "海边", 4).unwrap_err();
+        assert!(err.to_string().contains("已存在同名相片桶"), "{err}");
+        assert_eq!(bucket_by_id(&app, second.id).unwrap().unwrap().name, "山间", "撞名不改动原值");
+        // 自己改回自己的名字不算撞名
+        assert!(rename_bucket(&app, first.id, "海边", 5).unwrap());
+        // 新建撞名同样给人话
+        let err = create_bucket(&app, "海边", RuleSet::default(), 6).unwrap_err();
+        assert!(err.to_string().contains("已存在同名相片桶"), "{err}");
+    }
+
+    #[test]
+    fn removing_many_members_is_one_idempotent_batch_and_excludes_each_auto_member() {
+        let app = db(DbKind::App);
+        let bucket = create_bucket(&app, "批量", RuleSet { groups: vec![group(&["A"])] }, 1).unwrap();
+        let a = PhotoRef { repository_id: "A".into(), photo_uid: "u1".into(), asset_id: 1 };
+        let b = PhotoRef { repository_id: "A".into(), photo_uid: "u2".into(), asset_id: 2 };
+        assert_eq!(add_members(&app, bucket.id, &[a.clone(), b.clone()], 2).unwrap(), 2);
+
+        assert_eq!(remove_members(&app, bucket.id, &[a.clone(), b.clone()], 3).unwrap(), 2);
+        assert_eq!(bucket_by_id(&app, bucket.id).unwrap().unwrap().member_count, 0);
+        for photo in [&a, &b] {
+            assert!(!add_auto_member(&app, bucket.id, bucket.rule_revision, photo, 4).unwrap());
+        }
+        // 重放同一批不再计为移出，也不会重复写排除。
+        assert_eq!(remove_members(&app, bucket.id, &[a, b], 5).unwrap(), 0);
+        let exclusions: i64 = app.query_row(
+            "SELECT count(*) FROM photo_bucket_exclusions WHERE bucket_id = ?1",
+            [bucket.id],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(exclusions, 2);
+    }
+
+    #[test]
     fn member_counts_follow_repository_and_prune_drops_dead_rows() {
         let app = db(DbKind::App);
         let a = PhotoRef { repository_id: "A".into(), photo_uid: "u1".into(), asset_id: 1 };
@@ -1198,6 +1384,11 @@ mod tests {
         assert_ne!(refs[0].photo_uid, refs[1].photo_uid);
         assert!(photo_refs(&cat, "库 A", &[first, second + 1]).is_err());
         assert!(photo_refs(&cat, "库 A", &[0]).is_err());
+
+        let existing = existing_photo_refs(&cat, "库 A", &[first, second + 1, 0, second]).unwrap();
+        assert_eq!(existing.iter().map(|photo| photo.asset_id).collect::<Vec<_>>(), [first, second]);
+        assert_eq!(existing[0].photo_uid, refs[0].photo_uid);
+        assert_eq!(existing[1].photo_uid, refs[1].photo_uid);
     }
 
     #[test]
@@ -1323,5 +1514,88 @@ mod tests {
             .unwrap();
         assert_eq!(left, 0);
     }
-}
 
+    /// 自动 → 普通 → 自动 往返：清空规则时必须把桶级排除一起清掉。
+    ///
+    /// 排除只在「有规则」时写（`remove_member` 的 `rule_json IS NOT NULL` 判据），
+    /// 规格 §5.1 要求普通桶移出不预造排除、升级自动桶时按新规则正常补收。
+    /// 不清的话，往返之后历史排除会把一批照片永久挡在桶外。
+    #[test]
+    fn clearing_rules_drops_exclusions_so_a_later_auto_round_still_collects() {
+        let app = db(DbKind::App);
+        let cat = db(DbKind::Catalog);
+        let id = asset(&cat);
+        let photo = photo_ref(&cat, "repo", id).unwrap().unwrap();
+        let all_in_repo = RuleSet { groups: vec![RuleGroup { repository_ids: vec!["repo".into()], ..RuleGroup::default() }] };
+        let exclusions = |conn: &Connection| -> i64 {
+            conn.query_row(
+                "SELECT count(*) FROM photo_bucket_exclusions WHERE bucket_id = ?1",
+                [bucket_id_of(conn)],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        fn bucket_id_of(conn: &Connection) -> i64 {
+            conn.query_row("SELECT id FROM photo_buckets LIMIT 1", [], |r| r.get(0)).unwrap()
+        }
+
+        let bucket = create_bucket(&app, "自动", all_in_repo.clone(), 1).unwrap();
+        add_members(&app, bucket.id, std::slice::from_ref(&photo), 2).unwrap();
+        assert!(remove_member(&app, bucket.id, &photo, 3).unwrap());
+        assert_eq!(exclusions(&app), 1, "自动桶移出要写排除");
+
+        // 自动 → 普通：排除一起清
+        set_bucket_rules(&app, bucket.id, "自动", RuleSet { groups: vec![] }, 4).unwrap();
+        assert_eq!(exclusions(&app), 0, "改回普通桶必须清掉排除");
+
+        // 普通 → 自动：同一张照片重新命中规则并入桶，不被历史排除挡住
+        set_bucket_rules(&app, bucket.id, "自动", all_in_repo, 5).unwrap();
+        while reconcile_scan_batch(&app, &cat, "repo", 6).unwrap() {}
+        assert!(
+            member_refs(&app, bucket.id, "repo").unwrap().iter().any(|p| p.photo_uid == photo.photo_uid),
+            "往返之后规则匹配的照片要能重新入桶"
+        );
+    }
+
+    /// 分块批量校验与逐条点查同口径，且跨分块边界不丢行。
+    #[test]
+    fn valid_member_refs_batches_across_chunk_boundaries() {
+        let cat = db(DbKind::Catalog);
+        let chunk = super::super::marking::ID_CHUNK as i64;
+        let total = chunk * 2 + 7;
+        let mut refs = Vec::new();
+        for _ in 0..total {
+            let id = asset(&cat);
+            refs.push(photo_ref(&cat, "repo", id).unwrap().unwrap());
+        }
+        // 掐掉一个分块边界上的成员，再塞一张不存在的 id
+        let dropped = refs[chunk as usize].clone();
+        refs.remove(chunk as usize);
+        refs.push(PhotoRef { repository_id: "repo".into(), photo_uid: "nope".into(), asset_id: 999_999 });
+
+        let valid = valid_member_refs(&cat, refs.clone()).unwrap();
+        assert_eq!(valid.len(), refs.len() - 1, "只丢掉那张不存在的");
+        assert!(!valid.iter().any(|reference| reference.asset_id == 999_999));
+        assert!(!valid.iter().any(|reference| reference.photo_uid == dropped.photo_uid));
+
+        // 逐条口径对照
+        for reference in &valid {
+            let current: Option<String> = cat
+                .query_row("SELECT organization_uid FROM assets WHERE id = ?1", [reference.asset_id], |r| r.get(0))
+                .unwrap();
+            assert_eq!(current.as_deref(), Some(reference.photo_uid.as_str()));
+        }
+        assert!(valid_member_refs(&cat, Vec::new()).unwrap().is_empty());
+    }
+
+    /// 词典投影位点：没同步过 = `None`；记下之后读得回来。
+    #[test]
+    fn dictionary_sync_state_round_trips() {
+        let cat = db(DbKind::Catalog);
+        assert_eq!(synced_dictionary_epoch(&cat).unwrap(), None);
+        mark_dictionary_synced(&cat, 7).unwrap();
+        assert_eq!(synced_dictionary_epoch(&cat).unwrap(), Some(7));
+        mark_dictionary_synced(&cat, 9).unwrap();
+        assert_eq!(synced_dictionary_epoch(&cat).unwrap(), Some(9), "单行表：覆盖而不是追加");
+    }
+}

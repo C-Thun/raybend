@@ -60,7 +60,7 @@ import { aiBuildEnabled, aiCapability } from "./lib/ai-capability.ts";
 import { aiModelStatus, aiForeground } from "./api/photo-ai.ts";
 import { AiDialog } from "./features/browse/AiDialog.tsx";
 import { BrowseToolbar, BucketDialog, BucketPickerDialog, createBrowseStore, TagDialog, type BrowseStore } from "./features/browse/index.ts";
-import { createPhotoBucket, reconcileOrganization, removePhotoFromBucket, savePhotoBucketRules, type AssetIdentity, type PhotoBucket, type RuleSet } from "./api/organization.ts";
+import { createPhotoBucket, reconcileOrganization, removePhotosFromBucket, savePhotoBucketRules, type AssetIdentity, type PhotoBucket, type RuleSet } from "./api/organization.ts";
 import { rulesFromBrowseFilter } from "./features/browse/organization-rules.ts";
 import { createOrganizationWorker } from "./lib/organization-worker.ts";
 import { ToggleBlock } from "./components/ui/ToggleBlock.tsx";
@@ -102,7 +102,7 @@ import { locale, nextLocale, setLocale } from "./i18n/index.ts";
 import { createRepositoryMonitor } from "./features/repositories/monitor.ts";
 import { createRepositoryState } from "./features/repositories/state.ts";
 import { LibrarySettingsDialog } from "./features/repositories/index.ts";
-import { browseDelete, browseFacets, browseMark, browseMarkings, browsePage, browseRecycleEmpty, browseRecyclePurge, browseRecycleRestore, browseRecycleSummary, browseRedo, browseTextValues, browseTimeline, browseUndo, flagsClear, flagsGet, flagsSet, tagList, tagListAll } from "./api/browse.ts";
+import { browseDelete, browseFacets, browseMark, browseMarkings, browsePage, browseRecycleEmpty, browseRecyclePurge, browseRecycleRestore, browseRecycleSummary, browseRedo, browseTextValues, browseTimeline, browseUndo, flagsClear, flagsGet, flagsSet, tagList, tagListAll, tagUnloaded } from "./api/browse.ts";
 import { BrowseWorkspace } from "./workspaces/browse/index.ts";
 import { EditorWorkspace } from "./workspaces/editor/EditorWorkspace.tsx";
 import {
@@ -429,6 +429,38 @@ export default function App(props: { appearance?: AppearanceStore } = {}) {
       message: t("org.reconcilePartial").replace("{n}", String(repositoryIds.length)) }),
   });
   createEffect(() => { onlineOrganizationRepositories().join("|"); organizationWorker.wake(); });
+  /*
+   * 「部分标签未载入」：启动 / 挂载 / 卸载后查一次，非零就提示一次。
+   *
+   * 启动时就可能撞上（`db.rs` 启动会 `recover_paused` 恢复 AI 任务，导入线程会跑
+   * sidecar 采纳，两者都能把词典顶到 5000）；后端只读已打开的会话，不挂载任何库。
+   * 明细在标签面板顶部常驻。
+   */
+  let lastTagUnloadedKey = "";
+  let tagUnloadedGeneration = 0;
+  createEffect(() => {
+    const mine = ++tagUnloadedGeneration;
+    const ids = onlineOrganizationRepositories();
+    if (ids.length === 0) {
+      // 下次重新挂载同一批库时仍要允许提示；同时让旧响应失效。
+      lastTagUnloadedKey = "";
+      return;
+    }
+    void tagUnloaded(ids).then((report) => {
+      if (mine !== tagUnloadedGeneration) return;
+      const key = JSON.stringify([
+        report.atLimit,
+        report.repositories.map((repo) => [repo.repositoryId, repo.unloadedTerms.count, repo.unnamedTagIds.count]),
+      ]);
+      if (key === lastTagUnloadedKey) return;
+      lastTagUnloadedKey = key;
+      const total = report.repositories.reduce(
+        (sum, repo) => sum + repo.unloadedTerms.count + repo.unnamedTagIds.count, 0,
+      );
+      if (total === 0) return;
+      toast.show({ tone: "info", message: t("tags.unloaded").replace("{n}", String(total)) });
+    }).catch((error: unknown) => console.error("[tags] unloaded probe failed", error)); // i18n-exempt: 控制台诊断
+  });
   onMount(() => {
     let disposed = false;
     let offDirty: (() => void) | undefined;
@@ -458,6 +490,7 @@ export default function App(props: { appearance?: AppearanceStore } = {}) {
   }));
   let organizationAnchorGeneration = 0;
   let lastOrganizationAnchorSync = "";
+  let anchorAlignTimer: ReturnType<typeof setTimeout> | null = null;
   function receiveOrganizationAnchor(photo: AssetIdentity | null, item: AssetItem | null): void {
     setOrganizationAnchor(photo);
     const syncKey = photo && item ? JSON.stringify([photo.repositoryId, photo.assetId, item.relPath]) : "";
@@ -465,17 +498,38 @@ export default function App(props: { appearance?: AppearanceStore } = {}) {
     lastOrganizationAnchorSync = syncKey;
     const mine = ++organizationAnchorGeneration;
     if (!photo || !item) return;
-    // Persist across the BrowseWorkspace unmount when the user immediately enters Edit/Export.
-    void (async () => {
-      browseStore.setRepository(photo.repositoryId);
-      browseStore.setScope(item.relPath.slice(0, item.relPath.lastIndexOf("/")));
-      await browseStore.reload();
-      if (mine !== organizationAnchorGeneration) return;
+    const scope = item.relPath.slice(0, item.relPath.lastIndexOf("/"));
+    /*
+     * 已经在同一个目录里：只定位，**不整库重载**（`reload` 会清空网格、跑一次目录同步、
+     * 再拉全量时间线与分面 —— 十万级库上每点一张照片就跑一遍）。
+     */
+    if (browseStore.repositoryId() === photo.repositoryId && browseStore.scopePath() === scope) {
       const index = browseStore.timeline().findIndex((row) => row.id === photo.assetId);
-      if (index < 0) return;
-      await browseStore.ensureRange(index, index + 1);
-      if (mine === organizationAnchorGeneration) browseStore.select(photo.assetId, "replace");
-    })().catch((reason: unknown) => browseStore.reportError(reason));
+      if (index >= 0) {
+        void (async () => {
+          await browseStore.ensureRange(index, index + 1);
+          if (mine === organizationAnchorGeneration) browseStore.select(photo.assetId, "replace");
+        })().catch((reason: unknown) => browseStore.reportError(reason));
+        return;
+      }
+    }
+    // 跨目录才对齐；防抖 + 代次取消：快速翻片只跑最后一次。
+    // Persist across the BrowseWorkspace unmount when the user immediately enters Edit/Export.
+    if (anchorAlignTimer !== null) clearTimeout(anchorAlignTimer);
+    anchorAlignTimer = setTimeout(() => {
+      anchorAlignTimer = null;
+      if (mine !== organizationAnchorGeneration) return;
+      void (async () => {
+        browseStore.setRepository(photo.repositoryId);
+        browseStore.setScope(scope);
+        await browseStore.reload();
+        if (mine !== organizationAnchorGeneration) return;
+        const index = browseStore.timeline().findIndex((row) => row.id === photo.assetId);
+        if (index < 0) return;
+        await browseStore.ensureRange(index, index + 1);
+        if (mine === organizationAnchorGeneration) browseStore.select(photo.assetId, "replace");
+      })().catch((reason: unknown) => browseStore.reportError(reason));
+    }, 250);
   }
   const [organizationSingleMarkings, setOrganizationSingleMarkings] = createSignal<ReadonlyMap<number, MarkingItem>>(new Map());
   let organizationMarkingGeneration = 0;
@@ -541,13 +595,18 @@ export default function App(props: { appearance?: AppearanceStore } = {}) {
   async function removeFromCurrentBucket(): Promise<void> {
     const bucketId = organizationBucketId();
     if (bucketId === null) return;
-    const results = await Promise.allSettled(organizationSelected().map((photo) => removePhotoFromBucket(bucketId, photo)));
-    const removed = results.filter((result) => result.status === "fulfilled" && result.value).length;
-    const failures = results.filter((result) => result.status === "rejected").length;
+    const photos = organizationSelected();
     setPendingBucketRemoval(false);
-    setOrganizationRevision((value) => value + 1);
-    if (removed > 0) toast.show({ tone: "success", message: t("org.removedCount").replace("{n}", String(removed)) });
-    if (failures > 0) toast.show({ tone: "danger", message: t("org.removeFailed").replace("{n}", String(failures)) });
+    try {
+      // 一次 IPC、一个 app.db 事务（以前是每张照片一次调用）
+      const outcome = await removePhotosFromBucket(bucketId, photos);
+      setOrganizationRevision((value) => value + 1);
+      if (outcome.removed > 0) toast.show({ tone: "success", message: t("org.removedCount").replace("{n}", String(outcome.removed)) });
+      if (outcome.failed > 0) toast.show({ tone: "danger", message: t("org.removeFailed").replace("{n}", String(outcome.failed)) });
+    } catch (error) {
+      console.error("[organization] remove from bucket failed", error); // i18n-exempt: 控制台诊断
+      toast.show({ tone: "danger", message: t("org.removeFailed").replace("{n}", String(photos.length)) });
+    }
   }
   function openBucketPicker(kind: "selected" | "flags"): void {
     if (kind === "selected" && organizationPhotoView()) {

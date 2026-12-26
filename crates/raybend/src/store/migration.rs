@@ -146,6 +146,12 @@ pub const APP_MIGRATIONS: &[Migration] = &[
         name: "tag_text_migrations",
         sql: include_str!("migrations/app_0012_tag_text_migrations.sql"),
     },
+    Migration {
+        version: 13,
+        // 词典版本位点：词典真的变了才让各库重跑 sync_legacy_terms
+        name: "tag_dictionary_epoch",
+        sql: include_str!("migrations/app_0013_tag_dictionary_epoch.sql"),
+    },
 ];
 
 /// `catalog.db` 的迁移列表。**版本必须从 1 开始连续递增**。
@@ -286,6 +292,12 @@ pub const CATALOG_MIGRATIONS: &[Migration] = &[
         // 标签文字改名 / 合并：每个库只重放一次
         name: "tag_text_applied",
         sql: include_str!("migrations/catalog_0024_tag_text_applied.sql"),
+    },
+    Migration {
+        version: 25,
+        // 词典投影位点：本库已经同步到哪一版 tag_dictionary_epoch
+        name: "tag_sync_state",
+        sql: include_str!("migrations/catalog_0025_tag_sync_state.sql"),
     },
 ];
 

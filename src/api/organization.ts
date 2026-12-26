@@ -79,6 +79,18 @@ export async function removePhotoFromBucket(bucketId: number, photo: AssetIdenti
   return invokeBrowseCommand("organization_bucket_remove", { bucketId, photo });
 }
 
+/**
+ * 批量从桶里移出 —— **一次 IPC、一个 app.db 事务**。
+ *
+ * 以前是每张照片一次调用（加入是批量的，移出不是），选几千张就是几千次往返。
+ * `failed` = 引用已失效（照片已经不在库里）、没能移出的张数。
+ */
+export async function removePhotosFromBucket(
+  bucketId: number, photos: readonly AssetIdentity[],
+): Promise<{ removed: number; failed: number }> {
+  return invokeBrowseCommand("organization_bucket_remove_many", { bucketId, photos: [...photos] });
+}
+
 export async function bucketMembers(bucketId: number, repositoryId: string): Promise<PhotoRef[]> {
   return isTauriRuntime()
     ? invokeBrowseCommand("organization_bucket_members", { bucketId, repositoryId })

@@ -5,8 +5,10 @@
 //! * **词典与关联分居两库**：标签名是跨库公用的（在 A 库建的词，在 B 库也该能选到），
 //!   所以名字住 `app.db` 的 `tags`，而「哪张照片打了哪个标签」住各库的 `asset_tags`。
 //! * **跨库引用故意不加外键**：`catalog.db` 必须能**单独搬走**（`.agents/memory/FUNCTION-REPOSITORY.md` §2）。
-//!   由此可能出现「关联里的 tag_id 在词典里查不到」——这不是错误，UI 按「待命名」显示；
-//!   库打开时用 [`distinct_tag_ids`] + [`ensure_tags_by_id`] 做一次**词典对齐**即可。
+//!   由此可能出现「关联里的 tag_id 在词典里查不到」——这不是错误：库打开时用
+//!   [`distinct_tag_ids`] + [`register_unnamed_tag`] 把缺的 id 按**占位名**补登记进词典，
+//!   之后 `sync_legacy_terms` 就能建 `tag_terms` 映射；用户用「改名」把占位名改成真名。
+//!   补不上的（撞名 / 满额）由 `tag_unloaded` 报给界面，不在处理照片时抛异常。
 //! * **相等判据 = 折叠名**（NFC + 小写，与 `store::path_semantics` 同一套思路）：
 //!   所以 `Trip` 与 `trip` 是同一个标签，不会并存两条。
 //! * **所有写操作都假定跑在单写者上**（`AGENTS.md` §6.4 的单一写者 actor），
@@ -33,6 +35,16 @@ pub const MAX_TAG_NAME_CHARS: usize = 64;
 /// 5000 已经远超正常使用；到顶后只允许挂已有标签，不再新建。
 /// 界面会显示 `n / 5000`，并提供「清理未使用标签」腾出名额。
 pub const MAX_TAGS: i64 = 5_000;
+
+/// 改名 / 合并日志最多保留多少条。
+///
+/// 日志是**幂等重放 + 每库位点**的灾备（`catalog_0024_tag_text_applied.sql`），不是用户可见的状态。
+/// 2000 条约 200 KB；超过这个数的旧日志被删掉之后，长期离线的库重开时会少重放几条。
+///
+/// **决策（崔总 2026-12-23）：不为「失配」做可见提示** —— 2000 条已经足够大，
+/// 正常用不到；真用到这个量级时，那几条的失配不值得为此加一个界面状态。
+/// 别以后顺手给它加提示（AGENTS.md §2.31：重载操作优先不做回退，也不为低频灾备加可见状态）。
+pub const MAX_TAG_TEXT_MIGRATIONS: i64 = 2_000;
 
 /// 一个标签（词典侧）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -364,10 +376,10 @@ pub fn rename_with_journal(
         ],
     )?;
     let migration_id = transaction.last_insert_rowid();
-    // 重放是幂等的，旧日志只是灾备；不无限增长。
+    // 重放是幂等的，旧日志只是灾备；不无限增长（上限与决策见 `MAX_TAG_TEXT_MIGRATIONS`）。
     transaction.execute(
-        "DELETE FROM tag_text_migrations WHERE id <= (SELECT coalesce(max(id), 0) FROM tag_text_migrations) - 200",
-        [],
+        "DELETE FROM tag_text_migrations WHERE id <= (SELECT coalesce(max(id), 0) FROM tag_text_migrations) - ?1",
+        [MAX_TAG_TEXT_MIGRATIONS],
     )?;
     match target_id {
         Some(target) => {
@@ -459,6 +471,59 @@ pub fn register_tag_with_id(conn: &Connection, id: i64, name: &str, now_ms: i64)
         params![id, name, folded, now_ms],
     )?;
     Ok(true)
+}
+
+/// 未命名数字关联的**占位名**（崔总 2026-12-23 定）。
+///
+/// 它会出现在标签面板、筛选菜单与导出元数据里，所以要一眼看出「这不是真名」；
+/// 用户用「改名」把它改成真名（改名会走文字迁移把 catalog 的文字键一起搬走）。
+#[must_use]
+pub fn unnamed_tag_name(id: i64) -> String {
+    format!("未命名标签 #{id}")
+}
+
+/// [`register_unnamed_tag`] 的结果 —— 每一种都是**可判定的**，不是错误。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnnamedRegistration {
+    /// 补登记成功。
+    Registered,
+    /// 词典里已经有这个 id，不需要补。
+    AlreadyThere,
+    /// 占位名撞了词典里另一个条目的折叠名 —— 不改名，只记为未载入。
+    NameTaken,
+    /// 词典已满（[`MAX_TAGS`]）—— 只记为未载入。
+    AtLimit,
+}
+
+/// 把一个**词典里没有名字**的 tag id 按占位名补登记进去。
+///
+/// 补登记是「部分标签未载入」的恢复路径（规格 `specs/相片桶与标签系统排摸报告-…md` §C）：
+/// 撞名 / 满额时**不抛异常**，只返回可判定的结果，由调用方计入「未载入」并提示用户。
+pub fn register_unnamed_tag(conn: &Connection, id: i64, now_ms: i64) -> Result<UnnamedRegistration> {
+    let exists = conn
+        .query_row("SELECT 1 FROM tags WHERE id = ?1", [id], |_| Ok(()))
+        .optional()?
+        .is_some();
+    if exists {
+        return Ok(UnnamedRegistration::AlreadyThere);
+    }
+    let name = unnamed_tag_name(id);
+    let folded = fold_name(&name);
+    let taken = conn
+        .query_row("SELECT 1 FROM tags WHERE name_folded = ?1", [&folded], |_| Ok(()))
+        .optional()?
+        .is_some();
+    if taken {
+        return Ok(UnnamedRegistration::NameTaken);
+    }
+    if count_tags(conn)? >= MAX_TAGS {
+        return Ok(UnnamedRegistration::AtLimit);
+    }
+    conn.execute(
+        "INSERT INTO tags (id, name, name_folded, use_count, created_at) VALUES (?1, ?2, ?3, 0, ?4)",
+        params![id, name, folded, now_ms],
+    )?;
+    Ok(UnnamedRegistration::Registered)
 }
 
 /// 改名。目标折叠名已被**别的**标签占用 → [`Error::Unsupported`]。
@@ -649,9 +714,54 @@ pub fn assets_with_tag(
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// 词典的**版本位点**（`app.db` 的 `app_meta.tag_dictionary_epoch`）。
+///
+/// 由 `tags` 表上的三个触发器维护（`app_0013_tag_dictionary_epoch.sql`）——
+/// 词典真的变了（增 / 改名 / 删）才 bump。各库的 `sync_legacy_terms` 靠它判断
+/// 「要不要重跑一遍投影」，位点没变就整趟跳过。
+///
+/// **改词典必须走 `tags` 表**（`ensure_tag` / `prune_unused_except` / `rename_with_journal`
+/// / `register_unnamed_tag` 都是）；绕过它直接写别的表会让映射静默不更新。
+pub fn dictionary_epoch(conn: &Connection) -> Result<i64> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_meta WHERE key = 'tag_dictionary_epoch'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw.and_then(|value| value.parse().ok()).unwrap_or(0))
+}
+
 /// 本库**用到了哪些** tag id（升序）。词典对齐用。
 pub fn distinct_tag_ids(conn: &Connection) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare("SELECT DISTINCT tag_id FROM asset_tags ORDER BY tag_id")?;
+    let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// 本库**有效**照片标签用到的文字键（升序）—— `tag_unloaded` 用它与词典比对。
+///
+/// 判据与 `effective_photo_tags` 视图一致（屏蔽盖住所有来源、AI 结果失效则不算），
+/// 只是不 join `tag_terms`，所以拿的是键而不是显示名。
+pub fn effective_tag_keys(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT tag_key FROM effective_photo_tags ORDER BY tag_key",
+    )?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// 本库**未命名**的数字关联（`asset_tags` 里有、`tag_terms` 没有对应 `legacy_tag_id`）。
+///
+/// 补登记之后这个集合应该为空；不为空说明补登记被拒（撞名 / 满额），
+/// 这些照片的导出与 sidecar 写出会被跳过并提示用户。
+pub fn unnamed_tag_ids(conn: &Connection) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT a.tag_id FROM asset_tags a
+         WHERE NOT EXISTS (SELECT 1 FROM tag_terms t WHERE t.legacy_tag_id = a.tag_id)
+         ORDER BY a.tag_id",
+    )?;
     let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
@@ -1434,5 +1544,137 @@ mod tests {
         assert_eq!(prune_unused_tags(&conn).unwrap(), (MAX_TAGS - 1) as usize);
         assert_eq!(count_tags(&conn).unwrap(), 1);
         assert!(ensure_tag(&conn, "new-one", T0).is_ok(), "腾出名额后可以新建");
+    }
+
+    /// 改名日志保留最近 `MAX_TAG_TEXT_MIGRATIONS` 条（崔总 2026-12-23 定 2000，不给失配提示）。
+    #[test]
+    fn text_migration_journal_keeps_only_the_latest_two_thousand() {
+        let conn = app();
+        let id = ensure_tag(&conn, "旅行", T0).unwrap();
+        // 先把日志塞到上限以上，再改一次名触发裁剪
+        let tx = conn.unchecked_transaction().unwrap();
+        for i in 0..MAX_TAG_TEXT_MIGRATIONS + 5 {
+            tx.execute(
+                "INSERT INTO tag_text_migrations(from_key, from_display, to_key, to_display, to_legacy_id, created_at)
+                 VALUES (?1, ?1, ?1, ?1, NULL, 0)",
+                [format!("旧{i}")],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        assert!(count_journal(&conn) > MAX_TAG_TEXT_MIGRATIONS);
+
+        rename_with_journal(&conn, id, None, "远行", T0).unwrap();
+        assert_eq!(count_journal(&conn), MAX_TAG_TEXT_MIGRATIONS);
+        let newest: String = conn
+            .query_row(
+                "SELECT to_display FROM tag_text_migrations ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(newest, "远行", "最新那条必须留着");
+    }
+
+    fn count_journal(conn: &Connection) -> i64 {
+        conn.query_row("SELECT count(*) FROM tag_text_migrations", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// 补登记：缺的 id 按占位名建进词典；撞名 / 满额都是**可判定的结果**，不是错误。
+    #[test]
+    fn register_unnamed_tag_never_throws_on_collision_or_limit() {
+        let conn = app();
+        assert_eq!(
+            register_unnamed_tag(&conn, 888, T0).unwrap(),
+            UnnamedRegistration::Registered
+        );
+        assert_eq!(tag_by_id(&conn, 888).unwrap().unwrap().name, "未命名标签 #888");
+        assert_eq!(
+            register_unnamed_tag(&conn, 888, T0).unwrap(),
+            UnnamedRegistration::AlreadyThere
+        );
+
+        // 另一个 id 的占位名撞上用户已有的同名标签：不改名，只记为未载入。
+        conn.execute(
+            "INSERT INTO tags (id, name, name_folded, use_count, created_at) VALUES (999, ?1, ?2, 0, 0)",
+            params![unnamed_tag_name(777), fold_name(&unnamed_tag_name(777))],
+        )
+        .unwrap();
+        assert_eq!(
+            register_unnamed_tag(&conn, 777, T0).unwrap(),
+            UnnamedRegistration::NameTaken
+        );
+        assert!(tag_by_id(&conn, 777).unwrap().is_none());
+
+        // 满额：同样不抛。
+        conn.execute("UPDATE tags SET use_count = 0", []).unwrap();
+        let filler = MAX_TAGS - count_tags(&conn).unwrap();
+        for i in 0..filler {
+            conn.execute(
+                "INSERT INTO tags (name, name_folded, use_count, created_at) VALUES (?1, ?1, 0, 0)",
+                [format!("填充{i}")],
+            )
+            .unwrap();
+        }
+        assert_eq!(count_tags(&conn).unwrap(), MAX_TAGS);
+        assert_eq!(
+            register_unnamed_tag(&conn, 555, T0).unwrap(),
+            UnnamedRegistration::AtLimit
+        );
+    }
+
+    /// catalog 侧的两个「未载入」查询。
+    #[test]
+    fn unloaded_queries_report_terms_and_ids_missing_from_the_dictionary() {
+        let conn = catalog();
+        let id = asset(&conn);
+        conn.execute_batch(
+            "INSERT INTO tag_terms(tag_key,display_name,legacy_tag_id) VALUES('鸟','鸟',7),('海','海',NULL);",
+        )
+        .unwrap();
+        for (key, tag_id) in [("鸟", 7i64), ("海", 888i64)] {
+            conn.execute(
+                "INSERT INTO asset_tag_sources(asset_id,tag_key,source,tagged_at) VALUES(?1,?2,'manual',1)",
+                params![id, key],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO asset_tags(asset_id,tag_id,tagged_at) VALUES(?1,?2,1)",
+                params![id, tag_id],
+            )
+            .unwrap();
+        }
+        assert_eq!(effective_tag_keys(&conn).unwrap(), ["海", "鸟"]);
+        assert_eq!(unnamed_tag_ids(&conn).unwrap(), [888]);
+        assert_eq!(distinct_tag_ids(&conn).unwrap(), [7, 888]);
+    }
+
+    /// 词典位点：`ensure_tag` / 改名 / 清理都会 bump（触发器），改 `use_count` 不会。
+    #[test]
+    fn dictionary_epoch_bumps_on_every_real_dictionary_change() {
+        let conn = app();
+        let start = dictionary_epoch(&conn).unwrap();
+        let id = ensure_tag(&conn, "旅行", T0).unwrap();
+        let after_create = dictionary_epoch(&conn).unwrap();
+        assert!(after_create > start, "新建要 bump");
+
+        // use_count 不影响 tag_terms 映射，不该 bump
+        bump_use_count(&conn, id, 3).unwrap();
+        assert_eq!(dictionary_epoch(&conn).unwrap(), after_create, "改 use_count 不 bump");
+
+        // 已有同名：幂等，不 bump
+        assert_eq!(ensure_tag(&conn, "旅行", T0).unwrap(), id);
+        assert_eq!(dictionary_epoch(&conn).unwrap(), after_create, "幂等不 bump");
+
+        rename_with_journal(&conn, id, None, "远行", T0).unwrap();
+        let after_rename = dictionary_epoch(&conn).unwrap();
+        assert!(after_rename > after_create, "改名要 bump");
+
+        // 清理只删 `use_count = 0` 的；先把它清回 0，删掉之后才应该有 bump。
+        conn.execute("UPDATE tags SET use_count = 0", []).unwrap();
+        assert_eq!(dictionary_epoch(&conn).unwrap(), after_rename, "只改 use_count 不 bump");
+        assert_eq!(prune_unused_except(&conn, &std::collections::BTreeSet::new()).unwrap(), 1);
+        assert!(dictionary_epoch(&conn).unwrap() > after_rename, "清理要 bump");
     }
 }

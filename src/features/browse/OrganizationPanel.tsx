@@ -5,19 +5,21 @@ import { IconBan, IconDots, IconFolder, IconLock, IconPencil, IconPhoto, IconPlu
 
 import type { RepositoryView, Tag } from "../../api/types.ts";
 import type { PhotoBucket } from "../../api/organization.ts";
-import { directoriesForTag, directoryTagCounts, listPhotoBuckets, pinPhotoBucket, deletePhotoBucket, pausePhotoBucket, prunePhotoBucketMembers, setDirectoryTag, syncPhotoTags } from "../../api/organization.ts";
+import { directoriesForTag, directoryTagCounts, listPhotoBuckets, pinPhotoBucket, deletePhotoBucket, pausePhotoBucket, prunePhotoBucketMembers, renamePhotoBucket, setDirectoryTag, syncPhotoTags } from "../../api/organization.ts";
 import { BUCKET_DROP_ATTR, photoDrag } from "./photo-drag.ts";
 import { mountedMemberCount } from "./bucket-counts.ts";
-import { tagList } from "../../api/browse.ts";
+import { tagList, tagUnloaded, type TagUnloaded } from "../../api/browse.ts";
 import { TreeNode } from "../../components/ui/TreeNode.tsx";
 import { Menu } from "../../components/ui/Menu.tsx";
 import { Button } from "../../components/ui/Button.tsx";
-import { ConfirmDialog } from "../../components/ui/Dialog.tsx";
+import { ConfirmDialog, Dialog } from "../../components/ui/Dialog.tsx";
+import { Input } from "../../components/ui/Form.tsx";
 import { t } from "../../i18n/index.ts";
 import { TagRenameDialog } from "./TagRenameDialog.tsx";
 
 export type OrganizationSelection =
-  | { kind: "tag"; key: string }
+  /** `key` 是折叠名（查询口径）；`name` 是给人看的显示名（tiles 控制条要显示当前来源）。 */
+  | { kind: "tag"; key: string; name: string }
   | { kind: "bucket"; id: number }
   | { kind: "directory"; repositoryId: string; path: string }
   | null;
@@ -43,6 +45,8 @@ export interface OrganizationPanelProps {
 }
 
 export function OrganizationPanel(props: OrganizationPanelProps) {
+  /** 标签面板搜索的防抖（面板是一次全量查询，比标签弹窗的输入即搜轻，250ms 足够）。 */
+  const TAG_PANEL_SEARCH_DEBOUNCE_MS = 250;
   const tagKey = (name: string) => name.normalize("NFC").toLowerCase();
   /** 拖动中的指针是不是悬在这张桶卡上（落点高亮与松手命中同一个判据）。 */
   const isBucketTarget = (id: number): boolean => {
@@ -61,7 +65,15 @@ export function OrganizationPanel(props: OrganizationPanelProps) {
   const [removeDirTag, setRemoveDirTag] = createSignal<{ repositoryId: string; path: string; name: string } | null>(null);
   /** 正在改名的标签（null = 弹窗关着）。 */
   const [renameTarget, setRenameTarget] = createSignal<Tag | null>(null);
+  /** 正在改名的桶（null = 弹窗关着）。 */
+  const [renameBucketTarget, setRenameBucketTarget] = createSignal<PhotoBucket | null>(null);
+  const [renameBucketName, setRenameBucketName] = createSignal("");
+  const [renameBucketError, setRenameBucketError] = createSignal<string | null>(null);
+  /** 「部分标签未载入」的明细（只在标签面板里查；后端按挂载库逐库探测）。 */
+  const [unloaded, setUnloaded] = createSignal<TagUnloaded | null>(null);
   let tagGeneration = 0;
+  /** 桶列表容器（↑↓ 在选项之间移动焦点要用）。 */
+  let bucketListEl: HTMLDivElement | undefined;
 
   const onlineRepositoryIds = () => new Set(props.repositories.filter((repo) => repo.online).map((repo) => repo.id));
   /** 桶卡片的成员数：当前挂载 / 全部；相等时只显示一个数（规格 §5.2）。 */
@@ -83,7 +95,6 @@ export function OrganizationPanel(props: OrganizationPanelProps) {
       if (mine === tagGeneration) props.onError(error);
     }
   }
-
   async function refreshBuckets(): Promise<void> {
     try {
       const list = await listPhotoBuckets();
@@ -104,9 +115,28 @@ export function OrganizationPanel(props: OrganizationPanelProps) {
         void refreshTags(search());
       });
     }));
+  /**
+   * 打开 / 刷新：立即拉；**搜索词变了**才防抖（每敲一个字一次 IPC 既是浪费也会抖）。
+   * `refreshKey` 变化时如果正有防抖在等，会被 cleanup 取消并立即重拉。
+   */
+  let lastTagQuery: string | null = null;
   createEffect(on(() => [props.mode, search(), props.refreshKey] as const, ([mode, query]) => {
-    if (mode === "tags") void refreshTags(query);
-    else void refreshBuckets();
+    if (mode !== "tags") { void refreshBuckets(); return; }
+    if (query === lastTagQuery) { void refreshTags(query); return; }
+    lastTagQuery = query;
+    const timer = setTimeout(() => void refreshTags(query), TAG_PANEL_SEARCH_DEBOUNCE_MS);
+    onCleanup(() => clearTimeout(timer));
+  }));
+  // 「未载入」明细：只在标签面板里查一次（与根层的 Toast 同一份数据）。
+  createEffect(on(() => [props.mode, props.refreshKey,
+    props.repositories.filter((repo) => repo.online).map((repo) => repo.id).join("|")] as const,
+  ([mode, , ids]) => {
+    if (mode !== "tags") return;
+    let current = true;
+    void tagUnloaded(ids.split("|").filter(Boolean))
+      .then((report) => { if (current) setUnloaded(report); })
+      .catch(() => { if (current) setUnloaded(null); });
+    onCleanup(() => { current = false; });
   }));
   createEffect(on(() => [props.mode, props.refreshKey,
     props.repositories.filter((repo) => repo.online).map((repo) => repo.id).join("|")] as const,
@@ -169,6 +199,7 @@ export function OrganizationPanel(props: OrganizationPanelProps) {
   async function bucketAction(bucket: PhotoBucket, action: string): Promise<void> {
     if (action === "rules") { props.onEditBucket(bucket); return; }
     if (action === "delete") { setDeleteTarget(bucket); return; }
+    if (action === "rename") { setRenameBucketTarget(bucket); setRenameBucketName(bucket.name); setRenameBucketError(null); return; }
     if (action === "prune") {
       setBusy(true);
       try {
@@ -209,6 +240,25 @@ export function OrganizationPanel(props: OrganizationPanelProps) {
     finally { setBusy(false); }
   }
 
+  async function confirmRenameBucket(): Promise<void> {
+    const target = renameBucketTarget();
+    const name = renameBucketName().trim();
+    if (!target || busy() || name === "" || name === target.name) return;
+    setBusy(true);
+    setRenameBucketError(null);
+    try {
+      await renamePhotoBucket(target.id, name);
+      setRenameBucketTarget(null);
+      await refreshBuckets();
+      props.onChanged?.();
+      props.onNotice?.(t("org.bucketRenamed").replace("{name}", name));
+    } catch (error) {
+      // 弹窗内联报错（与其它表单弹窗一致）：不要只丢给背后被遮住的网格错误态。
+      setRenameBucketError(String(error));
+    }
+    finally { setBusy(false); }
+  }
+
   async function confirmRemoveDirectoryTag(): Promise<void> {
     const target = removeDirTag();
     if (!target || busy()) return;
@@ -231,11 +281,28 @@ export function OrganizationPanel(props: OrganizationPanelProps) {
         message={t("org.deleteBucketConfirm").replace("{name}", deleteTarget()?.name ?? "")}
         confirmLabel={t("org.deleteBucket")}
         onCancel={() => setDeleteTarget(null)} onConfirm={() => void confirmDelete()} />
+      <Dialog open={renameBucketTarget() !== null}
+        onOpenChange={(open) => { if (!open && !busy()) setRenameBucketTarget(null); }}
+        title={t("org.renameBucket")}
+        footer={<>
+          <Button variant="secondary" disabled={busy()} onClick={() => setRenameBucketTarget(null)}>{t("common.cancel")}</Button>
+          <Button variant="primary" disabled={busy() || renameBucketName().trim() === "" || renameBucketName().trim() === renameBucketTarget()?.name}
+            onClick={() => void confirmRenameBucket()}>{t("common.save")}</Button>
+        </>}>
+        <label for="bucket-rename-name" class="flex flex-col gap-1 text-fs-1 text-fg-2">
+          {t("org.bucketName")}
+          <Input id="bucket-rename-name" value={renameBucketName()} maxLength={80} autofocus
+            onInput={(event) => { setRenameBucketName(event.currentTarget.value); setRenameBucketError(null); }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") { event.preventDefault(); void confirmRenameBucket(); }
+            }} />
+        </label>
+        <Show when={renameBucketError()}>{(message) => <p role="alert" class="mt-2 text-fs-1 text-danger">{message()}</p>}</Show>
+      </Dialog>
       <TagRenameDialog
         open={renameTarget() !== null}
         tag={renameTarget()}
         onClose={() => setRenameTarget(null)}
-        onError={(error) => props.onError(error)}
         onRenamed={(result) => {
           const previous = renameTarget();
           const wasSelected = previous !== null
@@ -273,9 +340,9 @@ export function OrganizationPanel(props: OrganizationPanelProps) {
         </Show>
       </div>
       <Show when={props.mode === "tags"} fallback={
-        <div class="min-h-0 flex-1 overflow-y-auto" role="listbox" aria-label={t("org.buckets")}>
+        <div ref={bucketListEl} class="min-h-0 flex-1 overflow-y-auto" role="listbox" aria-label={t("org.buckets")}>
           <For each={buckets()} fallback={<p class="p-2 text-fs-1 text-fg-3">{t("org.emptyBuckets")}</p>}>
-            {(bucket) => (
+            {(bucket, index) => (
               <div class={[
                 "mb-2 flex h-18 items-center gap-2 rounded-ui px-2 text-fg-2 hover:bg-state-hover",
                 props.selection?.kind === "bucket" && props.selection.id === bucket.id ? "bg-state-selected text-fg-1" : "bg-surface-bar",
@@ -283,8 +350,15 @@ export function OrganizationPanel(props: OrganizationPanelProps) {
                 isBucketTarget(bucket.id) ? "ring-2 ring-brand-2" : "",
               ].filter(Boolean).join(" ")}
                 role="option" aria-selected={props.selection?.kind === "bucket" && props.selection.id === bucket.id}
-                tabindex="0" onClick={() => props.onSelectBucket(bucket)}
-                onKeyDown={(event) => { if (event.key === "Enter") props.onSelectBucket(bucket); }}
+                tabIndex={0} onClick={() => props.onSelectBucket(bucket)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") { props.onSelectBucket(bucket); return; }
+                  // listbox 的键盘契约：↑↓ 在选项之间移动焦点（原来只有 Enter）
+                  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                  event.preventDefault();
+                  const options = bucketListEl ? [...bucketListEl.querySelectorAll<HTMLElement>('[role="option"]')] : [];
+                  options[index() + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+                }}
                 {...{ [BUCKET_DROP_ATTR]: String(bucket.id), "data-photo-drop-name": bucket.name }}
               >
                 <span class="relative flex size-12 shrink-0 items-center justify-center" aria-hidden="true">
@@ -303,11 +377,14 @@ export function OrganizationPanel(props: OrganizationPanelProps) {
                 <span class="flex shrink-0 flex-col items-center gap-1 text-fg-3">
                   <Show when={bucket.pinned}><IconLock size={14} class="text-brand" /></Show>
                   <Show when={bucket.rules.groups.length > 0}><IconSparkles size={14} class="text-brand-2" /></Show>
-                  <span onClick={(event) => event.stopPropagation()}>
+                  <span role="presentation"
+                    onClick={(event) => event.stopPropagation()}
+                    onKeyDown={(event) => event.stopPropagation()}>
                   <Menu
                     label={t("org.bucketActions")}
                     items={[
                       { value: "rules", label: t("org.editRules") },
+                      { value: "rename", label: t("org.renameBucket") },
                       { value: "pin", label: bucket.pinned ? t("org.unpin") : t("org.pin") },
                       ...(bucket.memberCount > 0 ? [{ value: "prune", label: t("org.pruneMembers") }] : []),
                       ...(bucket.rules.groups.length > 0 ? [{ value: "pause", label: bucket.paused ? t("org.resume") : t("org.pause") }] : []),
@@ -327,12 +404,35 @@ export function OrganizationPanel(props: OrganizationPanelProps) {
           </For>
         </div>
       }>
-        <label class="flex h-8 shrink-0 items-center gap-1 rounded-ui bg-surface-bar px-2 text-fg-3">
+        <label for="organization-tag-search" class="flex shrink-0 items-center gap-1 text-fg-3">
           <IconSearch size={15} />
-          <input class="min-w-0 flex-1 bg-transparent text-fs-1 text-fg-1 outline-none"
+          <Input id="organization-tag-search" class="min-w-0 flex-1"
             value={search()} onInput={(event) => setSearch(event.currentTarget.value)}
             placeholder={t("org.searchTags")} aria-label={t("org.searchTags")} />
         </label>
+        <Show when={(unloaded()?.repositories.length ?? 0) > 0}>
+          <details class="shrink-0 rounded-ui bg-surface-bar px-2 py-1 text-fs-0 text-fg-2">
+            <summary class="cursor-pointer">
+              {t("tags.unloadedPanel").replace("{n}", String((unloaded()?.repositories ?? []).reduce(
+                (sum, repo) => sum + repo.unloadedTerms.count + repo.unnamedTagIds.count, 0)))}
+            </summary>
+            <ul class="mt-1 flex flex-col gap-0.5">
+              <For each={unloaded()?.repositories ?? []}>
+                {(repo) => <>
+                  <Show when={repo.unloadedTerms.count > 0}>
+                    <li>{t("tags.unloadedTerms")
+                      .replace("{name}", repo.name)
+                      .replace("{n}", String(repo.unloadedTerms.count))
+                      .replace("{samples}", repo.unloadedTerms.samples.length > 0 ? ` (${repo.unloadedTerms.samples.join(", ")})` : "")}</li>
+                  </Show>
+                  <Show when={repo.unnamedTagIds.count > 0}>
+                    <li>{t("tags.unloadedIds").replace("{name}", repo.name).replace("{n}", String(repo.unnamedTagIds.count))}</li>
+                  </Show>
+                </>}
+              </For>
+            </ul>
+          </details>
+        </Show>
         <div class="min-h-0 flex-1 overflow-y-auto" role="tree" aria-label={t("org.tags")}>
           <For each={tags()} fallback={<p class="p-2 text-fs-1 text-fg-3">{t("org.noTags")}</p>}>
             {(tag) => {

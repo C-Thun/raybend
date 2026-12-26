@@ -18,12 +18,31 @@
 //! 锁被跳过了。栈放在 Rust 侧，UI 只调 `undo` / `redo` 两个命令，不需要自己维护补丁。
 //! 栈是**内存态**（关软件即清）—— 与 `.agents/memory/FUNCTION-BROWSE.md` 对旗标的取舍一致。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{Connection,OptionalExtension};
 
 use crate::error::{Error, Result};
 use crate::store::time::now_millis;
+
+/// 一条 `IN (?,?,…)` 最多带多少个 id。
+///
+/// SQLite 的 `SQLITE_MAX_VARIABLE_NUMBER` 默认是 **32766**（3.32 起；更早是 999），
+/// 一次塞进全部 id 会在大库里直接报 "too many SQL variables" —— 「全选 15 万张后读标记」
+/// 就是这么炸的（2026-12-23 排摸发现）。500 远低于上限，又足够让单条语句的开销可忽略。
+///
+/// 凡是「把一批 asset id 拼进 `IN`」的地方都走这个常量，别各写各的。
+pub const ID_CHUNK: usize = 500;
+
+/// 一次批量标记（打星 / 标色 / 喜欢 / 锁 / 打标签）最多多少张。
+///
+/// 为什么需要它：`ID_CHUNK` 把「立刻报错」修掉之后，「全选 15 万张再打一个标签」
+/// 会变成「占住 catalog 单写者十几秒、顺手把 WAL 撑大几百 MB」—— 那比报错更糟。
+/// 5000 张约一万条语句、单事务一秒内；再高会明显占住写者，且随后的 sidecar 写出是串行的。
+///
+/// 到顶时 `browse_mark` **明确报错**（走统一消息通道的 Toast），不做部分写入。
+/// 登记见 `.agents/memory/LIMITS.md`。
+pub const MAX_MARK_BATCH: usize = 5_000;
 
 /// 合法色标（与 `.agents/memory/DESIGN.md` §1.4 的六个色标令牌一一对应）。
 ///
@@ -533,8 +552,9 @@ pub fn apply(conn: &Connection, change: &ChangeSet) -> Result<Applied> {
         }
     }
 
-    let tag_assets: BTreeSet<_> = change.ops.iter().filter(|op| matches!(op, Op::TagAttach {..} | Op::TagDetach {..} | Op::PhotoTag {..})).map(Op::asset_id).collect();
-    let before_tags = tag_assets.iter().map(|id| Ok((*id, super::photo_tags::effective_ids(conn, *id)?.into_iter().collect::<BTreeSet<_>>()))).collect::<Result<Vec<_>>>()?;
+    let tag_assets: Vec<i64> = change.ops.iter().filter(|op| matches!(op, Op::TagAttach {..} | Op::TagDetach {..} | Op::PhotoTag {..})).map(Op::asset_id).collect::<BTreeSet<_>>().into_iter().collect();
+    // 前后差量各查一趟（都是分块的 `IN`，不是逐张点查）—— 批量打标签时这两趟是热点。
+    let before_tags = super::photo_tags::effective_ids_batch(conn, &tag_assets)?;
     let mut changed: BTreeSet<i64> = BTreeSet::new();
     let mut skipped: BTreeSet<i64> = BTreeSet::new();
 
@@ -701,10 +721,15 @@ pub fn apply(conn: &Connection, change: &ChangeSet) -> Result<Applied> {
     }
 
     let mut tag_delta = super::tags::TagDelta::default();
-    for (id, before) in before_tags {
-        let after: BTreeSet<_> = super::photo_tags::effective_ids(conn, id)?.into_iter().collect();
-        tag_delta.added.extend(after.difference(&before).copied());
-        tag_delta.removed.extend(before.difference(&after).copied());
+    if !tag_assets.is_empty() {
+        let after_tags = super::photo_tags::effective_ids_batch(conn, &tag_assets)?;
+        let empty = BTreeSet::new();
+        for id in &tag_assets {
+            let before = before_tags.get(id).unwrap_or(&empty);
+            let after = after_tags.get(id).unwrap_or(&empty);
+            tag_delta.added.extend(after.difference(before).copied());
+            tag_delta.removed.extend(before.difference(after).copied());
+        }
     }
     Ok(Applied {
         changed: changed.len(),
@@ -803,40 +828,43 @@ pub struct Marking {
 }
 
 /// 批量读标记（**保持入参顺序**，查不到的 id 直接跳过）。
+///
+/// 按 [`ID_CHUNK`] 分块：一条 `IN` 塞不下十万级 id（变量上限），而且旧实现末尾
+/// 用 `Vec::position` 逐个找回顺序，是 O(n²) —— 15 万张就是 225 亿次比较。
+/// 现在按块查进 `HashMap` 再按入参顺序取回，两处都消掉。
 pub fn read_markings(conn: &Connection, ids: &[i64]) -> Result<Vec<(i64, Marking)>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = vec!["?"; ids.len()].join(", ");
-    let sql = format!(
-        "SELECT id, rating, color_label, like_state, lock_level FROM assets WHERE id IN ({placeholders})"
-    );
-    let params: Vec<rusqlite::types::Value> = ids
-        .iter()
-        .map(|id| rusqlite::types::Value::Integer(*id))
-        .collect();
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
-    let mut found: Vec<(i64, Marking)> = Vec::new();
-    while let Some(row) = rows.next()? {
-        found.push((
-            row.get(0)?,
-            Marking {
-                rating: u8::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
-                color_label: row.get(2)?,
-                like_state: row.get(3)?,
-                lock_level: u8::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
-            },
-        ));
-    }
-    // 按入参顺序排（调用方按顺序显示「这些照片的当前状态」）
-    let mut ordered = Vec::with_capacity(found.len());
-    for id in ids {
-        if let Some(pos) = found.iter().position(|(fid, _)| fid == id) {
-            ordered.push(found.remove(pos));
+    let mut found: HashMap<i64, Marking> = HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(ID_CHUNK) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT id, rating, color_label, like_state, lock_level FROM assets WHERE id IN ({placeholders})"
+        );
+        let params: Vec<rusqlite::types::Value> = chunk
+            .iter()
+            .map(|id| rusqlite::types::Value::Integer(*id))
+            .collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+        while let Some(row) = rows.next()? {
+            found.insert(
+                row.get(0)?,
+                Marking {
+                    rating: u8::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                    color_label: row.get(2)?,
+                    like_state: row.get(3)?,
+                    lock_level: u8::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                },
+            );
         }
     }
-    Ok(ordered)
+    // 按入参顺序排（调用方按顺序显示「这些照片的当前状态」）
+    Ok(ids
+        .iter()
+        .filter_map(|id| found.remove(id).map(|marking| (*id, marking)))
+        .collect())
 }
 
 /// 校验评分（0–5）。
@@ -1747,5 +1775,45 @@ mod tests {
             .respects_edit_lock(),
             "锁自己要能改"
         );
+    }
+
+    /// 十万级「全选」的读标记：一条 `IN` 塞不下（SQLite 变量上限 32766），
+    /// 而且旧实现末尾用 `Vec::position` 逐个找回顺序，是 O(n²)。
+    #[test]
+    fn read_markings_chunks_past_the_sqlite_variable_limit() {
+        let conn = catalog();
+        let total = 40_000usize;
+        let tx = conn.unchecked_transaction().unwrap();
+        for _ in 0..total {
+            tx.execute(
+                "INSERT INTO assets (imported_at, updated_at, rating) VALUES (?1, ?1, 2)",
+                [T0],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        let ids: Vec<i64> = (1..=total as i64).collect();
+        let found = read_markings(&conn, &ids).unwrap();
+        assert_eq!(found.len(), total, "分块不能丢行");
+        assert!(found.iter().all(|(id, m)| (1..=total as i64).contains(id) && m.rating == 2));
+
+        // 入参顺序保持；查不到的 id 直接跳过
+        let mut reversed = ids.clone();
+        reversed.reverse();
+        reversed.push(999_999);
+        let found = read_markings(&conn, &reversed).unwrap();
+        assert_eq!(found.len(), total);
+        assert_eq!(found.first().unwrap().0, total as i64);
+        assert_eq!(found.last().unwrap().0, 1);
+
+        // 走 `read_markings` 的批量打标同样不再报错
+        assert!(!set_rating(&conn, &ids, 3, "标 3 星").unwrap().ops.is_empty());
+    }
+
+    /// 批量上限是给外壳层用的常量；这里只钉住它确实存在且没被改成「不设限」。
+    #[test]
+    fn mark_batch_limit_is_a_real_cap() {
+        assert!(MAX_MARK_BATCH > ID_CHUNK, "上限至少要能容纳一个分块");
+        assert!(MAX_MARK_BATCH <= 50_000, "再高就会占住 catalog 单写者");
     }
 }

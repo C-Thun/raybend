@@ -39,7 +39,12 @@ export function rulesFromBrowseFilter(
   if (has(filter.colors)) values.push({ colors: [...new Set(filter.colors)] });
   if (has(filter.likes)) values.push({ likes: [...new Set(filter.likes)] });
   if (has(filter.locks)) values.push({ locks: [...new Set(filter.locks)] });
-  if (has(filter.tags)) values.push({ tagKeys: [...new Set((filter.tags ?? []).map((id) => names.get(id)!))] });
+  // 规则里的 `tagKeys` 存**折叠名**（后端 `normalize_rules` 也是这么存的），
+  // 而 `TagPickerMenu` 用折叠名判「已选」。这里给显示名会让显示名 ≠ 折叠名的词
+  // 在规则弹窗里不被标记为已选、再点一次就重复添加。
+  if (has(filter.tags)) {
+    values.push({ tagKeys: [...new Set((filter.tags ?? []).map((id) => tagKey(names.get(id)!)))] });
+  }
 
   if (filter.combinator === "or") {
     return {

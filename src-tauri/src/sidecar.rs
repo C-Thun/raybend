@@ -11,7 +11,7 @@
 use crate::browse::BrowseState;
 use crate::db::DbState;
 use raybend::store::time;
-use raybend::store::{organization, tags};
+use raybend::store::tags;
 use raybend::xmp;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -89,12 +89,8 @@ fn sync_now<R: Runtime>(
     }
     let state = app.state::<BrowseState>();
     let catalog = state.lease(app, repository_id)?;
-    let dictionary = app
-        .state::<DbState>()
-        .with(app, |db| db.read(tags::list_all).map_err(|e| e.to_string()))?;
-    catalog
-        .write(move |conn| organization::sync_legacy_terms(conn, &dictionary))
-        .map_err(|e| e.to_string())?;
+    // 每次标记后都会走到这里：词典没变就整趟跳过（位点见 `sync_legacy_terms_if_stale`）。
+    crate::tags::sync_legacy_terms_if_stale(app, catalog.as_ref())?;
     let root = catalog.root().to_path_buf();
     let now = time::now_millis();
     let mut failed = 0usize;
@@ -265,28 +261,30 @@ fn adopt_one<R: Runtime>(
                 .collect()
         },
     );
-    let (dictionary, skipped) = if names.is_empty() {
-        (Vec::new(), 0usize)
+    // 满额被跳过的词也要落进 catalog（按文字），所以采纳拿的是**名字**而不是词典 id。
+    let adopt_names = names.clone();
+    let skipped = if names.is_empty() {
+        0usize
     } else {
         app.state::<DbState>()
             .with(app, move |db: &raybend::store::db::AppDb| {
                 db.write(move |conn| tags::ensure_names_capped(conn, &names, time::now_millis()))
+                    .map(|(_, skipped)| skipped)
                     .map_err(|e| e.to_string())
             })?
     };
     if skipped > 0 {
         log::warn!(
             target: "sidecar",
-            "标签已达 {} 上限，跳过 {skipped} 个新标签（已有标签照常导入）",
+            "标签已达 {} 上限，{skipped} 个新标签未进词典（仍按文字落进库，由「未载入」提示告知用户）",
             tags::MAX_TAGS
         );
     }
-    let ids: Vec<i64> = dictionary.iter().map(|tag| tag.id).collect();
+    crate::tags::sync_legacy_terms_if_stale(app, catalog.as_ref())?;
     let (adopted, delta) = catalog
         .write(move |conn| {
-            organization::sync_legacy_terms(conn, &dictionary)?;
             let before = raybend::store::photo_tags::effective_ids(conn, asset_id)?;
-            let adopted = xmp::adopt(conn, asset_id, &parsed, &ids, time::now_millis())?;
+            let adopted = xmp::adopt(conn, asset_id, &parsed, &adopt_names, time::now_millis())?;
             let after = raybend::store::photo_tags::effective_ids(conn, asset_id)?;
             Ok((adopted, tags::projected_delta(&before, &after)))
         })

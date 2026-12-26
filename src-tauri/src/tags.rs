@@ -312,6 +312,212 @@ pub(crate) fn apply_pending_tag_text<R: Runtime>(
     }
 }
 
+/// 把词典投影进这个库的 `tag_terms` —— **词典没变就整趟跳过**。
+///
+/// 投影是纯的（重跑一遍结果相同），但它按词典全量跑（每词两条语句 + 一条 `INSERT…SELECT`），
+/// 而以前**每次标记后的 sidecar 同步、每次打开标签弹窗、每次切标签面板、每次导出准备**
+/// 都会跑一遍。位点（`app.db` 的 `tag_dictionary_epoch` + catalog 的 `tag_sync_state`）
+/// 让它只在词典真的变了（增 / 改名 / 删）时跑。
+///
+/// 返回「这次真的跑了没有」。**所有** `sync_legacy_terms` 调用点都走这里（`AGENTS.md` §2.12）。
+pub(crate) fn sync_legacy_terms_if_stale<R: Runtime>(
+    app: &AppHandle<R>,
+    catalog: &raybend::store::db::CatalogDb,
+) -> Result<bool, String> {
+    let epoch = app
+        .state::<DbState>()
+        .with(app, |db: &AppDb| db.read(tags::dictionary_epoch).map_err(|e| e.to_string()))?;
+    let synced = catalog
+        .read(organization::synced_dictionary_epoch)
+        .map_err(|e| e.to_string())?;
+    if synced == Some(epoch) {
+        return Ok(false);
+    }
+    let dictionary = app
+        .state::<DbState>()
+        .with(app, |db: &AppDb| db.read(tags::list_all).map_err(|e| e.to_string()))?;
+    catalog
+        .write(move |conn| {
+            organization::sync_legacy_terms(conn, &dictionary)?;
+            organization::mark_dictionary_synced(conn, epoch)
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// 库打开时的**词典对齐**：本库用到、但 `app.db` 里查不到的 tag id 按占位名补登记。
+///
+/// 没有这一步的话，那些照片的 `effective_names` 会一直停在「未对齐」，导出与 sidecar
+/// 写出只能跳过；补登记之后 `sync_legacy_terms` 就能建 `tag_terms` 映射。
+///
+/// 补不上的（占位名撞名 / 词典满额）**不抛异常** —— 库打开不能因为词典缺一个名字就失败；
+/// 数量由 [`tag_unloaded`] 报给界面。
+pub(crate) fn align_dictionary<R: Runtime>(
+    app: &AppHandle<R>,
+    catalog: &std::sync::Arc<raybend::store::db::CatalogDb>,
+) {
+    // 不只在「补登记了新 id」时投影：库里可能全是**词典已知**的旧数字关联，
+    // 但这个 catalog 还没有 tag_terms（例如库从另一台机器搬来）。这种情形也必须
+    // 在打开库时对齐；位点没变时下面这趟只是两次轻量读取，不会全量重写。
+    let sync_projection = || {
+        if let Err(error) = sync_legacy_terms_if_stale(app, catalog.as_ref()) {
+            log::warn!("[tags] 词典投影失败：{error}");
+        }
+    };
+    let used = match catalog.read(tags::distinct_tag_ids) {
+        Ok(value) => value,
+        Err(error) => {
+            log::warn!("[tags] 读取本库用到的 tag id 失败：{error}");
+            return;
+        }
+    };
+    if used.is_empty() {
+        sync_projection();
+        return;
+    }
+    let known: std::collections::BTreeSet<i64> = match app
+        .state::<DbState>()
+        .with(app, |db: &AppDb| db.read(tags::list_all).map_err(|e| e.to_string()))
+    {
+        Ok(list) => list.into_iter().map(|tag| tag.id).collect(),
+        Err(error) => {
+            log::warn!("[tags] 读取词典失败：{error}");
+            return;
+        }
+    };
+    let missing: Vec<i64> = used.into_iter().filter(|id| !known.contains(id)).collect();
+    if missing.is_empty() {
+        sync_projection();
+        return;
+    }
+    let now = raybend::store::time::now_millis();
+    let outcome = app.state::<DbState>().with(app, |db: &AppDb| {
+        db.write(move |conn| {
+            let mut registered = 0usize;
+            let mut refused = 0usize;
+            for id in &missing {
+                match tags::register_unnamed_tag(conn, *id, now)? {
+                    tags::UnnamedRegistration::Registered => registered += 1,
+                    tags::UnnamedRegistration::AlreadyThere => {}
+                    tags::UnnamedRegistration::NameTaken | tags::UnnamedRegistration::AtLimit => {
+                        refused += 1
+                    }
+                }
+            }
+            Ok((registered, refused))
+        })
+        .map_err(|e| e.to_string())
+    });
+    match outcome {
+        Ok((0, 0)) => {}
+        Ok((registered, refused)) => {
+            log::warn!(
+                "[tags] 词典对齐：补登记 {registered} 个未命名标签，{refused} 个补不上（撞名或已满额）"
+            );
+        }
+        Err(error) => log::warn!("[tags] 词典对齐失败：{error}"),
+    }
+    sync_projection();
+}
+
+/// 一批同类样本（计数 + 前几个样例）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnloadedSample<T> {
+    pub count: usize,
+    pub samples: Vec<T>,
+}
+
+impl<T> UnloadedSample<T> {
+    fn of(mut all: Vec<T>) -> Self {
+        let count = all.len();
+        all.truncate(UNLOADED_SAMPLE_LIMIT);
+        Self { count, samples: all }
+    }
+}
+
+/// 样例只给前几个：提示里要的是「有多少、叫什么」，不是整张清单。
+const UNLOADED_SAMPLE_LIMIT: usize = 20;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryUnloaded {
+    pub repository_id: String,
+    pub name: String,
+    /// 照片上**有效**、但词典里没有的文字（AI / sidecar / 满额时的手动标签会落在这里）。
+    pub unloaded_terms: UnloadedSample<String>,
+    /// 有数字关联、`tag_terms` 没映射的 tag id（补登记被拒时剩下）。
+    pub unnamed_tag_ids: UnloadedSample<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagUnloaded {
+    pub at_limit: bool,
+    pub total: i64,
+    pub limit: i64,
+    pub repositories: Vec<RepositoryUnloaded>,
+}
+
+/// 「部分标签未载入」的只读快照。覆盖**已挂载（online，且未被主动卸载）的库**：
+/// 逐个经过 `with_catalog`（必要时会开一次会话，与自动桶补扫同一路径，
+/// 并触发该库的词典对齐）；离线库 / 已卸载库开不起来就跳过，不报错。
+///
+/// 不能用 `CatalogSessions::with_current` 只查已打开的会话 —— 启动时库可能
+/// 还没打开，探测会整批落空，用户看不到提示。
+#[tauri::command]
+pub async fn tag_unloaded<R: Runtime>(
+    app: AppHandle<R>,
+    repository_ids: Vec<String>,
+) -> Result<TagUnloaded, String> {
+    let handle = app.clone();
+    blocking(move || {
+        let (total, limit, dictionary) = handle.state::<DbState>().with(&handle, |db: &AppDb| {
+            db.read(|conn| {
+                Ok((
+                    tags::count_tags(conn)?,
+                    tags::MAX_TAGS,
+                    tags::list_all(conn)?.into_iter().map(|tag| tag.name_folded).collect::<BTreeSet<_>>(),
+                ))
+            })
+            .map_err(|e| e.to_string())
+        })?;
+        let state = handle.state::<BrowseState>();
+        let names: std::collections::BTreeMap<String, String> = handle
+            .state::<DbState>()
+            .with(&handle, |db: &AppDb| db.read(repository::list_repositories).map_err(|e| e.to_string()))?
+            .into_iter()
+            .map(|row| (row.id, row.name))
+            .collect();
+        let mut repositories = Vec::new();
+        for id in repository_ids {
+            let found = state.with_catalog(&handle, &id, |db| {
+                db.read(|conn| Ok((tags::effective_tag_keys(conn)?, tags::unnamed_tag_ids(conn)?)))
+                    .map_err(|e| e.to_string())
+            });
+            let Ok((terms, unnamed)) = found else { continue };
+            let unloaded: Vec<String> = terms.into_iter().filter(|key| !dictionary.contains(key)).collect();
+            if unloaded.is_empty() && unnamed.is_empty() {
+                continue;
+            }
+            let name = names.get(&id).cloned().unwrap_or_else(|| id.clone());
+            repositories.push(RepositoryUnloaded {
+                repository_id: id,
+                name,
+                unloaded_terms: UnloadedSample::of(unloaded),
+                unnamed_tag_ids: UnloadedSample::of(unnamed),
+            });
+        }
+        Ok(TagUnloaded {
+            at_limit: total >= limit,
+            total,
+            limit,
+            repositories,
+        })
+    })
+    .await
+}
+
 /// 建标签（已有同名就返回已有的那条 —— 幂等）。
 ///
 /// 名字的规范化与校验在 `store::tags::clean_name` 里（去首尾空白、空名与超长报错），

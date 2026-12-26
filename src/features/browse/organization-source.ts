@@ -4,10 +4,13 @@ import { organizationAssets, timelineForBucket, timelineForTag } from "../../api
 import { flagsGet } from "../../api/browse.ts";
 import type { AssetItem, BrowseFilter, RepositoryView } from "../../api/types.ts";
 import type { TilesSource, GridItem } from "../../components/ui/tiles/source.ts";
+import type { RowSlice } from "../../components/ui/tiles/rows.ts";
 import type { ThumbEntry } from "../../components/ui/thumb-queue.ts";
 import { clampDisplayAspect } from "../../lib/tile-flow.ts";
 import { displaySizeOf } from "../../lib/display-size.ts";
 import { joinPath } from "../../lib/paths.ts";
+import { groupByTime, type TimeGrouping } from "../../lib/time-group.ts";
+import { DEFAULT_GAP_MINUTES } from "./grid-source.ts";
 import { applySelection, clearSelection, EMPTY_SELECTION, focusSelection, pruneSelection, selectAll, toggleGroupSelection, type SelectionState } from "../../lib/selection.ts";
 import type { TileInfoMode } from "../../lib/display-prefs.ts";
 import type { OrganizationSelection } from "./OrganizationPanel.tsx";
@@ -19,6 +22,13 @@ export interface OrganizationEntry {
   relPath: string | null;
 }
 
+/** 显示序：平铺时就是数据序；「按时间」时是分组后的顺序 + 片。 */
+interface DisplayOrder {
+  ids: readonly string[];
+  dataIndexOf: ReadonlyMap<string, number>;
+  slices: readonly RowSlice[] | undefined;
+}
+
 export const organizationPhotoId = (repo: string, assetId: number): string => JSON.stringify([repo, assetId]);
 
 export function createOrganizationSource(deps: {
@@ -28,6 +38,8 @@ export function createOrganizationSource(deps: {
   setTileStep: (step: number) => void;
   commitTileStep: () => void;
   infoMode: () => TileInfoMode;
+  /** 「按时间」开关（组织视图自己的那一份，与浏览目录的偏好分开）。 */
+  grouped: () => boolean;
   filter: () => BrowseFilter;
   onPartialFailure?: (repositoryIds: string[]) => void;
   api?: {
@@ -40,7 +52,6 @@ export function createOrganizationSource(deps: {
   const api = deps.api ?? { tagTimeline: timelineForTag, bucketTimeline: timelineForBucket,
     assets: organizationAssets, flags: flagsGet };
   const [entries, setEntries] = createSignal<readonly OrganizationEntry[]>([]);
-  const [orderedIds, setOrderedIds] = createSignal<readonly string[]>([]);
   const [entriesById, setEntriesById] = createSignal<ReadonlyMap<string, OrganizationEntry>>(new Map());
   const [items, setItems] = createSignal<ReadonlyMap<string, AssetItem>>(new Map());
   const [selection, setSelection] = createSignal<SelectionState>(EMPTY_SELECTION);
@@ -55,10 +66,6 @@ export function createOrganizationSource(deps: {
   let pending = new Map<string, Set<number>>();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function idAt(index: number): string | null {
-    const entry = entries()[index];
-    return entry ? organizationPhotoId(entry.repositoryId, entry.assetId) : null;
-  }
   function entryById(id: string): OrganizationEntry | undefined {
     return entriesById().get(id);
   }
@@ -94,7 +101,7 @@ export function createOrganizationSource(deps: {
     if (selectionScope !== nextScope) setSelection(EMPTY_SELECTION);
     selectionScope = nextScope;
     setScope(nextScope);
-    setEntries([]); setOrderedIds([]); setEntriesById(new Map()); setItems(new Map()); setError(null);
+    setEntries([]); setEntriesById(new Map()); setItems(new Map()); setError(null);
     if (target?.kind !== "tag" && target?.kind !== "bucket") return;
     setLoading(true);
     try {
@@ -131,7 +138,6 @@ export function createOrganizationSource(deps: {
         a.repositoryId.localeCompare(b.repositoryId) || a.assetId - b.assetId);
       setEntries(ordered);
       const ids = ordered.map((entry) => organizationPhotoId(entry.repositoryId, entry.assetId));
-      setOrderedIds(ids);
       setEntriesById(new Map(ordered.map((entry, index) => [ids[index], entry])));
       setSelection((before) => pruneSelection(before, ids));
     } catch (reason) { if (mine === generation) setError(String(reason)); }
@@ -171,14 +177,16 @@ export function createOrganizationSource(deps: {
   }
 
   function ensureRange(start: number, end: number): void {
-    for (let index = Math.max(0, start); index < Math.min(end, entries().length); index += 1) {
-      const entry = entries()[index];
+    const ids = order().ids;
+    for (let index = Math.max(0, start); index < Math.min(end, ids.length); index += 1) {
+      const entry = entryById(ids[index]);
+      if (!entry) continue;
       const key = organizationPhotoId(entry.repositoryId, entry.assetId);
       if (items().has(key) || inFlight.has(key)) continue;
       inFlight.add(key);
-      const ids = pending.get(entry.repositoryId) ?? new Set<number>();
-      ids.add(entry.assetId);
-      pending.set(entry.repositoryId, ids);
+      const pendingIds = pending.get(entry.repositoryId) ?? new Set<number>();
+      pendingIds.add(entry.assetId);
+      pending.set(entry.repositoryId, pendingIds);
     }
     if (pending.size > 0 && flushTimer === null) flushTimer = setTimeout(() => { void flushPending(); }, 0);
   }
@@ -195,24 +203,116 @@ export function createOrganizationSource(deps: {
     if (pending.size > 0 && flushTimer === null) flushTimer = setTimeout(() => { void flushPending(); }, 0);
   }
 
+  /**
+   * 显示序：平铺时就是数据序；「按时间」时是 `groupByTime` 分组后的顺序 + 片。
+   *
+   * 按**数组身份 + 开关**缓存（与浏览侧 `grid-source.ts` 同一套理由）：网格每帧都读它，
+   * 重算很廉价但必须稳定；开关不进缓存键的话「按了没反应」。
+   */
+  let cachedFor: readonly OrganizationEntry[] | null = null;
+  let cachedByTime: boolean | null = null;
+  let cached: DisplayOrder = { ids: [], dataIndexOf: new Map(), slices: undefined };
+
+  function order(): DisplayOrder {
+    const list = entries();
+    const byTime = deps.grouped();
+    if (list === cachedFor && byTime === cachedByTime) return cached;
+
+    const dataIndexOf = new Map<string, number>();
+    list.forEach((entry, index) => dataIndexOf.set(organizationPhotoId(entry.repositoryId, entry.assetId), index));
+
+    const grouping: TimeGrouping | undefined = byTime
+      ? groupByTime(
+          list.map((entry) => ({
+            id: organizationPhotoId(entry.repositoryId, entry.assetId),
+            takenAtMs: entry.takenAt,
+            // 组织视图的条目没带时区偏移（`AssetItem` 补齐后才有）—— `undefined` 让
+            // `groupByTime` 退回本机时区，与浏览侧「还没取回来」的口径一致。
+            offsetMinutes: itemById(organizationPhotoId(entry.repositoryId, entry.assetId))?.takenAtOffsetMin,
+            name: entry.relPath ?? undefined,
+          })),
+          { gapMinutes: DEFAULT_GAP_MINUTES },
+        )
+      : undefined;
+
+    if (grouping === undefined) {
+      cachedFor = list;
+      cachedByTime = byTime;
+      cached = { ids: list.map((entry) => organizationPhotoId(entry.repositoryId, entry.assetId)), dataIndexOf, slices: undefined };
+      return cached;
+    }
+
+    const ids: string[] = [];
+    const slices: RowSlice[] = [];
+    for (const day of grouping.days) {
+      const dayStart = ids.length;
+      const dayCount = day.slices.reduce((total, slice) => total + slice.photoIds.length, 0);
+      for (const [index, slice] of day.slices.entries()) {
+        if (slice.photoIds.length === 0) continue;
+        slices.push({
+          start: ids.length,
+          count: slice.photoIds.length,
+          dayId: day.id,
+          dayStart,
+          dayCount,
+          startMs: slice.startMs,
+          endMs: slice.endMs,
+          offsetMinutes: slice.offsetMinutes,
+          unknown: false,
+          id: `${day.id}#${index}`,
+        });
+        ids.push(...slice.photoIds);
+      }
+    }
+    if (grouping.unknown !== null && grouping.unknown.photoIds.length > 0) {
+      const start = ids.length;
+      slices.push({
+        start,
+        count: grouping.unknown.photoIds.length,
+        dayId: "unknown",
+        dayStart: start,
+        dayCount: grouping.unknown.photoIds.length,
+        startMs: null,
+        endMs: null,
+        offsetMinutes: null,
+        unknown: true,
+        id: "unknown",
+      });
+      ids.push(...grouping.unknown.photoIds);
+    }
+    // 兜底：分组理论上覆盖全部，真漏了也别让格子消失。
+    if (ids.length < list.length) {
+      const seen = new Set(ids);
+      for (const entry of list) {
+        const id = organizationPhotoId(entry.repositoryId, entry.assetId);
+        if (!seen.has(id)) ids.push(id);
+      }
+    }
+
+    cachedFor = list;
+    cachedByTime = byTime;
+    cached = { ids, dataIndexOf, slices };
+    return cached;
+  }
+
   const source: TilesSource = {
-    count: () => entries().length,
-    idAt,
-    itemAt: (index) => { const id = idAt(index); return id ? gridItem(id) : null; },
+    count: () => order().ids.length,
+    idAt: (index) => order().ids[index] ?? null,
+    itemAt: (index) => { const id = order().ids[index]; return id ? gridItem(id) : null; },
     itemById: gridItem,
     ensureRange,
     aspectOf: (id) => { const item = itemById(id); const stored = item === null ? null : displaySizeOf(item, undefined, undefined); return clampDisplayAspect(stored?.width ?? 0, stored?.height ?? 0); },
     naturalOf: (id) => { const item = itemById(id); return item === null ? null : displaySizeOf(item, undefined, undefined); },
     ensureNatural: () => {},
-    slices: () => undefined,
+    slices: () => order().slices,
     status: () => error() ? "error" : loading() ? "loading" : "ready",
     error,
     reload: () => {},
     scopeKey: scope,
     selection: () => selection(),
-    select: (id, mode) => setSelection((before) => applySelection(before, orderedIds(), id, mode)),
+    select: (id, mode) => setSelection((before) => applySelection(before, order().ids, id, mode)),
     setAnchor: (id) => setSelection((before) => focusSelection(before, id)),
-    selectGroupRange: (start, count) => setSelection((before) => toggleGroupSelection(before, entries().slice(start, start + count).map((entry) => organizationPhotoId(entry.repositoryId, entry.assetId)))),
+    selectGroupRange: (start, count) => setSelection((before) => toggleGroupSelection(before, order().ids.slice(start, start + count))),
     clearSelection: () => setSelection(clearSelection()),
     infoMode: deps.infoMode,
     tileStep: deps.tileStep,
@@ -222,7 +322,7 @@ export function createOrganizationSource(deps: {
     requestThumb: deps.thumbs.request,
   };
   return { source, load, selection, entryById, itemById, entries, error, ensureSelected,
-    selectAll: () => setSelection(selectAll(orderedIds())),
+    selectAll: () => setSelection(selectAll(order().ids)),
     clearSelection: () => setSelection(clearSelection()),
   };
 }

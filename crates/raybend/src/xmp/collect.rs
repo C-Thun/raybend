@@ -19,12 +19,20 @@ pub struct AssetSidecar {
     pub content: SidecarContent,
 }
 
-/// 读一个资产。`Ok(None)` = 连文件行都没有（资产已删/还没落库）——没有可镜像的东西。
+/// 读一个资产。`Ok(None)` = 没有可镜像的东西：
+///
+/// * 连文件行都没有（资产已删 / 还没落库）；
+/// * 这张照片有**未命名**的数字关联（`asset_tags` 里有、`tag_terms` 没映射）——
+///   库打开时已尽力按占位名补登记（`tags::register_unnamed_tag`），仍补不上的（撞名 / 满额）
+///   就跳过这一张：**写出去会把盘上原有的关键词覆盖掉**。数量由 `tag_unloaded` 报给用户。
 pub fn collect(conn: &Connection, asset_id: i64) -> Result<Option<AssetSidecar>> {
     let files = assets::files_of_asset(conn, asset_id)?;
     let Some(rel) = super::sidecar_rel_path(&files) else {
         return Ok(None);
     };
+    if photo_tags::unnamed_tag_count(conn, asset_id)? > 0 {
+        return Ok(None);
+    }
 
     let latest = develop::load(conn, asset_id)?;
     let finalized = issues::list(conn, asset_id)?;
@@ -48,7 +56,6 @@ pub fn collect(conn: &Connection, asset_id: i64) -> Result<Option<AssetSidecar>>
         )?;
     let keywords = photo_tags::effective_names(conn, asset_id)?;
     let tag_state = photo_tags::snapshot(conn, asset_id)?;
-
     // `crs:RawFileName` 只写文件名：优先在线的那份 RAW，缺失的也认（路径还在库里）。
     let raw_file_name = files
         .iter()
@@ -179,6 +186,35 @@ mod tests {
         let conn = db();
         let asset_id = assets::insert_asset(&conn, 10).unwrap();
         assert!(collect(&conn, asset_id).unwrap().is_none());
+    }
+
+    /// 未命名的数字标签补不回来时跳过这张（不写出去把盘上关键词覆盖）；
+    /// 一旦词典对齐建好了映射，同一张就能正常组装。
+    #[test]
+    fn collect_skips_unnamed_numeric_tags_until_the_dictionary_aligns() {
+        let (conn, asset_id, _) = fixture("photos/2026-08-15/MYP0001.JPG", None);
+        conn.execute(
+            "INSERT INTO asset_tags(asset_id, tag_id, tagged_at) VALUES(?1, 888, 1)",
+            [asset_id],
+        )
+        .unwrap();
+        assert!(collect(&conn, asset_id).unwrap().is_none(), "缺名字的标签不写 sidecar");
+
+        // 与库打开时同一套补登记：占位名 + 映射。
+        let placeholder = crate::store::tags::unnamed_tag_name(888);
+        crate::store::organization::sync_legacy_terms(
+            &conn,
+            &[crate::store::tags::Tag {
+                id: 888,
+                name: placeholder.clone(),
+                name_folded: crate::store::tags::fold_name(&placeholder),
+                use_count: 0,
+                created_at: 1,
+            }],
+        )
+        .unwrap();
+        let asset = collect(&conn, asset_id).unwrap().expect("对齐后可以组装");
+        assert_eq!(asset.content.metadata.keywords, [placeholder]);
     }
 
     #[test]

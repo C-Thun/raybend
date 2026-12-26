@@ -5,7 +5,7 @@ use super::{organization, tags};
 use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const TAG_STATE_VERSION: u32 = 1;
 pub const MAX_AI_CONCEPTS: usize = 32;
@@ -133,15 +133,29 @@ impl TagState {
 }
 
 pub fn effective_names(conn: &Connection, asset_id: i64) -> Result<Vec<String>> {
-    // 老词典尚未对齐时拒绝输出，而不是悄悄丢掉未知 ID 对应的关键词。
-    let unresolved: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM asset_tags a WHERE a.asset_id=?1 AND NOT EXISTS(SELECT 1 FROM tag_terms t WHERE t.legacy_tag_id=a.tag_id))", [asset_id], |r| r.get(0))?;
-    if unresolved {
-        return Err(invalid("手动标签词典未对齐，保留原有关键词"));
-    }
+    /*
+     * 旧实现在这里遇到「未对齐的数字关联」就 `Err`，好让导出与 sidecar 写出整张失败
+     * 而不是悄悄丢掉未知 ID 对应的关键词 —— 出发点对，但代价是**一张照片的词典没对齐
+     * 就让整批失败**。现在改成：补登记（`tags::register_unnamed_tag`）在库打开时把缺的 id
+     * 按占位名补进词典；真补不上的（撞名 / 满额）由调用方查 [`unnamed_tag_count`] 后
+     * **跳过这一张**，并由 `tag_unloaded` 把数量报给用户。
+     */
     let mut stmt = conn.prepare("SELECT t.display_name FROM effective_photo_tags e JOIN tag_terms t ON t.tag_key=e.tag_key WHERE e.asset_id=?1 ORDER BY e.tag_key")?;
     Ok(stmt
         .query_map([asset_id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// 这张照片有多少个**未命名**的数字关联（`asset_tags` 里有、`tag_terms` 没映射）。
+///
+/// 导出与 sidecar 写出靠它决定「跳过这一张」—— 不跳过就会把盘上原有的关键词覆盖掉。
+pub fn unnamed_tag_count(conn: &Connection, asset_id: i64) -> Result<usize> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM asset_tags a WHERE a.asset_id=?1
+         AND NOT EXISTS (SELECT 1 FROM tag_terms t WHERE t.legacy_tag_id=a.tag_id)",
+        [asset_id],
+        |r| r.get::<_, i64>(0),
+    )? as usize)
 }
 
 pub fn effective_ids(conn: &Connection, asset_id: i64) -> Result<Vec<i64>> {
@@ -150,6 +164,34 @@ pub fn effective_ids(conn: &Connection, asset_id: i64) -> Result<Vec<i64>> {
     Ok(stmt
         .query_map([asset_id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// 一批资产的有效标签 id（数字投影）—— 与 [`effective_ids`] 同一个视图、同一口径，
+/// 只是把「每张一次点查」换成按 [`super::marking::ID_CHUNK`] 分块的 `IN`。
+///
+/// 「全选后读标记」与 `marking::apply` 的前后差量都走这里：十万级库上逐张点查
+/// 是十万次往返，分块后是几百次。没有标签的资产**不出现在结果里**（调用方按需取空集）。
+pub fn effective_ids_batch(
+    conn: &Connection,
+    ids: &[i64],
+) -> Result<BTreeMap<i64, BTreeSet<i64>>> {
+    let mut out: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+    for chunk in ids.chunks(super::marking::ID_CHUNK) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT asset_id, tag_id FROM effective_photo_tag_ids WHERE asset_id IN ({placeholders})"
+        );
+        let params: Vec<rusqlite::types::Value> = chunk
+            .iter()
+            .map(|id| rusqlite::types::Value::Integer(*id))
+            .collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+        while let Some(row) = rows.next()? {
+            out.entry(row.get::<_, i64>(0)?).or_default().insert(row.get(1)?);
+        }
+    }
+    Ok(out)
 }
 
 pub fn snapshot(conn: &Connection, asset_id: i64) -> Result<TagState> {
@@ -811,14 +853,32 @@ mod tests {
         );
     }
     #[test]
-    fn legacy_missing_dictionary_refuses_lossy_keywords_and_keyset_does_not_shift() {
+    fn legacy_missing_dictionary_is_reported_not_thrown_and_keyset_does_not_shift() {
         let conn = db();
         conn.execute(
             "INSERT INTO asset_tags(asset_id,tag_id,tagged_at) VALUES(1,888,1)",
             [],
         )
         .unwrap();
-        assert!(effective_names(&conn, 1).is_err());
+        // 不再抛异常：读得出已知名字，未命名的数量单独报给调用方（导出 / sidecar 靠它跳过这一张）。
+        assert!(effective_names(&conn, 1).unwrap().is_empty());
+        assert_eq!(unnamed_tag_count(&conn, 1).unwrap(), 1);
+        assert_eq!(super::super::tags::unnamed_tag_ids(&conn).unwrap(), [888]);
+        // catalog 侧一旦有了映射（库打开时的补登记 + sync_legacy_terms），未命名就归零。
+        let placeholder = super::super::tags::unnamed_tag_name(888);
+        organization::sync_legacy_terms(
+            &conn,
+            &[super::super::tags::Tag {
+                id: 888,
+                name: placeholder.clone(),
+                name_folded: super::super::tags::fold_name(&placeholder),
+                use_count: 0,
+                created_at: 1,
+            }],
+        )
+        .unwrap();
+        assert_eq!(unnamed_tag_count(&conn, 1).unwrap(), 0);
+        assert_eq!(effective_names(&conn, 1).unwrap(), ["未命名标签 #888"]);
         conn.execute_batch("INSERT INTO assets(id,organization_uid,imported_at,updated_at) VALUES(3,'uid3',1,1),(6,'uid6',1,1)").unwrap();
         let bound = query::identity_upper_bound(&conn).unwrap();
         let q = Query::new(Scope::Repository);
@@ -842,5 +902,31 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// 分块批量与逐张点查同口径；没有标签的资产不出现在结果里。
+    #[test]
+    fn effective_ids_batch_matches_per_asset_queries() {
+        let conn = db();
+        conn.execute_batch(
+            "INSERT INTO assets(id,organization_uid,imported_at,updated_at) VALUES(2,'uid2',1,1),(3,'uid3',1,1);
+             INSERT INTO tag_terms(tag_key,display_name,legacy_tag_id) VALUES('鸟','鸟',7),('海','海',8);
+             INSERT INTO asset_tags(asset_id,tag_id,tagged_at) VALUES(1,7,1),(1,8,1),(3,8,1);",
+        )
+        .unwrap();
+        let batch = effective_ids_batch(&conn, &[1, 2, 3, 999]).unwrap();
+        assert_eq!(batch.get(&1).unwrap().iter().copied().collect::<Vec<_>>(), [7, 8]);
+        assert_eq!(batch.get(&3).unwrap().iter().copied().collect::<Vec<_>>(), [8]);
+        assert!(!batch.contains_key(&2), "没有标签的资产不出现在结果里");
+        assert!(!batch.contains_key(&999), "不存在的资产也不出现");
+        for id in [1i64, 2, 3] {
+            let one = effective_ids(&conn, id).unwrap().into_iter().collect::<BTreeSet<_>>();
+            assert_eq!(batch.get(&id).cloned().unwrap_or_default(), one);
+        }
+        // 超过一个分块也照样同口径
+        let many: Vec<i64> = (0..super::super::marking::ID_CHUNK as i64 * 2 + 3).map(|i| i + 1).collect();
+        let batch = effective_ids_batch(&conn, &many).unwrap();
+        assert_eq!(batch.get(&1).unwrap().iter().copied().collect::<Vec<_>>(), [7, 8]);
+        assert_eq!(batch.len(), 2);
     }
 }

@@ -777,6 +777,45 @@ pub fn count(conn: &Connection, query: &Query) -> Result<i64> {
     Ok(total)
 }
 
+/// 若干组条件（**组内 AND、组间 OR**）在给定可见性下的匹配数。
+///
+/// 自动桶规则就是 OR-of-AND（`store::organization::RuleSet`）。预览只需要一个数，
+/// 以前却是逐组跑 `timeline(…, 0)` 把**全部匹配行**（id + 拍摄时间 + 相对路径）物化进内存
+/// 再数——十万级库上每改一次规则就跑一遍。这里改成一条 `SELECT count(*)`。
+///
+/// 条件仍由 `Filter::conditions()` 组装（唯一真相），本函数只负责把多组拼成 `OR`。
+/// 规则条件不含 `text`，所以不需要 `prepare` 的 FTS 新鲜度保证。
+pub fn count_any(conn: &Connection, visibility: Visibility, groups: &[Filter]) -> Result<i64> {
+    if groups.is_empty() {
+        return Ok(0);
+    }
+    let mut params: Vec<Value> = Vec::new();
+    let mut branches: Vec<String> = Vec::with_capacity(groups.len());
+    for group in groups {
+        let conditions = group.conditions();
+        if conditions.is_empty() {
+            // 空组 = 不加任何条件 = 全部匹配
+            branches.push("1 = 1".to_string());
+            continue;
+        }
+        let mut ands: Vec<String> = Vec::with_capacity(conditions.len());
+        for (sql, values) in conditions {
+            ands.push(sql);
+            params.extend(values);
+        }
+        branches.push(format!("({})", ands.join(" AND ")));
+    }
+    let visible = match visibility {
+        Visibility::Live => "a.deleted_at IS NULL",
+        Visibility::Recycled => "a.deleted_at IS NOT NULL",
+    };
+    let sql = format!(
+        "SELECT count(*) FROM assets a WHERE {visible} AND ({})",
+        branches.join(" OR ")
+    );
+    Ok(conn.query_row(&sql, params_from_iter(params.iter()), |r| r.get(0))?)
+}
+
 /// 冻结任务范围的上界；后续新增照片不进入这次范围。
 pub fn identity_upper_bound(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COALESCE(MAX(id),0) FROM assets",[],|r|r.get(0))?)
@@ -2078,5 +2117,41 @@ mod tests {
         let rows = page(&conn, &Query::new(Scope::subtree("photos")), 0, 10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(file_name_of(&rows[0].rel_path), "x.jpg");
+    }
+
+    /// `count_any`（一条 `SELECT count(*)`）与「逐组跑 timeline 再并集」同口径 ——
+    /// 组间是 OR，所以同时命中两组照片只能算一次。
+    #[test]
+    fn count_any_matches_the_union_of_per_group_timelines() {
+        let conn = catalog();
+        let red = add(&conn, Spec { color: Some("red"), rating: 5, ..Spec::default() });
+        let yellow = add(&conn, Spec { color: Some("yellow"), rating: 5, ..Spec::default() });
+        let plain = add(&conn, Spec { rating: 5, ..Spec::default() });
+        let low = add(&conn, Spec { rating: 1, ..Spec::default() });
+        let groups = vec![
+            Filter { min_rating: Some(4), combinator: Combinator::And, ..Filter::default() },
+            Filter { colors: vec!["red".into()], combinator: Combinator::And, ..Filter::default() },
+        ];
+        // 组 1 命中 red / yellow / plain，组 2 命中 red —— 并集是 3 张，不是 4。
+        assert_eq!(count_any(&conn, Visibility::Live, &groups).unwrap(), 3);
+
+        let mut union = std::collections::BTreeSet::new();
+        for group in &groups {
+            let query = Query {
+                scope: Scope::Repository,
+                filter: group.clone(),
+                sort: Sort::default(),
+                visibility: Visibility::Live,
+            };
+            union.extend(timeline(&conn, &query, 0).unwrap().into_iter().map(|row| row.id));
+        }
+        assert_eq!(union.len(), 3);
+        assert_eq!(count_any(&conn, Visibility::Live, &groups).unwrap() as usize, union.len());
+        assert!(union.contains(&red) && union.contains(&yellow) && union.contains(&plain));
+        assert!(!union.contains(&low));
+
+        // 空组 = 不加条件 = 全部匹配；零组 = 一张都不匹配。
+        assert_eq!(count_any(&conn, Visibility::Live, &[Filter::default()]).unwrap(), 4);
+        assert_eq!(count_any(&conn, Visibility::Live, &[]).unwrap(), 0);
     }
 }
