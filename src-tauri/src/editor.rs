@@ -910,6 +910,8 @@ struct DerivedRecipe {
     areas: Option<Arc<raybend::develop::LayerStack>>,
     weight: raybend::develop::PointWeightConfig,
     denoise_backend: raybend::develop::denoise::DenoiseBackend,
+    /// 源已完成镜头 + 降噪（High 命中）：派生不得再套一次空间阶段。
+    prepared_spatial: bool,
 }
 
 impl DerivedRecipe {
@@ -924,7 +926,37 @@ impl DerivedRecipe {
             areas: job.areas.clone(),
             weight: job.weight,
             denoise_backend: job.denoise_backend,
+            prepared_spatial: false,
         }
+    }
+}
+
+/// 高画质降噪的源已经带镜头 + 降噪，主帧直接用它并清掉空间参数。
+fn clear_high_prepared_params(params: &mut DevelopParams) {
+    for id in [
+        "lumaNr",
+        "colorNr",
+        "distortion",
+        "vignette",
+        "vignetteRange",
+        "chromatic",
+    ] {
+        params.clear(id);
+    }
+}
+
+/// 派生只能复用主帧实际走过的源；High 命中时源已 prepared，等待/失败/普通路径回退 Fast。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DerivedSpatialPlan {
+    PreparedHigh,
+    FastFallback,
+}
+
+fn derived_spatial_plan(nr_method: NrMethod, high_used: bool) -> DerivedSpatialPlan {
+    if nr_method == NrMethod::High && high_used {
+        DerivedSpatialPlan::PreparedHigh
+    } else {
+        DerivedSpatialPlan::FastFallback
     }
 }
 
@@ -964,6 +996,16 @@ impl DerivedRequest {
     /// 派生必须跟主帧实际用过的降噪方式一致；High 缓存未就绪或失败时主帧回退 Fast。
     fn with_nr_method(mut self, nr_method: NrMethod) -> Self {
         self.recipe.nr_method = nr_method;
+        self
+    }
+
+    fn with_prepared(mut self, prepared_spatial: bool) -> Self {
+        self.recipe.prepared_spatial = prepared_spatial;
+        self
+    }
+
+    fn with_lens(mut self, lens: Option<raybend::develop::lens::LensCorrection>) -> Self {
+        self.recipe.lens = lens;
         self
     }
 }
@@ -3786,25 +3828,46 @@ impl Drop for DevelopWatch {
     }
 }
 
-/// 主帧已经投递后，再生成当前帧的 overview / film thumb。
-/// 新参数会取消旧 meta；迟到结果还要经过渲染线程的 job/path 闸门。
-fn spawn_derived(request: DerivedRequest, commands: Sender<RenderCommand>) {
+/// 派生小图的会话级单 worker：入队只保留最新，渲染前后都检查取消。
+/// 主帧先由 `develop_loop` 投递，worker 结果仍经过渲染线程的 job/path 闸门。
+fn derived_lane<F, G>(receiver: Receiver<DerivedRequest>, mut render: F, mut publish: G)
+where
+    F: FnMut(&DerivedRequest) -> Result<raybend::thumbnail::render::DevelopedDerivatives, String>,
+    G: FnMut(DerivedResult),
+{
+    while let Ok(mut request) = receiver.recv() {
+        while let Ok(newer) = receiver.try_recv() {
+            request = newer;
+        }
+        if request.meta.cancelled() { continue; }
+        let images = render(&request);
+        if request.meta.cancelled() { continue; }
+        publish(DerivedResult {
+            meta: Arc::clone(&request.meta),
+            id: request.id,
+            rev: request.rev,
+            path: request.path.clone(),
+            images,
+        });
+    }
+}
+
+/// 起会话级派生 worker；`None` = 线程起不来（只记日志，不影响主帧）。
+fn spawn_derived_worker(commands: Sender<RenderCommand>) -> Option<Sender<DerivedRequest>> {
+    let (sender, receiver) = channel();
     let spawn = std::thread::Builder::new()
         .name("editor-derived".to_string())
         .spawn(move || {
-            if request.meta.cancelled() { return; }
-            let images = render_derived(&request);
-            if request.meta.cancelled() { return; }
-            let _ = commands.send(RenderCommand::Derived(DerivedResult {
-                meta: Arc::clone(&request.meta),
-                id: request.id,
-                rev: request.rev,
-                path: request.path,
-                images,
-            }));
+            derived_lane(receiver, render_derived, |result| {
+                let _ = commands.send(RenderCommand::Derived(result));
+            });
         });
-    if let Err(error) = spawn {
-        log::warn!("[editor] 派生小图线程启动失败：{error}");
+    match spawn {
+        Ok(_) => Some(sender),
+        Err(error) => {
+            log::warn!("[editor] 派生小图线程启动失败：{error}");
+            None
+        }
     }
 }
 
@@ -3822,6 +3885,7 @@ fn render_derived(
             request.recipe.lut.as_deref(),
             request.recipe.geometry,
             request.recipe.areas.as_deref(),
+            request.recipe.prepared_spatial,
             Some(&cancel),
         )
         .map_err(|error| error.to_string()),
@@ -3843,20 +3907,22 @@ fn render_legacy_derived(
     .max(1);
     let sample = source.downscaled_to(edge);
     let plans = DevelopPlans::from_params(sample.width, sample.height, &recipe.params);
-    let mut correction = recipe.lens.clone().unwrap_or_else(|| {
-        LensCorrection::manual_only(sample.width, sample.height, plans.lens.manual)
+    let lens_map = (!recipe.prepared_spatial).then(|| {
+        let mut correction = recipe.lens.clone().unwrap_or_else(|| {
+            LensCorrection::manual_only(sample.width, sample.height, plans.lens.manual)
+        });
+        correction.manual = plans.lens.manual;
+        LensMap::new(&correction)
     });
-    correction.manual = plans.lens.manual;
-    let lens_map = LensMap::new(&correction);
     let local_state = (plans.local_tone > 0.0).then(|| {
         let chained = chain_image(&sample, &recipe.params);
         LocalToneState::analyze(&chained, &LocalToneOpts::default())
     });
     let local = local_state.as_ref().map(|state| (state, plans.local_tone));
     let stages = DevelopStages {
-        nr_method: recipe.nr_method,
-        lens: Some(&lens_map),
-        denoise: Some(&plans.denoise),
+        nr_method: if recipe.prepared_spatial { NrMethod::Fast } else { recipe.nr_method },
+        lens: lens_map.as_ref(),
+        denoise: (!recipe.prepared_spatial).then_some(&plans.denoise),
         local_tone: local,
         sharpen: Some(&plans.sharpen),
         lut: recipe.lut.as_deref(),
@@ -3878,7 +3944,7 @@ fn render_legacy_derived(
         None => (sample.width, sample.height, rgb),
     };
     if cancel() { return Err("派生已取消".into()); }
-    raybend::thumbnail::render::developed_derivatives(width, height, rgb)
+    raybend::thumbnail::render::developed_derivatives(width, height, rgb, Some(cancel))
         .map_err(|error| error.to_string())
 }
 
@@ -3902,6 +3968,7 @@ fn develop_loop(receiver: Receiver<DevelopJob>, commands: Sender<RenderCommand>,
     let mut wanted_photo: Option<String> = None;
     // 参照源（§5.1）：同样粘住 —— 参数 / 几何任务不带它，但缓存重建时需要它
     let mut wanted_sources: Option<Arc<crate::develop::ReferenceSources>> = None;
+    let derived_sender = spawn_derived_worker(commands.clone());
     let watch = DevelopWatch::new();
 
     while let Ok(job) = receiver.recv() {
@@ -4004,8 +4071,10 @@ fn develop_loop(receiver: Receiver<DevelopJob>, commands: Sender<RenderCommand>,
             if commands.send(RenderCommand::Developed(outcome)).is_err() {
                 return; // 渲染线程走了
             }
-            if let Some(request) = derived {
-                spawn_derived(request, commands.clone());
+            if let (Some(request), Some(sender)) = (derived, derived_sender.as_ref())
+                && let Err(error) = sender.send(request)
+            {
+                log::warn!("[editor] 派生小图线程已结束：{error}");
             }
         }
     }
@@ -4413,13 +4482,18 @@ fn run_develop_job(
         develop_ms,
         histogram: settled_histogram(&rgb, job.interactive),
         derived_request: (!job.interactive).then(|| {
-            DerivedRequest::new(
-                job,
-                params.clone(),
-                DerivedSource::Legacy(Arc::clone(&entry.full)),
-            )
-            .with_path(&entry.path)
-            .with_nr_method(if high_image.is_some() { NrMethod::High } else { NrMethod::Fast })
+            let plan = derived_spatial_plan(job.nr_method, high_image.is_some());
+            let source = match plan {
+                DerivedSpatialPlan::PreparedHigh => high_image
+                    .as_ref()
+                    .map_or_else(|| Arc::clone(&entry.full), Arc::clone),
+                DerivedSpatialPlan::FastFallback => Arc::clone(&entry.full),
+            };
+            DerivedRequest::new(job, params.clone(), DerivedSource::Legacy(source))
+                .with_path(&entry.path)
+                .with_nr_method(NrMethod::Fast)
+                .with_prepared(plan == DerivedSpatialPlan::PreparedHigh)
+                .with_lens(if plan == DerivedSpatialPlan::FastFallback { job.lens.clone() } else { None })
         }),
         meta: Arc::clone(&job.meta),
         result: Ok(DevelopedImage {
@@ -5937,6 +6011,135 @@ mod tests {
             first,
             source_dependency_signature(&raw.to_string_lossy(), Some(&sooc))
         );
+    }
+
+    fn lane_request(id: u64, meta: Arc<JobMeta>) -> DerivedRequest {
+        let source = Arc::new(
+            raybend::develop::LinearImage::new(2, 2, vec![100u16; 12]).expect("测试线性源"),
+        );
+        DerivedRequest {
+            meta,
+            id,
+            rev: id,
+            path: format!("p{id}.raw"),
+            source: DerivedSource::Legacy(source),
+            recipe: DerivedRecipe {
+                params: DevelopParams::new(None),
+                curves: CurveSet::identity(),
+                nr_method: NrMethod::Fast,
+                lens: None,
+                lut: None,
+                geometry: None,
+                areas: None,
+                weight: raybend::develop::PointWeightConfig::default(),
+                denoise_backend: raybend::develop::denoise::DenoiseBackend::default(),
+                prepared_spatial: false,
+            },
+        }
+    }
+
+    #[test]
+    fn prepared_legacy_derivative_skips_lens_and_denoise() {
+        let mut rgb = Vec::new();
+        for y in 0..8u32 {
+            for x in 0..12u32 {
+                let value = (x * 900 + y * 400) as u16;
+                rgb.extend([value, value / 2, 65535 - value]);
+            }
+        }
+        let source = Arc::new(LinearImage::new(12, 8, rgb).expect("legacy 测试源"));
+        let params = DevelopParams::from_values(
+            [("exposure".into(), 0.2), ("distortion".into(), 80.0), ("lumaNr".into(), 30.0)],
+            Some(5200.0),
+        )
+        .unwrap();
+        let plans = DevelopPlans::from_params(12, 8, &params);
+        let lens = LensCorrection::manual_only(12, 8, plans.lens.manual);
+        let recipe = DerivedRecipe {
+            params: params.clone(),
+            curves: CurveSet::identity(),
+            nr_method: NrMethod::Fast,
+            lens: Some(lens.clone()),
+            lut: None,
+            geometry: None,
+            areas: None,
+            weight: raybend::develop::PointWeightConfig::default(),
+            denoise_backend: raybend::develop::denoise::DenoiseBackend::default(),
+            prepared_spatial: false,
+        };
+        let fallback = render_legacy_derived(&source, &recipe, &|| false).expect("普通 legacy 派生");
+        let mut prepared_recipe = recipe.clone();
+        prepared_recipe.prepared_spatial = true;
+        let prepared = render_legacy_derived(&source, &prepared_recipe, &|| false)
+            .expect("prepared legacy 派生");
+        let mut without_lens = prepared_recipe;
+        without_lens.lens = None;
+        let prepared_no_lens = render_legacy_derived(&source, &without_lens, &|| false)
+            .expect("prepared legacy 派生（无镜头）");
+        assert_eq!(prepared, prepared_no_lens, "prepared 源不得重复套镜头/降噪");
+        assert_ne!(prepared, fallback, "prepared 必须跳过 legacy 空间阶段");
+    }
+
+    #[test]
+    fn derived_spatial_plan_covers_high_hit_pending_error_and_fast() {
+        assert_eq!(
+            derived_spatial_plan(NrMethod::High, true),
+            DerivedSpatialPlan::PreparedHigh,
+            "High 命中：直接用 prepared 源"
+        );
+        for (label, used) in [("等待中", false), ("失败回退", false), ("Fast", false)] {
+            assert_eq!(
+                derived_spatial_plan(if label == "Fast" { NrMethod::Fast } else { NrMethod::High }, used),
+                DerivedSpatialPlan::FastFallback,
+                "{label} 必须与主帧 Fast 回退一致"
+            );
+        }
+    }
+
+    #[test]
+    fn derived_lane_coalesces_to_latest_and_skips_cancelled() {
+        let (sender, receiver) = channel::<DerivedRequest>();
+        let processed = Arc::new(Mutex::new(Vec::new()));
+        let published = Arc::new(Mutex::new(Vec::new()));
+        let (started_tx, started_rx) = channel::<u64>();
+        let (gate_tx, gate_rx) = channel::<()>();
+        let processed_thread = Arc::clone(&processed);
+        let published_thread = Arc::clone(&published);
+        let handle = std::thread::spawn(move || {
+            derived_lane(
+                receiver,
+                |request| {
+                    let _ = started_tx.send(request.id);
+                    let _ = gate_rx.recv();
+                    processed_thread.lock().unwrap().push(request.id);
+                    Ok(raybend::thumbnail::render::DevelopedDerivatives {
+                        overview: vec![request.id as u8],
+                        grid: vec![request.id as u8],
+                    })
+                },
+                |result| published_thread.lock().unwrap().push(result.id),
+            );
+        });
+        let meta1 = Arc::new(JobMeta::new(1));
+        sender.send(lane_request(1, Arc::clone(&meta1))).unwrap();
+        assert_eq!(started_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        // 第一个正在渲染时，2 被 3 取代；3 处理完后 4 的 meta 已取消，不得发布。
+        let meta2 = Arc::new(JobMeta::new(1));
+        let meta3 = Arc::new(JobMeta::new(1));
+        sender.send(lane_request(2, meta2)).unwrap();
+        sender.send(lane_request(3, Arc::clone(&meta3))).unwrap();
+        gate_tx.send(()).unwrap();
+        assert_eq!(started_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 3);
+        let meta4 = Arc::new(JobMeta::new(1));
+        meta4.cancel.cancel();
+        sender.send(lane_request(4, meta4)).unwrap();
+        gate_tx.send(()).unwrap();
+        drop(sender);
+        handle.join().unwrap();
+        assert_eq!(*processed.lock().unwrap(), vec![1, 3], "排队中只保留最新未取消请求");
+        assert_eq!(*published.lock().unwrap(), vec![1, 3], "已取消请求不得发布结果");
+        assert_eq!(Arc::strong_count(&meta1), 1);
+        assert_eq!(Arc::strong_count(&meta3), 1);
     }
 
     #[test]

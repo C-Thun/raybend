@@ -71,7 +71,7 @@
 | --- | --- | --- | --- | --- |
 | **thumb**（缩略图） | `tiles` 网格、**所有** `film` 胶片带、定稿卡片 | 长边 **384**（**只剩这一档**；192 已取消）· **AVIF 80 / 4:4:4** | **`<库根>/cache/thumbs.db`**（每库一份，跟着库走；维护阈值 2 GiB） | 导入时生成；进 tiles/film 时补齐缺失；编辑落库后刷新当前张 |
 | **preview**（**载入占位**） | 看图的第二段还没到时的顶替者、编辑视口的过渡图 | 长边 **1920** · AVIF | **库根 `cache/full/<asset>/…-v<pipeline>.avif`**（跟着库走） | **导入 SOOC 收尾**；编辑 latest 进/出编辑与**提交时**（提交后排队在后台，单飞 + 最新者优先，不押用户动作，2026-10-10）；存 issue 时（后台生成；同栈直接复制 latest 预览，见下） |
-| **overview**（编辑总览） | **只有**编辑器左下那块导航缩图（约 250 CSS px） | 长边 **640** · **JPEG**（q82） | **不落盘**；编辑会话派生缓存最多 8 组，前端按 `derivedRevision` 取字节 | **当前非交互真帧发布后**（主帧先投递）；与当前 film thumb 从**同一已显影 RGB master**派生；禁止内嵌 JPEG 充当 RAW 编辑基底 |
+| **overview**（编辑总览） | **只有**编辑器左下那块导航缩图（约 250 CSS px） | 长边 **640** · **JPEG**（q82） | **不落盘**；编辑会话派生缓存最多 8 组，前端按 `derivedRevision` 取字节 | **当前非交互真帧发布后**（主帧先投递）；与当前 film thumb 从**同一已显影 RGB master**派生；禁止内嵌 JPEG 充当 RAW 编辑基底；`view_image` 不再接受 `"overview"` 用途 |
 | **真身**（看图成品） | `view` / `compare` / `fullscreen` 真正看的那张 | **该变体自己的像素**（不缩放）· **JPEG q92**（~9MB/20MP） | **库根 `cache/full/<asset>/…-full-….jpg`**；**未编辑的 SOOC 不缓存**（直接给原文件字节） | 看图时（冷缓存现算：无编辑 ≤3s、带编辑 ≤5s），命中缓存毫秒级；`view_image(…,"full")` / `export_variant_image(…,"full")` |
 
 > **看图的口径（崔总 2026-10-11 定，`specs/view-true-image.md`）**：看图界面（view / compare /

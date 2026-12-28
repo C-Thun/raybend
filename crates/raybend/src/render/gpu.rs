@@ -2689,6 +2689,293 @@ mod tests {
         assert_eq!(after, before, "同样的输入重建之后像素必须一模一样");
     }
 
+    fn geometry_source(width: u32, height: u32) -> crate::develop::working::WorkingReferenceImage {
+        let mut pixels = Vec::with_capacity((width * height) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                pixels.push([
+                    x as f32 / (width - 1).max(1) as f32,
+                    y as f32 / (height - 1).max(1) as f32,
+                    (x + y) as f32 / (width + height - 2).max(1) as f32,
+                ]);
+            }
+        }
+        crate::develop::working::WorkingReferenceImage::from_working(
+            crate::color::working::WorkingImage::from_linear_srgb(width, height, pixels)
+                .expect("几何合成源"),
+        )
+        .expect("几何参考源")
+    }
+
+    fn compare_geometry_frame(
+        label: &str,
+        source: &crate::develop::working::WorkingReferenceImage,
+        dimensions: (u32, u32),
+        params: &crate::develop::DevelopParams,
+        curves: &crate::develop::CurveSet,
+        lut: Option<&Arc<crate::develop::lut::LutChain>>,
+        areas: Option<&crate::develop::LayerStack>,
+        geometry: crate::develop::geometry::EditGeometry,
+    ) -> i32 {
+        let mut preview = crate::render::working_preview::WorkingPreview::new(source.clone());
+        let frame = preview
+            .render(0, params, curves, crate::develop::denoise::NrMethod::Fast, None, lut, Some(geometry), areas)
+            .expect("几何 GPU 帧");
+        assert!(frame.tone.is_some(), "{label} 不得掉出快速路");
+        assert_eq!(
+            (frame.image.width, frame.image.height),
+            dimensions,
+            "{label} 源图纹理必须保持源尺寸（几何在最终采样执行）"
+        );
+        let developed = crate::develop::working::render_working_reference(
+            source,
+            &crate::develop::working::WorkingTonePlan::new(params, curves),
+            &crate::develop::DevelopStages {
+                sharpen: frame.sharpen.as_ref(),
+                local_tone: frame.local_tone.as_ref().map(|(state, strength)| (state.as_ref(), *strength)),
+                lut: lut.map(Arc::as_ref),
+                areas,
+                ..Default::default()
+            },
+        )
+        .expect("几何前 CPU 显影");
+        let (out_w, out_h, flat) =
+            crate::develop::geometry::apply_rgb(dimensions, developed.as_view().rgb, geometry)
+                .expect("CPU 几何");
+        let cpu_image = crate::color::working::WorkingImage::from_flat(out_w, out_h, flat)
+            .expect("CPU 几何工作图");
+        let cpu: Vec<u8> = cpu_image
+            .to_rgb16_flat(&crate::color::icc::srgb_icc().expect("sRGB ICC"))
+            .expect("CPU 转 8bit")
+            .into_iter()
+            .map(|value| ((u32::from(value) + 128) / 257) as u8)
+            .collect();
+
+        let mut renderer = OffscreenRenderer::with_image(
+            None,
+            RenderImage::clone(&frame.image),
+            "geometry-test",
+        )
+        .expect("几何离屏渲染器");
+        renderer.set_global_tone(frame.tone.clone());
+        renderer.set_creative_lut(frame.gpu_lut.clone());
+        if frame.local_tone.is_some() {
+            renderer.set_local_tone(frame.local_tone.clone()).expect("几何动态反差资源");
+        }
+        renderer.set_sharpen(frame.sharpen);
+        renderer.set_sampling_geometry(Some(geometry));
+        let mut viewport = Viewport {
+            image_size: (out_w, out_h),
+            viewport_size: (out_w as f32, out_h as f32),
+            fit_mode: FitMode::OneToOne,
+            ..Default::default()
+        };
+        viewport.refit();
+        let gpu: Vec<u8> = renderer
+            .render(&viewport, (out_w, out_h))
+            .chunks(4)
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+            .collect();
+        assert_eq!(gpu.len(), cpu.len(), "{label} 输出尺寸与 CPU 不一致");
+        let max = gpu.iter().zip(cpu.iter()).fold(0_i32, |max, (a, b)| {
+            max.max((i32::from(*a) - i32::from(*b)).abs())
+        });
+        assert!(max <= 2, "{label} CPU/GPU 最大差 {max}");
+        max
+    }
+
+    #[test]
+    fn gpu_geometry_matches_cpu_reference_across_cases_and_stages() {
+        use crate::develop::geometry::{CropRect, EditGeometry, largest_centered_rect};
+        use crate::develop::{AreaSpec, CurveSet, DevelopParams, LayerStack};
+        use crate::develop::lut::{Lut, LutChain};
+        if OffscreenRenderer::with_image(
+            None,
+            RenderImage::solid(1, 1, [0, 0, 0, 255]),
+            "geometry-probe",
+        )
+        .is_err()
+        {
+            eprintln!("跳过 gpu_geometry_matches_cpu_reference_across_cases_and_stages：本环境没有可用的 wgpu 适配器");
+            return;
+        }
+        let base = DevelopParams::from_values(
+            [
+                ("exposure".into(), 0.2),
+                ("contrast".into(), 12.0),
+                ("saturation".into(), 8.0),
+            ],
+            Some(5200.0),
+        )
+        .unwrap();
+        let mut sharp = base.clone();
+        sharp.set("sharpenAmount", 45.0).unwrap();
+        sharp.set("sharpenRadius", 35.0).unwrap();
+        let curves = CurveSet::identity();
+        let mut worst = 0_i32;
+        let (width, height) = (16, 12);
+        let source = geometry_source(width, height);
+        let cases = [
+            ("identity", EditGeometry::default()),
+            ("居中裁切", EditGeometry {
+                rotation: 0.0,
+                crop: Some(CropRect { x: 0.1, y: 0.1, width: 0.8, height: 0.8 }),
+                crop_ratio: None,
+            }),
+            ("偏移裁切", EditGeometry {
+                rotation: 0.0,
+                crop: Some(CropRect { x: 0.2, y: 0.15, width: 0.6, height: 0.7 }),
+                crop_ratio: None,
+            }),
+            ("旋转 90°", EditGeometry { rotation: 90.0, crop: None, crop_ratio: None }),
+            ("任意旋转 23°", EditGeometry { rotation: 23.0, crop: None, crop_ratio: None }),
+            ("旋转 + 方形裁切", EditGeometry {
+                rotation: -17.0,
+                crop: Some(largest_centered_rect((width, height), -17.0, 1.0)),
+                crop_ratio: None,
+            }),
+        ];
+        for (label, geometry) in cases {
+            geometry.validate((width, height)).expect("几何夹具合法");
+            for (stage, params) in [("普通", &base), ("锐化", &sharp)] {
+                let max = compare_geometry_frame(
+                    &format!("{label}/{stage}"),
+                    &source,
+                    (width, height),
+                    params,
+                    &curves,
+                    None,
+                    None,
+                    geometry,
+                );
+                worst = worst.max(max);
+            }
+        }
+        // 竖图与方图：至少覆盖偏移裁切 + 旋转裁切，守住 source_size 不是源宽高比假设。
+        for (size, label) in [((12, 16), "竖图"), ((12, 12), "方图")] {
+            let geometry_source = geometry_source(size.0, size.1);
+            let geometry = EditGeometry {
+                rotation: 19.0,
+                crop: Some(CropRect { x: 0.15, y: 0.2, width: 0.7, height: 0.6 }),
+                crop_ratio: None,
+            };
+            // 上面 crop 可能超出 19° 旋转后的内接区，按最大内接框兜底。
+            let geometry = EditGeometry {
+                crop: Some(largest_centered_rect(size, geometry.rotation, 0.9)),
+                ..geometry
+            };
+            geometry.validate(size).expect("竖/方几何夹具合法");
+            let max = compare_geometry_frame(
+                label,
+                &geometry_source,
+                size,
+                &base,
+                &curves,
+                None,
+                None,
+                geometry,
+            );
+            worst = worst.max(max);
+        }
+        // 组合：几何 + LUT + area + 动态反差 + 锐化。
+        let lut = Arc::new(LutChain::single(Arc::new(
+            Lut::parse_cube("LUT_1D_SIZE 2
+0.05 0.05 0.05
+0.95 0.95 0.95
+").unwrap(),
+        )));
+        let mut area = AreaSpec::full();
+        area.params.insert("exposure".into(), 0.25);
+        let stack = LayerStack::from_specs(&[area], None, Some(5200.0)).unwrap();
+        let mut combined = base.clone();
+        combined.set("dynamicContrast", 45.0).unwrap();
+        combined.set("sharpenAmount", 35.0).unwrap();
+        combined.set("sharpenRadius", 35.0).unwrap();
+        let geometry = EditGeometry {
+            rotation: -17.0,
+            crop: Some(largest_centered_rect((width, height), -17.0, 1.0)),
+            crop_ratio: None,
+        };
+        geometry.validate((width, height)).expect("组合几何夹具合法");
+        let max = compare_geometry_frame(
+            "组合 LUT+area+local-tone+sharpen",
+            &source,
+            (width, height),
+            &combined,
+            &curves,
+            Some(&lut),
+            Some(&stack),
+            geometry,
+        );
+        worst = worst.max(max);
+        eprintln!("几何 CPU/GPU 对照最大像素差：{worst}");
+    }
+
+    #[test]
+    fn gpu_geometry_fit_and_one_to_one_share_the_same_sampling() {
+        use crate::develop::geometry::{CropRect, EditGeometry};
+        use crate::develop::{CurveSet, DevelopParams};
+        if OffscreenRenderer::with_image(
+            None,
+            RenderImage::solid(1, 1, [0, 0, 0, 255]),
+            "geometry-viewport-probe",
+        )
+        .is_err()
+        {
+            eprintln!("跳过 gpu_geometry_fit_and_one_to_one_share_the_same_sampling：本环境没有可用的 wgpu 适配器");
+            return;
+        }
+        let (width, height) = (16, 12);
+        let source = geometry_source(width, height);
+        let params = DevelopParams::from_values(
+            [("exposure".into(), 0.2), ("contrast".into(), 12.0)],
+            Some(5200.0),
+        )
+        .unwrap();
+        let curves = CurveSet::identity();
+        let geometry = EditGeometry {
+            rotation: 0.0,
+            crop: Some(CropRect { x: 0.2, y: 0.15, width: 0.6, height: 0.7 }),
+            crop_ratio: None,
+        };
+        let mut preview = crate::render::working_preview::WorkingPreview::new(source.clone());
+        let frame = preview
+            .render(0, &params, &curves, crate::develop::denoise::NrMethod::Fast, None, None, Some(geometry), None)
+            .expect("视口几何帧");
+        let (out_w, out_h) = geometry.output_size((width, height));
+        assert_eq!((frame.image.width, frame.image.height), (width, height));
+        let mut renderer = OffscreenRenderer::with_image(None, RenderImage::clone(&frame.image), "geometry-viewport")
+            .expect("视口几何离屏渲染器");
+        renderer.set_global_tone(frame.tone.clone());
+        renderer.set_sampling_geometry(Some(geometry));
+        let mut one = Viewport {
+            image_size: (out_w, out_h),
+            viewport_size: (out_w as f32, out_h as f32),
+            fit_mode: FitMode::OneToOne,
+            ..Default::default()
+        };
+        one.refit();
+        let first = renderer.render(&one, (out_w, out_h));
+        // Fit 放大两倍：中心点应仍是同一个几何裁切结果（不是未裁切的源图中心）。
+        let mut fit = Viewport {
+            image_size: (out_w, out_h),
+            viewport_size: ((out_w * 2) as f32, (out_h * 2) as f32),
+            fit_mode: FitMode::Fit,
+            ..Default::default()
+        };
+        fit.refit();
+        let scaled = renderer.render(&fit, (out_w * 2, out_h * 2));
+        let center_scaled = rgba(&scaled, out_w * 2, out_w, out_h);
+        let center_one = rgba(&first, out_w, out_w / 2, out_h / 2);
+        for (channel, (a, b)) in center_one.iter().zip(center_scaled.iter()).enumerate() {
+            assert!(
+                (*a as i16 - *b as i16).abs() <= 16,
+                "Fit 与 1:1 中心几何不一致（channel {channel}）：{a} vs {b}"
+            );
+        }
+        assert_eq!(renderer.render(&one, (out_w, out_h)), first, "切回 1:1 不得改变采样结果");
+    }
+
     /// 取一个像素的 RGBA。
     fn rgba(pixels: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
         let index = ((y as usize) * (width as usize) + x as usize) * 4;

@@ -942,7 +942,16 @@ pub fn developed_derivatives(
     width: u32,
     height: u32,
     rgb: Vec<u8>,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<DevelopedDerivatives> {
+    let ensure_live = || {
+        if cancel.is_some_and(|cancelled| cancelled()) {
+            Err(Error::Unsupported("派生已取消".into()))
+        } else {
+            Ok(())
+        }
+    };
+    ensure_live()?;
     let image = image::RgbImage::from_raw(width, height, rgb)
         .ok_or_else(|| Error::Unsupported("已显影小图的像素长度与尺寸不符".into()))?;
     let master = prepare_pixels(
@@ -953,6 +962,7 @@ pub fn developed_derivatives(
         None,
         None,
     )?;
+    ensure_live()?;
     let overview = thumb_from_pixels(&master, SizeClass::Overview, EncodeFormat::Jpeg)?;
     let grid_pixels = prepare_pixels(
         DynamicImage::ImageRgb8(master),
@@ -962,6 +972,7 @@ pub fn developed_derivatives(
         None,
         None,
     )?;
+    ensure_live()?;
     let grid = thumb_from_pixels(&grid_pixels, SizeClass::Grid, EncodeFormat::Avif)?;
     Ok(DevelopedDerivatives { overview: overview.data, grid: grid.data })
 }
@@ -978,6 +989,7 @@ pub fn working_derivatives(
     lut: Option<&crate::develop::lut::LutChain>,
     geometry: Option<crate::develop::geometry::EditGeometry>,
     areas: Option<&crate::develop::LayerStack>,
+    prepared_spatial: bool,
     cancel: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<DevelopedDerivatives> {
     let geometry = geometry.filter(|geometry| !geometry.is_identity());
@@ -988,19 +1000,33 @@ pub fn working_derivatives(
     )
     .max(1);
     let sample = source.downscaled_to(edge);
-    let image = crate::display::output::render_working_params_with_local_tone(
-        &sample,
-        params,
-        curves,
-        nr_method,
-        lens,
-        lut,
-        geometry,
-        SizeClass::Overview.long_edge(),
-        areas,
-        None,
-        cancel,
-    )?;
+    let image = if prepared_spatial {
+        crate::display::output::render_working_neutral_with_local_tone(
+            &sample,
+            params,
+            curves,
+            lut,
+            geometry,
+            SizeClass::Overview.long_edge(),
+            areas,
+            None,
+            cancel,
+        )?
+    } else {
+        crate::display::output::render_working_params_with_local_tone(
+            &sample,
+            params,
+            curves,
+            nr_method,
+            lens,
+            lut,
+            geometry,
+            SizeClass::Overview.long_edge(),
+            areas,
+            None,
+            cancel,
+        )?
+    };
     if cancel.is_some_and(|cancelled| cancelled()) {
         return Err(Error::Unsupported("派生已取消".into()));
     }
@@ -1012,7 +1038,7 @@ pub fn working_derivatives(
         .into_iter()
         .map(|value| ((u32::from(value) + 128) / 257) as u8)
         .collect();
-    developed_derivatives(width, height, rgb)
+    developed_derivatives(width, height, rgb, cancel)
 }
 
 /// 从内存渲染（可带编辑栈）—— [`render_bytes`] 的完整形态。
@@ -1689,7 +1715,7 @@ mod tests {
                 rgb.extend_from_slice(&[value, value, value]);
             }
         }
-        let pair = developed_derivatives(1280, 960, rgb).expect("同一 master 派生");
+        let pair = developed_derivatives(1280, 960, rgb, None).expect("同一 master 派生");
         assert_eq!(&pair.overview[..2], &[0xff, 0xd8]);
         assert!(is_valid_avif(&pair.grid));
         let overview = image::load_from_memory(&pair.overview).expect("overview JPEG");
@@ -1707,6 +1733,70 @@ mod tests {
                 "同一 master 的中心像素不应漂成另一套颜色：overview={a:?} grid={b:?}"
             );
         }
+    }
+
+    #[test]
+    fn prepared_working_derivatives_skip_lens_and_denoise() {
+        let mut pixels = Vec::new();
+        for y in 0..8u32 {
+            for x in 0..12u32 {
+                pixels.push([
+                    x as f32 / 11.0,
+                    y as f32 / 7.0,
+                    ((x + y) as f32 / 17.0).clamp(0.0, 1.0),
+                ]);
+            }
+        }
+        let source = crate::develop::working::WorkingReferenceImage::from_working(
+            crate::color::working::WorkingImage::from_linear_srgb(12, 8, pixels).unwrap(),
+        )
+        .unwrap();
+        let params = crate::develop::DevelopParams::from_values(
+            [("exposure".into(), 0.2), ("distortion".into(), 70.0), ("lumaNr".into(), 40.0)],
+            Some(5200.0),
+        )
+        .unwrap();
+        let plans = crate::develop::DevelopPlans::from_params(12, 8, &params);
+        let lens = crate::develop::lens::LensCorrection::manual_only(12, 8, plans.lens.manual);
+        let curves = crate::develop::CurveSet::identity();
+        let prepared = working_derivatives(
+            &source, &params, &curves, crate::develop::denoise::NrMethod::Fast,
+            Some(&lens), None, None, None, true, None,
+        )
+        .expect("prepared 派生");
+        let prepared_no_lens = working_derivatives(
+            &source, &params, &curves, crate::develop::denoise::NrMethod::Fast,
+            None, None, None, None, true, None,
+        )
+        .expect("prepared 派生（无镜头）");
+        assert_eq!(prepared, prepared_no_lens, "prepared 源不得再看镜头/降噪参数");
+        let fallback = working_derivatives(
+            &source, &params, &curves, crate::develop::denoise::NrMethod::Fast,
+            Some(&lens), None, None, None, false, None,
+        )
+        .expect("普通派生");
+        assert_ne!(prepared, fallback, "prepared 必须真正跳过空间阶段，不能重复降噪/畸变");
+    }
+
+    #[test]
+    fn developed_derivatives_cancel_before_master_and_before_grid_encode() {
+        let rgb = vec![128u8; 32 * 24 * 3];
+        let immediate = developed_derivatives(32, 24, rgb.clone(), Some(&|| true));
+        assert!(immediate.is_err(), "取消立即为真时不进入编码");
+        let second_checks = std::sync::atomic::AtomicUsize::new(0);
+        let second = developed_derivatives(32, 24, rgb.clone(), Some(&|| {
+            second_checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1
+        }));
+        assert!(second.is_err(), "第二次检查点取消时必须在 grid AVIF 前返回");
+        assert_eq!(second_checks.load(std::sync::atomic::Ordering::Relaxed), 2);
+        let third_checks = std::sync::atomic::AtomicUsize::new(0);
+        let third = developed_derivatives(32, 24, rgb.clone(), Some(&|| {
+            third_checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2
+        }));
+        assert!(third.is_err(), "第三次检查点取消时不得编码 AVIF");
+        assert_eq!(third_checks.load(std::sync::atomic::Ordering::Relaxed), 3);
+        let ok = developed_derivatives(32, 24, rgb, None).expect("无取消仍正常派生");
+        assert!(is_valid_jpeg(&ok.overview) && is_valid_avif(&ok.grid));
     }
 
     /// **真身档不许缩**（2026-10-11 崔总口径：「禁止再出现拿假图来充看图界面的功能」）：

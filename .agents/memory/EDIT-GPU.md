@@ -97,13 +97,16 @@
   `[editor] 真帧：… 解码 …ms 管线 …ms（整条 …ms）` 日志。
 - 纯 GPU 绘制成本：`cargo run -p raybend --example color-draw-cost`（`OffscreenRenderer::measure_draws`）。
 - 管线各阶段：`cargo run -p raybend --example develop-probe`（ms/MP 口径）。
-- 像素正确性：`cargo run -p raybend --example lut-offscreen`（CPU vs GPU 逐点对照）。
+- 像素正确性：`cargo run -p raybend --example lut-offscreen`（CPU vs GPU 逐点对照）；几何自动化对照走 `cargo test -p raybend gpu_geometry`。
 - area 层链与几何：`cargo run -p raybend --example editor-offscreen`（1/3/32 层、空/停用层、RGB 与独立通道曲线、LUT、域外值、设备恢复，以及裁切/90°/任意角/旋转+裁切 × 有无锐化对照）。
 
 ## 6. 变更日志
 
 - **2026-12-28**：确认几何上 GPU（`spike.wgsl::geometry_uv/developed_working` + 144B 图像 uniform），
   `WorkingPreview` 不再因 crop/rotation 关闭快速路；8 组几何 × 有无锐化 CPU/GPU 对照最大差 **1/255**。
+  后续收口：几何 CPU/GPU 对照已进入 `cargo test -p raybend gpu_geometry`（identity/居中/偏移/90°/任意角/旋转+裁切、
+  竖/方源、LUT+area+动态反差+锐化组合，无适配器时打印原因跳过；本机实测最大差 **1**），
+  派生小图改为会话级单 worker（latest-only 合并且阶段边界可取消），High NR 派生复用主帧实际 prepared 源/参数。
   同批修复 LUT 最终链 Arc 语义复用、Working 帧 local-tone 被规范化清空的问题；规格与证据
   `specs/editor-realtime-derived-consistency.md` / `.agents/implementations/2026-12-28_2215_editor-realtime-derived-consistency.md`。
 - **2026-10-31**：创意 LUT 上 GPU（`render/creative_lut.rs` + `spike.wgsl` + `gpu.rs`）；

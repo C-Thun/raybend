@@ -542,68 +542,6 @@ fn render_profile_cached_cancellable<R: Runtime>(
     }
 }
 
-/// **编辑总览的通用兜底**：编辑器左下导航缩图 —— 长边 640、JPEG、不落盘。
-///
-/// 正常编辑会话不经过这里：当前帧通过 `editor_derived_image` 同时提供 overview 与
-/// film thumb。这里只服务旧调用/兜底，仍必须使用真实编辑源与 V2 色彩；不得退回
-/// 相机内嵌 JPEG 再套栈，也不能声称它知道前端正在查看的命名 issue。
-/// 它不读 `cache/full`、不写 `thumbs.db`、不进 `SourcesMemory`。
-fn render_overview<R: Runtime>(app: &AppHandle<R>, path: &Path) -> Result<Vec<u8>, String> {
-    // 编辑栈与看图同一份事实（当前 issue 选择 → latest 栈）；库外文件没有编辑。
-    let asset = develop::resolve_asset(app, path);
-    let (source, stack, lens) = match &asset {
-        Some(asset) => {
-            let (choice, stack) = develop::issue_of(app, asset)?;
-            /*
-             * 先按当前 issue 选择解析栈：未编辑 SOOC 的库内栈默认仍标 RAW，
-             * 直接读 `stack.source_base` 会让 JPG+RAW 资产的总览与大图各看一边。
-             * 与 1920 / 真身共用 `profile_target`，不另写选择规则。
-             */
-            let (_, stack) = profile_target(ImagePurpose::Overview, choice, &stack)?
-                .ok_or_else(|| "总览没有可渲染的当前版本".to_string())?;
-            /*
-             * 必须渲染**这次编辑真正的基准文件**，不能直接拿调用方给的展示路径：
-             * 资产的主文件常常是 SOOC JPG，而编辑默认落在 `_RAW/` 的 RAW 上；
-             * 用 JPG 套 RAW 栈会让总览与大图各显示一种结果。
-             * 与 1920 / 真身两条路径共用 `source_path_of`，不另猜 `_RAW/` 规则。
-             */
-            let source = develop::source_path_of(app, asset, stack.source_base)
-                .ok_or_else(|| format!("总览的 {} 源文件不存在", stack.source_base.as_str()))?;
-            if raybend::store::develop::EditBase::of_file(&source) != stack.source_base {
-                return Err(format!("总览的 {} 源文件不存在", stack.source_base.as_str()));
-            }
-            let lens = crate::lens::render_correction(
-                app,
-                &asset.repository_id,
-                asset.asset_id,
-                stack.lens_profile.as_deref(),
-                stack.lens_enabled,
-            );
-            (source, Some(stack), lens)
-        }
-        None => (path.to_path_buf(), None, None),
-    };
-    let lut = stack
-        .as_ref()
-        .and_then(|stack| crate::lut::resolve_stack_chain(app, stack).chain);
-    let thumb = raybend::thumbnail::render::render_file_with_profiles(
-        &source,
-        SizeClass::Overview,
-        stack.as_ref(),
-        lens.as_ref(),
-        lut.as_deref(),
-        raybend::thumbnail::render::RenderOptions::new(
-            raybend::thumbnail::render::EncodeFormat::Jpeg,
-            raybend::raw::DecodePriority::Normal,
-        ),
-        &crate::color_profiles::defaults(app)?,
-        |id, role| crate::color_profiles::resolve(app, id, role),
-    )
-    .map_err(|e| e.to_string())?
-    .ok_or_else(|| "取不到这张图的总览缩图（类型认不出或解不开）".to_string())?;
-    Ok(thumb.data)
-}
-
 /// **真身档**（2026-10-11 崔总口径）：该变体自己的像素，不缩放、不用内嵌预览充数。
 ///
 /// 与 [`render_profile_cached`]（占位档 1920 AVIF）同一套结构，差别三条：
@@ -734,18 +672,17 @@ fn profile_target(
     use raybend::store::develop::EditBase;
     let mut stack = stack.clone();
     let target = match (purpose, choice) {
-        (ImagePurpose::Screen | ImagePurpose::Full | ImagePurpose::Overview, IssueChoice::Latest) => {
+        (ImagePurpose::Screen | ImagePurpose::Full, IssueChoice::Latest) => {
             let variant = develop::latest_variant(&stack)?;
             Some((variant, stack))
         }
         // 1920 一律走 `cache/full/`（FullCache），**不进 thumbs.db**。
         // 未编辑的 SOOC / RAW 也要落一份 1920，否则每次看图都要重解。
-        // `Overview` 只复用这里的**栈 / 编辑基准**解析；返回的变体名不参与任何缓存。
-        (ImagePurpose::Screen | ImagePurpose::Overview, IssueChoice::Sooc) => {
+        (ImagePurpose::Screen, IssueChoice::Sooc) => {
             stack.source_base = EditBase::Sooc;
             Some(("sooc".to_string(), stack))
         }
-        (ImagePurpose::Screen | ImagePurpose::Overview, IssueChoice::Raw) => {
+        (ImagePurpose::Screen, IssueChoice::Raw) => {
             stack.source_base = EditBase::Raw;
             Some(("raw".to_string(), stack))
         }
@@ -770,8 +707,7 @@ fn profile_target(
 /// 缓存跟着口径走：库内 → 库根 `cache/thumbs.db`（384）与 `cache/full/`（1920/真身）；
 /// 库外 → **进程内存**（`AGENTS.md` §2.24）。
 ///
-/// `purpose`：`"grid"` / `"screen"` / `"original"` / `"full"` / `"overview"`；缺省 `screen`（看图）。
-/// `overview` 是编辑左下的 640px 导航缩图：内嵌预览优先、JPEG、**不走任何共享缓存**。
+/// `purpose`：`"grid"` / `"screen"` / `"original"` / `"full"`；缺省 `screen`（看图）。
 /// 位图 + `original` + 没编辑过 ⇒ **直接给原文件字节**（不经渲染管线，也不缓存）。
 #[tauri::command]
 pub async fn view_image<R: Runtime>(
@@ -794,25 +730,6 @@ pub async fn view_image<R: Runtime>(
         started.elapsed().as_millis()
     );
     let purpose = ImagePurpose::parse(text).ok_or_else(|| format!("未知的取图用途：{text}"))?;
-
-    /*
-     * **编辑总览**（`purpose: "overview"`，2026-12 加）：走自己那条**不落盘**的小图路径。
-     *
-     * 必须在这一段就 return：下面的通用路径会把请求交给 `display::cached_image`，
-     * 而那一条会按用途去查/写 `thumbs.db` 与 `cache/full` —— 总览恰恰**不许碰那两个缓存**
-     * （崔总 2026-12：这是编辑时的缩图，不引用 browse 用的真缩图）。
-     */
-    if purpose == ImagePurpose::Overview {
-        let handle = app.clone();
-        let owned = path.clone();
-        let bytes = crate::source::blocking(move || render_overview(&handle, Path::new(&owned))).await?;
-        log::debug!(
-            "[view] ← overview {path} {}ms（{}B）",
-            started.elapsed().as_millis(),
-            bytes.len()
-        );
-        return Ok(tauri::ipc::Response::new(bytes));
-    }
 
     /*
      * **编辑过的照片：非编辑器里也看编辑结果**（人类 2026-09-24 定的口径）。
@@ -1217,31 +1134,6 @@ mod tests {
         assert_eq!(resolved.source_base, EditBase::Sooc, "编辑基准必须原样保留");
     }
 
-    /// 总览必须先服从当前 issue 选择，再看栈里的编辑基准（2026-12 评审修）。
-    ///
-    /// 未编辑 SOOC 的库内栈默认仍是 `source_base = Raw`；如果总览直接读它，
-    /// JPG+RAW 资产会在总览里显示 RAW，而大图显示 SOOC。
-    #[test]
-    fn overview_targets_follow_the_current_issue_choice() {
-        let stack = DevelopStack::default();
-        let (_, sooc) = profile_target(ImagePurpose::Overview, IssueChoice::Sooc, &stack)
-            .unwrap()
-            .expect("SOOC 总览");
-        assert_eq!(sooc.source_base, EditBase::Sooc);
-        let (_, raw) = profile_target(ImagePurpose::Overview, IssueChoice::Raw, &stack)
-            .unwrap()
-            .expect("RAW 总览");
-        assert_eq!(raw.source_base, EditBase::Raw);
-
-        let mut edited = DevelopStack::default();
-        edited.params.insert("exposure".into(), 0.5);
-        edited.source_base = EditBase::Sooc;
-        let (_, latest) = profile_target(ImagePurpose::Overview, IssueChoice::Latest, &edited)
-            .unwrap()
-            .expect("latest 总览");
-        assert_eq!(latest.source_base, EditBase::Sooc, "编辑基准必须原样保留");
-    }
-
     #[test]
     fn bitmap_full_and_grid_do_not_target_the_profile_cache() {
         let stack = DevelopStack::default();
@@ -1255,62 +1147,4 @@ mod tests {
         );
     }
 
-    /// 总览的三条**结构契约**（2026-12；规格明确要求「不写盘」要有断言）：
-    ///
-    /// 1. `view_image` 必须在通用 `cached_image` 之前分派 `Overview`；
-    /// 2. `render_overview` 不能接回 `FullCache` / `thumbs.db` / `SourcesMemory`；
-    /// 3. 它必须按栈的 `source_base` 选源，不能拿调用方给的 SOOC 展示路径冒充 RAW 编辑源。
-    ///
-    /// 这是源码契约测试而不是运行时 I/O 测试：这三条都属于「根本不许出现调用」，
-    /// 比造一套带真实库的 Tauri 运行时更直接，也不会靠临时目录里有没有文件来判断。
-    #[test]
-    fn overview_dispatch_bypasses_caches_and_uses_the_edit_source() {
-        let source = include_str!("thumbs.rs");
-        let strip_docs = |text: &str| {
-            text.lines()
-                .filter(|line| !line.trim_start().starts_with("///"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-
-        let view = source
-            .split_once("pub async fn view_image")
-            .and_then(|(_, tail)| tail.split_once("fn render_overview"))
-            .map(|(body, _)| strip_docs(body))
-            .expect("view_image 函数体");
-        let dispatch = view
-            .find("if purpose == ImagePurpose::Overview")
-            .expect("总览要在 view_image 里显式分派");
-        let generic_cache = view
-            .find("display::cached_image(")
-            .expect("通用缓存路径仍存在");
-        assert!(dispatch < generic_cache, "总览不能落进通用 cached_image 路径");
-
-        let renderer = source
-            .split_once("fn render_overview")
-            .and_then(|(_, tail)| tail.split_once("/// **真身档**"))
-            .map(|(body, _)| strip_docs(body))
-            .expect("render_overview 函数体");
-        for forbidden in [
-            "FullCache::",
-            "library_thumbs(",
-            "SourcesMemory",
-            "display::cached_image(",
-            "thumb_cache::",
-        ] {
-            assert!(
-                !renderer.contains(forbidden),
-                "总览不许调用共享缓存：{forbidden}"
-            );
-        }
-        let compact = renderer.split_whitespace().collect::<String>();
-        assert!(
-            compact.contains("develop::source_path_of(app,asset,stack.source_base)"),
-            "总览必须渲染 source_base 指定的真实编辑源"
-        );
-        assert!(
-            compact.contains("render_file_with_profiles(&source,"),
-            "选出来的编辑源必须真的传给渲染器"
-        );
-    }
 }

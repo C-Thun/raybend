@@ -651,6 +651,8 @@ pub async fn develop_preview_refresh<R: Runtime>(
             crate::work::WorkScope::Global,
             crate::work::WorkScope::Editor,
         );
+        // 只在当前 scope 内取代旧 revision；别的 scope 仍等待的旧任务不打断，
+        // 它只会写旧 stack 的 variant 缓存（见 `.agents/memory/IMPERFECT.md` §6）。
         let prefix = format!("latest-preview:{}:{}:", asset.repository_id, asset.asset_id);
         queue.cancel_prefix(scope, &prefix, Some(&key));
         let task_app = handle.clone();

@@ -1113,4 +1113,61 @@ mod tests {
         let result = waiter.join().unwrap();
         assert!(matches!(result, None | Some(Ok(()))), "不许超时：{result:?}");
     }
+
+    #[test]
+    fn prefix_supersede_preserves_shared_scope_waiters() {
+        let queue = WorkQueue::new(1);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        queue.spawn(Priority::Batch, "block-shared", move |_| {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(3)).expect("阻塞任务开始");
+        let old = queue.spawn_scoped(
+            Priority::Warm,
+            WorkScope::Editor(13),
+            "latest-preview:r:8:old",
+            |_| {},
+        ).expect("旧 revision 入队");
+        assert!(queue.spawn_scoped(
+            Priority::Warm,
+            WorkScope::Global,
+            "latest-preview:r:8:old",
+            |_| {},
+        ).is_none(), "Global 共享同一旧 key");
+        let latest = queue.spawn_scoped(
+            Priority::Warm,
+            WorkScope::Editor(13),
+            "latest-preview:r:8:new",
+            |_| {},
+        ).expect("新 revision 入队");
+        assert_eq!(
+            queue.cancel_prefix(
+                WorkScope::Editor(13),
+                "latest-preview:r:8:",
+                Some("latest-preview:r:8:new"),
+            ),
+            0,
+            "仍有 Global 等待的旧任务不得取消",
+        );
+        assert!(!old.cancelled(), "共享任务必须留给 Global 等待者");
+        assert!(!latest.cancelled());
+        release_tx.send(()).unwrap();
+        wait_until(|| {
+            let (queued, inflight) = queue.stats();
+            queued == 0 && inflight == 0
+        });
+    }
+
+    #[test]
+    fn old_and_new_latest_stacks_have_distinct_variants() {
+        let mut edited = raybend::store::develop::DevelopStack::default();
+        edited.params.insert("exposure".into(), 0.5);
+        let old = crate::develop::latest_variant(&edited).unwrap();
+        let new = crate::develop::latest_variant(&raybend::store::develop::DevelopStack::default()).unwrap();
+        assert_ne!(old, new, "旧/新栈的缓存 variant 不同，不会互相覆盖");
+        assert!(old.starts_with("latest-") && new.starts_with("latest-"));
+    }
+
 }

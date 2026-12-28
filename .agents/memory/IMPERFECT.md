@@ -60,3 +60,17 @@
 - **为什么现在够用**：撞名意味着用户恰好建过一个叫 `未命名标签 #42` 的标签 —— 极罕见；
   而自动改名会改到用户自己的词，那是真的破坏数据。
 - **什么时候值得重做**：真机上撞名真的发生过。那时可以改成「占位名加序号后缀直到不撞」。
+
+## 6. latest 预览跨 scope 取消只解除本 scope，旧任务可能后台收尾
+
+- **现在怎么做**：`develop_preview_refresh` 用 `WorkQueue::cancel_prefix(scope, prefix, keep)` 只取消同一 scope 下的旧 revision；另一个 scope（Editor ↔ Global）仍持有兴趣的旧任务继续跑完，写入它自己 stack 指纹对应的 `cache/full/<asset>/latest-<hash12>-…`。
+- **代价**：被取代的旧栈可能在后台上多渲一次 384/1920 预览，浪费一次解码/编码，但不覆盖新栈的缓存条目。
+- **为什么现在够用**：缓存文件名含 stack 指纹（`latest_variant`），旧任务只写旧 variant；跨 scope 强制取消会打断正在等同一个旧 key 的调用方（例如定稿快照复用 latest 预览），风险大于收益。回归测试见 `work.rs::prefix_supersede_preserves_shared_scope_waiters` 与 `old_and_new_latest_stacks_have_distinct_variants`。
+- **什么时候值得重做**：真机上后台旧任务明显抢占 CPU，或旧 variant 缓存长期堆积成问题时；那时应改成跨 scope 的「按资产最新栈取代」并同时处理等待者的取消语义。
+
+## 7. 派生小图在单次 AVIF 编码内不可抢占
+
+- **现在怎么做**：`developed_derivatives` 在 640 master 准备前、overview JPEG 编码前、grid AVIF 编码前各检查一次取消；进入 `encode_avif_with_metadata` 写入 384 图后无法中断。
+- **代价**：旧派生被取消后，最多多完成一次 384 档 AVIF 编码（毫秒量级），不会发布过期 revision。
+- **为什么现在够用**：384 档是派生里唯一的编码重步骤且很小；为它换编码器或拆 ravif 内部循环成本远大于收益，主视口与最新帧也不等派生。
+- **什么时候值得重做**：真机发现连续调参时旧派生编码仍能造成可感知卡顿，或未来派生尺寸/编码成本上升时；可考虑给编码阶段加取消回调或移到可取消的编码工作。

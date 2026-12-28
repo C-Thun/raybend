@@ -240,16 +240,7 @@ pub(super) fn run(
                         source.high_preview = Some((key, WorkingPreview::from_shared(image)));
                     }
                     let mut high_params = params.clone();
-                    for id in [
-                        "lumaNr",
-                        "colorNr",
-                        "distortion",
-                        "vignette",
-                        "vignetteRange",
-                        "chromatic",
-                    ] {
-                        high_params.clear(id);
-                    }
+                    clear_high_prepared_params(&mut high_params);
                     Some(
                         source
                             .high_preview
@@ -367,13 +358,31 @@ pub(super) fn run(
     };
     let derived_request = if !job.interactive && result.is_ok() {
         cached.as_mut().map(|source| {
-            DerivedRequest::new(
-                job,
-                params.clone(),
-                DerivedSource::Working(source.preview.tier_source(0)),
-            )
-            .with_path(path)
-            .with_nr_method(if used_high { NrMethod::High } else { NrMethod::Fast })
+            let plan = derived_spatial_plan(job.nr_method, used_high);
+            match plan {
+                DerivedSpatialPlan::PreparedHigh => {
+                    let mut high_params = params.clone();
+                    clear_high_prepared_params(&mut high_params);
+                    let prepared = source
+                        .high_preview
+                        .as_mut()
+                        .map(|(_, preview)| preview.tier_source(0));
+                    let source = prepared.unwrap_or_else(|| source.preview.tier_source(0));
+                    DerivedRequest::new(job, high_params, DerivedSource::Working(source))
+                        .with_path(path)
+                        .with_nr_method(NrMethod::Fast)
+                        .with_prepared(true)
+                        .with_lens(None)
+                }
+                DerivedSpatialPlan::FastFallback => DerivedRequest::new(
+                    job,
+                    params.clone(),
+                    DerivedSource::Working(source.preview.tier_source(0)),
+                )
+                .with_path(path)
+                .with_nr_method(NrMethod::Fast)
+                .with_prepared(false),
+            }
         })
     } else {
         None
