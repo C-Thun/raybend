@@ -267,10 +267,9 @@ impl WorkingPreview {
                 .ok_or_else(|| crate::Error::Unsupported("工作图超出 GPU 浮点纹理范围".into()))?;
             tier.neutral = Some((neutral_key, source, Arc::new(render)));
         }
-        // area 与全局影调共用同一条 GPU 快速路；CPU 只保留慢路与正确性参照。
-        // 锐化不再让整幅掉出快速路（第四轮排查 M7）：它交给渲染线程的离屏那一趟。
-        let fast = nr_method != NrMethod::High
-            && geometry.is_none_or(|value| value.is_identity());
+        // 几何由最终 GPU 采样完成，不再让普通调色整幅掉回 CPU。
+        // 创意 LUT、area、锐化和动态反差 apply 同样留在 GPU。
+        let fast = nr_method != NrMethod::High;
         // 创意 LUT 不再退出快速路（2026-10-31）：它在着色器里与全局影调同一趟完成，
         // 每帧代价是「一次 3D 纹理采样」而不是「一遍 CPU 全画幅重渲」。
         if fast {
@@ -770,7 +769,7 @@ mod tests {
         );
     }
     #[test]
-    fn geometry_slow_path_reuses_the_same_neutral_for_later_slider_changes() {
+    fn geometry_keeps_the_fast_path_and_reuses_the_same_neutral() {
         let image = crate::color::working::WorkingImage::from_linear_srgb(9, 7, vec![[0.1, 0.4, 0.8]; 63]).unwrap();
         let mut preview = WorkingPreview::new(WorkingReferenceImage::from_working(image).unwrap());
         let curves = CurveSet::identity();
@@ -782,9 +781,10 @@ mod tests {
             crop: Some(crate::develop::geometry::CropRect { x: 0.1, y: 0.1, width: 0.8, height: 0.8 }),
             crop_ratio: None,
         };
-        preview
+        let first = preview
             .render(0, &params, &curves, NrMethod::Fast, None, None, Some(geometry), None)
             .unwrap();
+        assert!(first.tone.is_some(), "裁切不再关闭 GPU 快速路");
         preview.reset_stats();
 
         params.set("saturation", 25.0).unwrap();
@@ -792,27 +792,9 @@ mod tests {
             .render(0, &params, &curves, NrMethod::Fast, None, None, Some(geometry), None)
             .unwrap();
         assert_eq!(preview.stats().neutral_rebuilds, 0, "后续滑杆不得重跑镜头与降噪");
-
-        let correction = crate::develop::lens::LensCorrection::manual_only(
-            9,
-            7,
-            crate::develop::DevelopPlans::from_params(9, 7, &params).lens.manual,
-        );
-        let expected = crate::display::output::render_working_params_with_local_tone(
-            &preview.full.source,
-            &params,
-            &curves,
-            NrMethod::Fast,
-            Some(&correction),
-            None,
-            Some(geometry),
-            0,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(*changed.image, RenderImage::from_working(&expected).unwrap());
+        assert!(changed.tone.is_some());
+        assert!(Arc::ptr_eq(&first.image, &changed.image), "几何与调色都复用同一原图源纹理");
+        assert_eq!((changed.image.width, changed.image.height), (9, 7), "不得在显影线程 CPU 裁切");
     }
 
     #[test]

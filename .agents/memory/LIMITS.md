@@ -49,7 +49,9 @@
 | 动态反差 GPU 分析平面 | **5 层 R32Float**（长边 1/4；24MP 约 30MB） | `crates/raybend/src/render/local_tone.rs`；层序固定 fine.a/b、coarse.a/b、gate |
 | 锐化离屏纹理 | **3 张 / 20 B 每像素**，关闭立即释放 | `crates/raybend/src/render/sharpen_gpu.rs`；24MP 约 480MB，失败按源图去重 |
 | 文件重名后缀尝试 | 999 次（`_01`…`_999`） | `crates/raybend/src/store/relocate.rs::MAX_RENAME_ATTEMPTS`；回收站还原同一口径见 `store/recycle.rs`（`attempt <= 999`） |
-| 编辑总览缩图长边 | **640 px** | `crates/raybend/src/thumbnail/render.rs::OVERVIEW_LONG_EDGE`（`SizeClass::Overview`）；它**不落盘**，前端 `ThumbQueue` 24 条 blob 就是全部缓存 |
+| 编辑总览缩图长边 | **640 px** | `crates/raybend/src/thumbnail/render.rs::OVERVIEW_LONG_EDGE`（`SizeClass::Overview`）；不落盘，与当前 film thumb 同一显影 master |
+| 编辑会话派生小图缓存 | **8 组**（overview + Grid 为一组） | `src-tauri/src/editor.rs::DERIVED_CACHE_LIMIT`；前端预取 `src/lib/editor-derived.ts::DERIVED_PAIR_CACHE_LIMIT` 同步；超出淘汰最旧组，path + derivedRevision 不匹配直接 miss |
+| 派生小图读取重试 | **4 次**（100 / 200 / 400 / 800ms） | `src/lib/editor-derived.ts::DERIVED_READ_MAX_RETRIES` / `derivedReadRetryDelayMs`；换 path/revision 后旧 timer 作废，仍失败则旧图留守 |
 | 一条 `IN (?,?,…)` 的 id 数 | **500** | `crates/raybend/src/store/marking.rs::ID_CHUNK`（凡是把一批 asset id 拼进 `IN` 的地方都用它） |
 | 标签改名 / 合并日志条数 | **2000** | `crates/raybend/src/store/tags.rs::MAX_TAG_TEXT_MIGRATIONS`；超出后最旧的被删，**不为失配做可见提示**（崔总 2026-12-23 定：上限已足够大，日志是幂等重放 + 每库位点的灾备，不是用户可见状态） |
 
@@ -64,6 +66,7 @@
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-28 | 登记编辑会话派生小图缓存 8 组与读取重试 4 次；overview 640 改为当前真帧同源派生，不再把前端 blob 队列当唯一缓存。 |
 | 2026-10-31 | 建立；登记 LUT 8 / 定稿 32 / area 32（规划）/ 标签 5000 等 9 条业务上限、3 条容量预算、5 条技术性上限 |
 | 2026-10-31 | area 32 落地（W2/W4）：代码唯一真相 + 面板变灰与浮条已接；新增「编辑区层名 30 字符」一条 |
 | 2026-11-03 | 新增右栏「文字字段长度 2000 字符」与「建议输入候选 20 条/字段」两条（`TEXT_FIELD_MAX_CHARS` / `TEXT_SUGGEST_LIMIT`，前后端同值） |

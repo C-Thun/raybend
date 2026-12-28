@@ -424,6 +424,7 @@ pub fn run() {
             editor::editor_prefetch_neighbors,
             editor::editor_confirm_tool,
             editor::editor_render_state,
+            editor::editor_derived_image,
             editor::editor_overlay_state,
             editor::editor_mask_defaults,
             // ── 编辑栈落库（M3-W3：松手才写库）──

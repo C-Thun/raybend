@@ -103,6 +103,7 @@ pub(super) fn run(
      * 几秒后跳回真值（现象 3 的白平衡那一半）。
      */
     let mut params = job.params.clone();
+    let mut used_high = false;
     let result = (|| -> Result<DevelopedImage, String> {
         let signature =
             if job.photo.is_some() || cached.as_ref().is_none_or(|entry| entry.path != path) {
@@ -282,6 +283,7 @@ pub(super) fn run(
             high.cancel();
             None
         };
+        used_high = high_frame.is_some();
         let frame = match high_frame {
             Some(frame) => frame,
             None => source
@@ -302,12 +304,14 @@ pub(super) fn run(
         let size = job.geometry.map_or(source.original, |geometry| {
             geometry.output_size(source.original)
         });
+        let sampling_geometry = if frame.tone.is_some() { job.geometry } else { None };
         Ok(DevelopedImage {
             width: frame.image.width,
             height: frame.image.height,
             pixels: DevelopedPixels::Working(frame),
             source_width: size.0,
             source_height: size.1,
+            sampling_geometry,
             original_width: source.original.0,
             original_height: source.original.1,
         })
@@ -361,6 +365,19 @@ pub(super) fn run(
     } else {
         None
     };
+    let derived_request = if !job.interactive && result.is_ok() {
+        cached.as_mut().map(|source| {
+            DerivedRequest::new(
+                job,
+                params.clone(),
+                DerivedSource::Working(source.preview.tier_source(0)),
+            )
+            .with_path(path)
+            .with_nr_method(if used_high { NrMethod::High } else { NrMethod::Fast })
+        })
+    } else {
+        None
+    };
     Some(DevelopOutcome {
         meta: Arc::clone(&job.meta),
         working_reference,
@@ -377,6 +394,7 @@ pub(super) fn run(
         decode_ms,
         develop_ms: started.elapsed().as_secs_f64() * 1000.0 - decode_ms.unwrap_or(0.0),
         histogram,
+        derived_request,
         result,
     })
 }

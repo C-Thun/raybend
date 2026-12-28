@@ -71,7 +71,7 @@
 | --- | --- | --- | --- | --- |
 | **thumb**（缩略图） | `tiles` 网格、**所有** `film` 胶片带、定稿卡片 | 长边 **384**（**只剩这一档**；192 已取消）· **AVIF 80 / 4:4:4** | **`<库根>/cache/thumbs.db`**（每库一份，跟着库走；维护阈值 2 GiB） | 导入时生成；进 tiles/film 时补齐缺失；编辑落库后刷新当前张 |
 | **preview**（**载入占位**） | 看图的第二段还没到时的顶替者、编辑视口的过渡图 | 长边 **1920** · AVIF | **库根 `cache/full/<asset>/…-v<pipeline>.avif`**（跟着库走） | **导入 SOOC 收尾**；编辑 latest 进/出编辑与**提交时**（提交后排队在后台，单飞 + 最新者优先，不押用户动作，2026-10-10）；存 issue 时（后台生成；同栈直接复制 latest 预览，见下） |
-| **overview**（编辑总览） | **只有**编辑器左下那块导航缩图（约 250 CSS px） | 长边 **640** · **JPEG**（q82） | **不落盘**（只在 IPC 往返一次，前端 `ThumbQueue` 的 blob URL 就是它的缓存） | **每次 confirm 落库后一次**（与 1920 预览**各走各的**，2026-12）；像素源**优先相机内嵌预览**（有编辑也用），没够大的才真解码；已冻结 V2 色彩的栈保留完整 V2 路径 |
+| **overview**（编辑总览） | **只有**编辑器左下那块导航缩图（约 250 CSS px） | 长边 **640** · **JPEG**（q82） | **不落盘**；编辑会话派生缓存最多 8 组，前端按 `derivedRevision` 取字节 | **当前非交互真帧发布后**（主帧先投递）；与当前 film thumb 从**同一已显影 RGB master**派生；禁止内嵌 JPEG 充当 RAW 编辑基底 |
 | **真身**（看图成品） | `view` / `compare` / `fullscreen` 真正看的那张 | **该变体自己的像素**（不缩放）· **JPEG q92**（~9MB/20MP） | **库根 `cache/full/<asset>/…-full-….jpg`**；**未编辑的 SOOC 不缓存**（直接给原文件字节） | 看图时（冷缓存现算：无编辑 ≤3s、带编辑 ≤5s），命中缓存毫秒级；`view_image(…,"full")` / `export_variant_image(…,"full")` |
 
 > **看图的口径（崔总 2026-10-11 定，`specs/view-true-image.md`）**：看图界面（view / compare /
@@ -243,11 +243,12 @@ M3-W6c 的定稿模型以当前 editor profile 为真相：`latest` 是自动保
 | **未编辑 SOOC** | 导入收尾生成 SOOC preview；初始 latest 显示复用它，不重复存一份 |
 | **原始 RAW** | import/export 缺小图取内嵌图；进编辑后只为当前照片补真实 384，不额外生成 RAW 1920 |
 | **存 issue** | **为 issue 生成一张 preview** 供快捷显示 |
-| 编辑器左下总览 | ❗**不再基于 preview**（2026-12 改）：走自己的 `overview` 档（长边 640 · JPEG · 不落盘 · 内嵌预览优先），confirm 落库后**立即**刷新 —— 等 1920 那次渲染（解码 ≈2 s + AVIF 编码 ≈4.65 s）会变成「大图变了、缩图还停着」 |
+| 编辑器左下总览 | ❗**不再基于 preview**：当前非交互显影任务复用会话已解码源，在小图上跑同一参照管线；主帧先投递后，从同一 sRGB master 派生 640 overview 与 384 当前 film thumb。两者按 `derivedPath/derivedRevision` 同版刷新，命名 issue 也不回读 DB latest。不再使用内嵌 JPEG 近似，不另起 RAW 解码 |
 
-> **总览为什么单开一档**（崔总 2026-12）：它是编辑时的导航缩图，不是「看图」（§2.25 的口径只管
-> view / compare / fullscreen / editor 视口）。它要的是「马上看到」：实测 RAW 真解码 1267–1432 ms，
-> 而相机的内嵌预览 50–80 ms，**缩到多小都不能免掉解码** —— 只有走内嵌图才能跟得上拉杆。
+> **总览为什么单开一档**：它是编辑时的导航缩图，不是「看图」（§2.25 的口径只管
+> view / compare / fullscreen / editor 视口）。640 只是输出尺寸，不是另一套像素来源。
+> 当前实现不等待 1920/AVIF，也不再用相机内嵌 JPEG 换速度；overview 与当前胶片带 thumb
+> 共享同一次会话显影的 master 和 revision，其它胶片带项目仍走 384 持久缓存。
 
 ### 4.2 与现有「大图缓存」的关系
 
@@ -329,7 +330,7 @@ M3-W6c 的定稿模型以当前 editor profile 为真相：`latest` 是自动保
 | --- | --- | --- |
 | 导入一张 | 收尾任务生成 384（**只剩这一档**）；RAW-only 取内嵌图 | SOOC 生成 1920，作为初始 latest 的显示来源 |
 | 进 tiles/film，发现缺 | **补齐** | — |
-| 调参（松手 / 确定） | **刷新当前这一张的两档**（`ThumbQueue.refresh`） | 提交后刷新 latest preview，并供小图缩小复用 |
+| 调参（松手 / 确定） | 当前 film thumb 与 overview 等同一 `derivedRevision` 一起刷新；持久 384 仍由统一缓存链维护 | 提交后刷新 latest preview；不阻塞主帧或当前派生小图 |
 | 进编辑 | 当前真帧就绪并停留 300ms 后，后台串行补原始 RAW 384；SOOC 缺失也补 | latest 生成 / 刷新 |
 | 退出编辑 | — | **按最后状态更新** |
 | 存 issue | **为该 issue 单独生成 384 一套** | **为该 issue 单独生成一张 1920** |

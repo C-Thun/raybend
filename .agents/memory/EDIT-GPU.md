@@ -8,11 +8,12 @@
 > 导出**可以留在 CPU**（崔总 2026-10-31 明确接受）；能 GPU 化更好，但不是阻塞项。
 > 缩略图 / 预览缓存同理（后台批处理，不是交互手感问题）。
 
-## 0. 一句话现状（2026-11-28）
+## 0. 一句话现状（2026-12-28）
 
-编辑器的「全局影调 + 曲线 + 饱和度/自然饱和度 + **area 逐像素层链 + 创意 LUT + 显示 ICC/软打样**」在 GPU 上；
-**镜头校正、锐化、动态反差、几何（裁切/旋转）、降噪 High** 都在 CPU。
-只要碰了其中任何一项，整个视口就从「GPU 每帧重画」掉回「CPU 全分辨率重渲一遍」。
+编辑器的「全局影调 + 曲线 + 饱和度/自然饱和度 + **area 逐像素层链 + 创意 LUT +
+动态反差 apply + 锐化 + 确认几何（裁切/旋转）+ 显示 ICC/软打样**」都在 GPU 上。
+**镜头校正与 Fast 保边降噪**折进一次性 neutral 源；**降噪 High** 仍在 CPU。
+普通调色不再因为裁切、旋转、LUT、area 或锐化掉回「CPU 全分辨率重渲一遍」。
 
 ## 1. 判据：什么时候掉出 GPU 快速路
 
@@ -21,15 +22,14 @@
 只有变化层会重建并上传自己的表，未变化层连同大表一起用 Arc 复用。
 它不成立时：走 `render_working_params` → CPU 全画幅重渲，再整张上传。
 
-| 条件 | 现在（2026-10-31 之前） | 本次改动后 |
-| --- | --- | --- |
-| `nr_method == High` | ❌ 掉出（走 `high_preview` 那条独立路） | ❌ 仍掉出（编辑器两条调用都传 `Fast`，这条判据在编辑器里恒真） |
-| `sharpen` 非恒等 | ❌ 掉出 | ❌ 仍掉出 |
-| `dynamicContrast > 0`（局部色调） | ❌ 掉出 | ❌ 仍掉出 |
-| `geometry` 非恒等（裁切/旋转） | ❌ 掉出 | ❌ 仍掉出 |
-| **启用了 LUT** | ❌ 掉出 | ✅ **进入快速路（本次改动）** |
-| **锐化** | ❌ 掉出 | ✅ **进入快速路（2026-12-03；锐化交给渲染线程的离屏那一趟）** |
-| **存在有效 area 层** | ❌ 掉出 | ✅ **进入快速路（2026-11-28；空/停用/恒等层也不再误关）** |
+| 条件 | 当前快速路行为 |
+| --- | --- |
+| `nr_method == High` | ❌ CPU 高质量路；编辑器 High 完成后回到 `high_preview` 的 Fast GPU 帧 |
+| **启用了 LUT** | ✅ GPU；最终链 Arc 按语义键复用，普通调色不重建图集 |
+| **锐化** | ✅ GPU 离屏显影 + 两趟 compute；几何在锐化后的最终采样执行 |
+| **动态反差** | ✅ 分析 CPU（按 chain key 缓存）/ apply GPU |
+| **存在有效 area 层** | ✅ GPU；空/停用/恒等层不误关快速路 |
+| **geometry 非恒等（裁切/旋转）** | ✅ **GPU 源像素显影后几何插值（2026-12-28）**，不再 CPU 全幅烘焙 |
 
 镜头校正与降噪 Fast **不在判据里**：它们被折进一次性算好的「neutral 源」（`tier.neutral` 缓存），
 所以调它们要重算一次源，但之后拖滑杆仍是 GPU。
@@ -48,8 +48,8 @@
 | 降噪 High（BM3D） | `develop/bm3d.rs` | **CPU** | — | **界面入口已撤下**（2026-12-09：24MP 36.2 s、效果无明显优势）；代码与 `NrMethod::High` 保留，存量数据照旧渲染（签名不许变） |
 | 镜头校正（畸变/TCA/暗角） | `develop/lens.rs::warp_rgb` | **CPU** | — | 一次重采样，折进 neutral 源；**下一个该搬的候选** |
 | 锐化 | `develop/sharpen.rs::sharpen_display`（CPU 参照）+ `render/sharpen_gpu.rs`（GPU） | **GPU**（2026-12-03；CPU 保留为对照与降级） | `render/sharpen_gpu.rs` + `sharpen.wgsl` + `spike.wgsl::fs_develop` | 主窗口与离屏测试共用前导路径；`DevelopKey / SharpenKey` 两级复用：热态重绘零显影/零 compute，只改锐化只跑 compute。三张全幅纹理 20 B/像素，**关闭即释放**，失败按源图去重并降级 |
-| 动态反差（局部色调） | `develop/local_tone.rs` + `render/local_tone.rs` | **分析 CPU / apply GPU**（2026-12-09） | `spike.wgsl::local_tone_ratio` + `render/local_tone.rs` | 分析仍按 `chain_key` 缓存在长边 1/4 图；五个平面打包一张五层 R32Float 数组，强度只写 uniform。全局与 area 默认层都走 GPU，几何 / High 仍保留 CPU 慢路 |
-| 几何（裁切/旋转） | `develop/geometry.rs::apply_rgb` | **CPU** | — | 掉出快速路；视口旋转只影响工具覆盖层 |
+| 动态反差（局部色调） | `develop/local_tone.rs` + `render/local_tone.rs` | **分析 CPU / apply GPU**（2026-12-09） | `spike.wgsl::local_tone_ratio` + `render/local_tone.rs` | 分析仍按 `chain_key` 缓存在长边 1/4 图；五个平面打包一张五层 R32Float 数组，强度只写 uniform。全局与 area 默认层都走 GPU；High 保留 CPU 慢路 |
+| 几何（裁切/旋转） | `develop/geometry.rs::apply_rgb`（CPU 参照/导出）+ `render/gpu.rs::write_uniform` | **交互 GPU / 离线 CPU**（2026-12-28） | `spike.wgsl::geometry_uv` + `developed_working` | 输出 quad 用 `output_size`，源纹理保持原图；四个源像素分别显影后再双线性，锐化仍在几何前。legacy/transition/CPU 烘焙帧标记 `sampling_geometry=None`，不双套 |
 | 创意 LUT | `develop/lut.rs` | **GPU**（2026-10-31 起；CPU 仍是导出路） | `render/creative_lut.rs` + `spike.wgsl::apply_creative_lut` | 编码域三线性 + 超域残差，见 `.agents/implementations/2026-10-31_lut-on-gpu.md` |
 | 直方图 | `render/working_preview.rs::histogram_rgb8` | CPU（256px 采样） | — | 只算一次「松手后」，采样 256px，**不建议搬** |
 | 导出 / 定稿渲染 | `display/output.rs` | CPU | — | 崔总明确可以接受；真要做 GPU 化是独立项目 |
@@ -77,16 +77,19 @@
 8. **area 的曲线表是三通道表**：R/G/B 独立曲线与高光基线都必须把 channel 传进 `area_sample`，
    固定查 0 会把三条通道都变成 R 曲线；域内与 signed 扩展表都适用。离屏对照必须包含独立通道，
    只测 RGB 复合曲线抓不到这个错误。
+9. **几何插值必须先显影、后插值**：不能先双线性采样 neutral 再套非线性曲线；两者不交换。
+   `developed_working` 对四个源 texel 分别 `adjust_global`，再按 `geometry::apply_rgb` 同一权重混合。
+   锐化前导 `fs_develop` 始终用恒等几何。
+10. **只有 GPU 快速帧能做采样几何**：legacy、过渡帧、参照帧及 CPU 慢路已经把几何烘进像素，
+    必须传 `sampling_geometry=None`；否则会出现双重裁切/旋转。
 
 ## 4. 下一步建议顺序（改之前先量）
 
-1. **锐化**（显示域、局部卷积、单趟 compute）：掉出快速路的开关里最没有结构阻力的一项。
-2. **动态反差**（局部色调）：需要先把引导滤波搬到 compute，工作量中等，交互收益大。
-3. **几何（裁切/旋转）**：其实更适合放进**顶点/UV**而不是 compute —— 视口已经有一份矩阵，
-   可能只需要把「编辑后的输出尺寸」喂给 `Viewport`，不必逐像素重算。开工前先设计。
-4. **镜头校正**：重采样 + 两次插值，适合 compute；但它只影响 neutral 源（一次性），
-   收益是「换镜头参数不用整图重算」，优先级低于上面三项。
-5. **导出 GPU 化**：等 1–4 稳定后再谈，别先动。
+1. **镜头校正**：重采样 + 两次插值，适合 compute；但它只影响 neutral 源（一次性），
+   收益是「换镜头参数不用整图重算」。
+2. **重空间阶段的真机 GPU 时间线**：锐化/动态反差已在 GPU，先用 Windows fence/present 数据判断
+   是否还需要原分辨率可见块 + halo；不靠 1920 小图换时间。
+3. **导出 GPU 化**：交互稳定后再谈，别先动。
 
 ## 5. 怎么量
 
@@ -95,10 +98,14 @@
 - 纯 GPU 绘制成本：`cargo run -p raybend --example color-draw-cost`（`OffscreenRenderer::measure_draws`）。
 - 管线各阶段：`cargo run -p raybend --example develop-probe`（ms/MP 口径）。
 - 像素正确性：`cargo run -p raybend --example lut-offscreen`（CPU vs GPU 逐点对照）。
-- area 层链：`cargo run -p raybend --example editor-offscreen`（1/3/32 层、空/停用层、RGB 与独立通道曲线、LUT、域外值与设备恢复对照）。
+- area 层链与几何：`cargo run -p raybend --example editor-offscreen`（1/3/32 层、空/停用层、RGB 与独立通道曲线、LUT、域外值、设备恢复，以及裁切/90°/任意角/旋转+裁切 × 有无锐化对照）。
 
 ## 6. 变更日志
 
+- **2026-12-28**：确认几何上 GPU（`spike.wgsl::geometry_uv/developed_working` + 144B 图像 uniform），
+  `WorkingPreview` 不再因 crop/rotation 关闭快速路；8 组几何 × 有无锐化 CPU/GPU 对照最大差 **1/255**。
+  同批修复 LUT 最终链 Arc 语义复用、Working 帧 local-tone 被规范化清空的问题；规格与证据
+  `specs/editor-realtime-derived-consistency.md` / `.agents/implementations/2026-12-28_2215_editor-realtime-derived-consistency.md`。
 - **2026-10-31**：创意 LUT 上 GPU（`render/creative_lut.rs` + `spike.wgsl` + `gpu.rs`）；
   快速路判据去掉 `lut.is_none()`。此前只要启用 LUT，拖任何滑杆都是 CPU 全画幅重渲。
   离屏对照：CPU vs GPU 最大差 1/255（带 shaper 的样例 3/255），`examples/lut-offscreen.rs`。

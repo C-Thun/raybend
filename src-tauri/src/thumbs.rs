@@ -542,21 +542,12 @@ fn render_profile_cached_cancellable<R: Runtime>(
     }
 }
 
-/// **编辑总览**（2026-12）：编辑器左下那块导航缩图 —— 长边 640、JPEG、**不落盘**。
+/// **编辑总览的通用兜底**：编辑器左下导航缩图 —— 长边 640、JPEG、不落盘。
 ///
-/// 与 [`render_profile_cached`]（1920 占位）的区别就三条，每条都是为了让它跟得上大图：
-///
-/// * 档位 `SizeClass::Overview`（640），不是 1920（总览盒只有 ~252 CSS px）；
-/// * 像素源**优先相机内嵌预览**（`SizeClass::prefers_embedded`）—— 同一张 RAW，
-///   内嵌 50–80 ms，真解码 1267–1432 ms，而 `max_edge` 并不能省掉解码；
-///   内嵌图不够大时走真解码兜底。栈里**已冻结 V2 色彩**时保留完整 V2 路径
-///   （legacy 不支持这种栈），这一情形不承诺内嵌快路的延迟预算。
-/// * **一个缓存都不碰**：不读 `cache/full`、不写 `thumbs.db`、不进 `SourcesMemory`。
-///   前端 `ThumbQueue` 持有的 blob URL 就是它的缓存（崔总 2026-12：不与 browse 共用真缩图）。
-///
-/// 解码优先级用 `Normal` 而不是 `High`：总览**永远不该让主视口变慢** ——
-/// 内嵌预览那条路本来就只要几十毫秒，而万一落到真解码（没有够大的内嵌图），
-/// 它必须给编辑器的真帧让路。
+/// 正常编辑会话不经过这里：当前帧通过 `editor_derived_image` 同时提供 overview 与
+/// film thumb。这里只服务旧调用/兜底，仍必须使用真实编辑源与 V2 色彩；不得退回
+/// 相机内嵌 JPEG 再套栈，也不能声称它知道前端正在查看的命名 issue。
+/// 它不读 `cache/full`、不写 `thumbs.db`、不进 `SourcesMemory`。
 fn render_overview<R: Runtime>(app: &AppHandle<R>, path: &Path) -> Result<Vec<u8>, String> {
     // 编辑栈与看图同一份事实（当前 issue 选择 → latest 栈）；库外文件没有编辑。
     let asset = develop::resolve_asset(app, path);

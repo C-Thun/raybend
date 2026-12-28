@@ -133,9 +133,22 @@ pub fn resolve<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<Arc<Lut>, Str
 ///
 /// 一条链里同一支只会读一次文件；编辑器会话、缩略图批次各自持一份即可。
 /// 上限 16 支：面板里滚来滚去也不会无限长（超出就整批丢掉重建，换一次卡顿可忽略）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChainIdentity(Vec<(usize, u32)>);
+
+impl ChainIdentity {
+    fn from_layers(layers: &[LutChainLayer]) -> Self {
+        Self(layers.iter().map(|layer| {
+            (Arc::as_ptr(&layer.lut) as usize, layer.strength.to_bits())
+        }).collect())
+    }
+}
+
 #[derive(Default)]
 pub struct LutCache {
     entries: std::collections::HashMap<String, Arc<Lut>>,
+    /// 最终链也按语义身份缓存：仅缓存单支 Lut 不足以让 GPU 的 Arc 复用生效。
+    chain: Option<(ChainIdentity, Option<Arc<LutChain>>)>,
 }
 
 impl LutCache {
@@ -153,6 +166,18 @@ impl LutCache {
         }
         self.entries.insert(id.to_string(), Arc::clone(&lut));
         Ok(lut)
+    }
+    fn finish_chain(&mut self, mut resolved: Vec<LutChainLayer>) -> Option<Arc<LutChain>> {
+        resolved.retain(|layer| layer.strength.is_finite() && layer.strength > 0.0);
+        let identity = ChainIdentity::from_layers(&resolved);
+        if let Some((cached, chain)) = &self.chain
+            && *cached == identity
+        {
+            return chain.clone();
+        }
+        let chain = (!resolved.is_empty()).then(|| Arc::new(LutChain::new(resolved)));
+        self.chain = Some((identity, chain.clone()));
+        chain
     }
 }
 
@@ -207,7 +232,7 @@ pub fn resolve_chain<R: Runtime>(
             }
         }
     }
-    let chain = (!resolved.is_empty()).then(|| Arc::new(LutChain::new(resolved)));
+    let chain = cache.finish_chain(resolved);
     ResolvedChain { chain, missing }
 }
 
@@ -642,7 +667,29 @@ pub async fn lut_hide<R: Runtime>(app: AppHandle<R>, id: String) -> Result<LutLi
 
 #[cfg(test)]
 mod tests {
-    use super::{LutImportCancel, LutImportProgressDto, PROGRESS_THROTTLE, ProgressThrottle};
+    use super::{LutCache, LutImportCancel, LutImportProgressDto, PROGRESS_THROTTLE, ProgressThrottle};
+    use raybend::develop::lut::{Lut, LutChainLayer};
+    use std::sync::Arc;
+
+    fn lut() -> Arc<Lut> {
+        Arc::new(Lut::parse_cube(
+            "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+        ).expect("测试 LUT"))
+    }
+
+    #[test]
+    fn unchanged_chain_reuses_the_final_arc() {
+        let lut = lut();
+        let mut cache = LutCache::default();
+        let first = cache.finish_chain(vec![LutChainLayer { lut: Arc::clone(&lut), strength: 0.8 }])
+            .expect("非空链");
+        let second = cache.finish_chain(vec![LutChainLayer { lut: Arc::clone(&lut), strength: 0.8 }])
+            .expect("同一链");
+        assert!(Arc::ptr_eq(&first, &second), "普通参数 IPC 不得重建 LUT 图集");
+        let changed = cache.finish_chain(vec![LutChainLayer { lut, strength: 0.6 }])
+            .expect("强度变化");
+        assert!(!Arc::ptr_eq(&first, &changed));
+    }
 
     /// 前端按 `camelCase` 读字段（`done` / `total` / `current` / `imported` …）。
     /// 这条测试是**跨语言契约**：改了字段名或大小写，前端会静默读不到数。

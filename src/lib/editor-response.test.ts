@@ -30,9 +30,9 @@ function memoryStorage(initial?: string) {
   return { storage, values };
 }
 
-test("默认档是高（0.1s），两档间隔就是定好的那两个数", () => {
+test("默认档是帧级合并，低档保留 500ms 限流", () => {
   assert.equal(DEFAULT_EDITOR_RESPONSE_RATE, "high");
-  assert.equal(EDITOR_RESPONSE_INTERVAL_MS.high, 100);
+  assert.equal(EDITOR_RESPONSE_INTERVAL_MS.high, 0);
   assert.equal(EDITOR_RESPONSE_INTERVAL_MS.low, 500);
 });
 
@@ -49,7 +49,7 @@ test("设置档位会写回存储，并能被下一次读取", () => {
   const { storage, values } = memoryStorage();
   const store = createEditorResponseStore(storage);
   assert.equal(store.rate(), "high");
-  assert.equal(store.intervalMs(), 100);
+  assert.equal(store.intervalMs(), 0);
 
   store.setRate("low");
   assert.equal(store.rate(), "low");

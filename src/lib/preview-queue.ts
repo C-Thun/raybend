@@ -7,8 +7,9 @@
  * * 以前 `confirmEdit` 把它 await 在落库链里，于是「松手 → 落库 → 等十几秒」；
  *   连续调几根拉杆就排起一串重复渲染，定稿时 `await persistTail` 还要把它们等完
  *   （崔总 2026-10-10 报的「定稿生成近 1 分钟」的一半原因）；
- * * 现在：落库照旧（快，且必须等），预览**排队在后台**；同一时刻只渲染一张，
- *   排队中的请求只保留最后一次（中间状态没人会看）。
+ * * 现在：落库照旧（快，且必须等），预览在后台按内容身份调度；同内容单飞，
+ *   新内容立即成为当前任务，旧 Tauri 调用只在后台收尾，不阻塞 replacement。
+ *   被取代的等待者转交最新任务，不会提前 resolve。
  *
  * `after` 是**落库闸门**：预览读的是库里的当前栈，必须等这一笔 commit 落完再渲染，
  * 否则会拿旧栈渲染出一张过期预览。闸门失败（落库失败）时**跳过渲染**并照常 resolve ——
@@ -65,13 +66,15 @@ export function createPreviewQueue(deps: PreviewQueueDeps): PreviewQueue {
         // 落库失败：不做渲染（旧栈渲染等于写一张过期预览）
         return;
       }
-      if (disposed) return;
+      if (disposed || active !== job) return;
       try {
         await deps.run(job.path);
       } catch (error) {
-        deps.onError?.(error);
+        if (active === job) deps.onError?.(error);
       }
     })().finally(() => {
+      // 被 replacement 取代的旧调用只收尾，不清新 active、不提前放行旧等待者。
+      if (active !== job) return;
       running = false;
       active = null;
       for (const resolve of job.waiters) resolve();
@@ -87,10 +90,20 @@ export function createPreviewQueue(deps: PreviewQueueDeps): PreviewQueue {
        * 同一份内容的 confirm / 退出补刷可能撞上在飞任务：让新调用者等同一个，
        * 不再把一模一样的工作排到它后面。身份缺省时绝不按路径猜同内容。
        */
-      const running = active;
-      if (identity !== undefined && running?.path === path && running.identity === identity) {
+      const current = active;
+      if (identity !== undefined && current?.path === path && current.identity === identity) {
         deps.onDuplicate?.({ path, identity, where: "active" });
-        return new Promise<void>((resolve) => { running.waiters.push(resolve); });
+        return new Promise<void>((resolve) => { current.waiters.push(resolve); });
+      }
+      let inheritedWaiters: (() => void)[] = [];
+      if (current !== null && current.identity !== undefined && identity !== undefined
+        && (current.path !== path || current.identity !== identity)) {
+        // 新后端任务以 keep=new 取消旧 key；这里立即让 replacement 起步，
+        // 旧 Tauri 调用无法 Abort，只在后台收尾且不再拥有任何等待者。
+        inheritedWaiters = current.waiters;
+        current.waiters = [];
+        active = null;
+        running = false;
       }
       if (identity !== undefined && pending?.path === path && pending.identity === identity) {
         deps.onDuplicate?.({ path, identity, where: "pending" });
@@ -100,7 +113,7 @@ export function createPreviewQueue(deps: PreviewQueueDeps): PreviewQueue {
         pending = { path, after: gate, identity, waiters };
         return promise;
       }
-      const waiters = pending?.waiters ?? [];
+      const waiters = [...inheritedWaiters, ...(pending?.waiters ?? [])];
       const promise = new Promise<void>((resolve) => { waiters.push(resolve); });
       // 最新者优先：排队中的请求被后来的替换，等待者合并（都等下一次真正跑完）
       pending = { path, after: gate, identity, waiters };

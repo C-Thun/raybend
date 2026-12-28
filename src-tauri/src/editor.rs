@@ -519,6 +519,8 @@ enum RenderCommand {
     Present(PreparedPresentation),
     /// 高质量缓存已更新：用当前参数重出帧，结果仍经过任务号闸门。
     DenoiseReady,
+    /// 当前非交互帧的同源 overview / film thumb；主帧已经先投递。
+    Derived(DerivedResult),
     ConfirmTool(Sender<Result<EditGeometry, String>>),
     /// 结束会话（离开编辑器）
     Stop,
@@ -885,6 +887,8 @@ struct DevelopOutcome {
     develop_ms: f64,
     /// 松手后的直方图，与本帧像素来自同一次显影；拖动帧为 None。
     histogram: Option<crate::thumbs::HistogramDto>,
+    /// 主帧发送后再执行的同源小图请求；不随 RenderState 序列化。
+    derived_request: Option<DerivedRequest>,
     result: Result<DevelopedImage, String>,
 }
 
@@ -893,6 +897,115 @@ struct PreparedPresentation {
     reference: Option<(u64, Arc<RenderImage>)>,
     reference_base: Option<String>,
     reference_sequence: u64,
+}
+
+#[derive(Clone)]
+struct DerivedRecipe {
+    params: DevelopParams,
+    curves: CurveSet,
+    nr_method: NrMethod,
+    lens: Option<raybend::develop::lens::LensCorrection>,
+    lut: Option<Arc<raybend::develop::lut::LutChain>>,
+    geometry: Option<EditGeometry>,
+    areas: Option<Arc<raybend::develop::LayerStack>>,
+    weight: raybend::develop::PointWeightConfig,
+    denoise_backend: raybend::develop::denoise::DenoiseBackend,
+}
+
+impl DerivedRecipe {
+    fn from_job(job: &DevelopJob, params: DevelopParams) -> Self {
+        Self {
+            params,
+            curves: job.curves.clone(),
+            nr_method: job.nr_method,
+            lens: job.lens.clone(),
+            lut: job.lut.clone(),
+            geometry: job.geometry,
+            areas: job.areas.clone(),
+            weight: job.weight,
+            denoise_backend: job.denoise_backend,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum DerivedSource {
+    Working(Arc<raybend::develop::working::WorkingReferenceImage>),
+    Legacy(Arc<LinearImage>),
+}
+
+#[derive(Clone)]
+struct DerivedRequest {
+    meta: Arc<JobMeta>,
+    id: u64,
+    rev: u64,
+    path: String,
+    source: DerivedSource,
+    recipe: DerivedRecipe,
+}
+
+impl DerivedRequest {
+    fn new(job: &DevelopJob, params: DevelopParams, source: DerivedSource) -> Self {
+        Self {
+            meta: Arc::clone(&job.meta),
+            id: job.id,
+            rev: job.rev,
+            path: job.photo.clone().unwrap_or_default(),
+            source,
+            recipe: DerivedRecipe::from_job(job, params),
+        }
+    }
+
+    fn with_path(mut self, path: &str) -> Self {
+        self.path = path.to_string();
+        self
+    }
+
+    /// 派生必须跟主帧实际用过的降噪方式一致；High 缓存未就绪或失败时主帧回退 Fast。
+    fn with_nr_method(mut self, nr_method: NrMethod) -> Self {
+        self.recipe.nr_method = nr_method;
+        self
+    }
+}
+
+struct DerivedResult {
+    meta: Arc<JobMeta>,
+    id: u64,
+    rev: u64,
+    path: String,
+    images: Result<raybend::thumbnail::render::DevelopedDerivatives, String>,
+}
+
+const DERIVED_CACHE_LIMIT: usize = 8;
+
+struct DerivedEntry {
+    path: String,
+    revision: u64,
+    images: raybend::thumbnail::render::DevelopedDerivatives,
+}
+
+#[derive(Default)]
+struct DerivedStore {
+    entries: Mutex<std::collections::VecDeque<DerivedEntry>>,
+}
+
+impl DerivedStore {
+    fn insert(&self, path: String, revision: u64, images: raybend::thumbnail::render::DevelopedDerivatives) {
+        let mut entries = self.entries.lock().unwrap_or_else(|error| error.into_inner());
+        entries.retain(|entry| !(entry.path == path && entry.revision == revision));
+        entries.push_back(DerivedEntry { path, revision, images });
+        while entries.len() > DERIVED_CACHE_LIMIT { entries.pop_front(); }
+    }
+
+    fn get(&self, path: &str, revision: u64, size: &str) -> Option<Vec<u8>> {
+        let entries = self.entries.lock().unwrap_or_else(|error| error.into_inner());
+        let entry = entries.iter().rev().find(|entry| entry.path == path && entry.revision == revision)?;
+        match size {
+            "overview" => Some(entry.images.overview.clone()),
+            "grid" => Some(entry.images.grid.clone()),
+            _ => None,
+        }
+    }
 }
 
 /// 显影好的像素（RGBA8 由渲染线程扩；这里给 RGB8）。
@@ -905,6 +1018,8 @@ struct DevelopedImage {
     /// 与当前是哪一档无关（M3-W4 修「双击 1:1 变成预览图的 1:1」）。
     source_width: u32,
     source_height: u32,
+    /// Some = 源纹理仍是几何前像素，由 GPU 最终采样；None = 恒等或 CPU 已烘焙。
+    sampling_geometry: Option<EditGeometry>,
     original_width: u32,
     original_height: u32,
 }
@@ -996,6 +1111,9 @@ pub struct RenderState {
     pub develop_ms: Option<f64>,
     /// 最近一次**解码**耗时（毫秒；只有换照片那一次有值）
     pub decode_ms: Option<f64>,
+    /// 当前派生小图对应的照片与进程内序号；字节走 editor_derived_image。
+    pub derived_path: Option<String>,
+    pub derived_revision: u64,
     /// **图像像素 → 洞口内 CSS 像素**的仿射矩阵 `[a, b, c, d, e, f]`（覆盖层专用）。
     ///
     /// 覆盖层（裁切柄 / 旋转框 / 对比线 / 将来的蒙版）把子元素写成**图像像素坐标**，
@@ -1078,6 +1196,8 @@ pub struct EditorState {
     lens_cache: Arc<Mutex<Option<(LensCacheKey, Option<LensCorrection>)>>>,
     lut_cache: Arc<Mutex<crate::lut::LutCache>>,
     input_cache: Arc<Mutex<Option<Arc<working_editor::Input>>>>,
+    /// 当前编辑帧的 overview / film thumb 字节；RenderState 只发布其序号。
+    derived: Arc<DerivedStore>,
     /// 邻图预热（§4.6）的 key：新一次预热会把上一次还没开跑的撤掉。
     prefetch_keys: Mutex<Vec<String>>,
 }
@@ -1226,6 +1346,7 @@ pub async fn editor_bind_renderer<R: Runtime>(
     let thread_shared = shared.clone();
     let active_job: ActiveJob = Arc::new(Mutex::new(None));
     let thread_active_job = Arc::clone(&active_job);
+    let thread_derived = Arc::clone(&state.derived);
     let handle = std::thread::Builder::new()
         .name("editor-render".to_string())
         .spawn(move || {
@@ -1238,6 +1359,7 @@ pub async fn editor_bind_renderer<R: Runtime>(
                 initial_dpr,
                 session_id,
                 thread_active_job,
+                thread_derived,
             )
         })
         .map_err(|error| format!("起渲染线程失败：{error}"))?;
@@ -1836,6 +1958,24 @@ pub fn editor_render_state(state: State<'_, EditorState>) -> Result<RenderState,
     current_render_state(&state)
 }
 
+/// 当前编辑帧的同源 overview / film thumb。字节不经过 RenderState 轮询。
+#[tauri::command]
+pub fn editor_derived_image(
+    state: State<'_, EditorState>,
+    path: String,
+    revision: u64,
+    size: String,
+) -> Result<tauri::ipc::Response, String> {
+    if size != "overview" && size != "grid" {
+        return Err("派生小图只支持 overview / grid".into());
+    }
+    state
+        .derived
+        .get(&path, revision, &size)
+        .map(tauri::ipc::Response::new)
+        .ok_or_else(|| "这份派生小图已被更新或回收".to_string())
+}
+
 /// **覆盖层的实时变换**（拖 / 缩放照片时要跟着动的标记读它）。
 ///
 /// 为什么不复用 `editor_render_state`：那条要克隆整份状态（含直方图、事件历史），
@@ -2009,6 +2149,7 @@ fn supervisor_loop<R: Runtime>(
     dpr: f64,
     session_id: u64,
     active_job: ActiveJob,
+    derived: Arc<DerivedStore>,
 ) {
     let mut policy = RestartPolicy::default();
     loop {
@@ -2023,6 +2164,7 @@ fn supervisor_loop<R: Runtime>(
                 dpr,
                 session_id,
                 &active_job,
+                &derived,
             )
         }));
 
@@ -2084,6 +2226,7 @@ fn run_session<R: Runtime>(
     dpr: f64,
     session_id: u64,
     active_job: &ActiveJob,
+    derived: &Arc<DerivedStore>,
 ) -> SessionExit {
     let handles = match raw_handles(window) {
         Ok(handles) => handles,
@@ -2135,6 +2278,7 @@ fn run_session<R: Runtime>(
         &develop_sender,
         session_id,
         active_job,
+        derived,
     );
     drop(develop_sender); // 让显影线程看到通道关闭
     // 不 join 显影线程：RAW/CPU/驱动调用可能不可抢占，取消后让它在检查点自然收尾。
@@ -2174,6 +2318,7 @@ struct SessionParams {
     prefer_sooc: bool,
     reference_issue: Option<(Arc<ReferenceFrame>, i64)>,
     reference_sequence: u64,
+    derived: Arc<DerivedStore>,
 }
 
 impl SessionParams {
@@ -2247,6 +2392,7 @@ impl Default for SessionParams {
             prefer_sooc: true,
             reference_issue: None,
             reference_sequence: 0,
+            derived: Arc::new(DerivedStore::default()),
         }
     }
 }
@@ -2283,6 +2429,7 @@ fn session_loop(
     developer: &Sender<DevelopJob>,
     session_id: u64,
     active_job: &ActiveJob,
+    derived: &Arc<DerivedStore>,
 ) -> SessionExit {
     let mut dirty = true;
     let mut retry_delay = Duration::ZERO;
@@ -2291,6 +2438,7 @@ fn session_loop(
     let mut session = SessionParams {
         session_id,
         active_job: Arc::clone(active_job),
+        derived: Arc::clone(derived),
         ..Default::default()
     };
 
@@ -2592,6 +2740,7 @@ fn apply_command(
                         state.nr_error = None;
                     }
                     state.photo_path = Some(path.clone());
+                    state.derived_path = None;
                     state.decode = "loading".to_string();
                     state.decode_error = None;
                         state.as_shot_temperature = None;
@@ -2640,6 +2789,7 @@ fn apply_command(
                     // 抬任务号：在途的结果必须作废（否则它回来时又把这幅画上去）
                     *latest_job += 1;
                     state.photo_path = None;
+                    state.derived_path = None;
                     state.painted_path = None;
                     state.image = None;
                     state.original_image = None;
@@ -2819,12 +2969,42 @@ fn apply_command(
             let _ = reply.send(result);
             Ok(())
         }
+        RenderCommand::Derived(result) => {
+            if result.id != *latest_job || result.meta.cancelled() {
+                return Ok(());
+            }
+            let mut state = lock_state(shared);
+            if state.photo_path.as_deref() != Some(result.path.as_str()) {
+                return Ok(());
+            }
+            match result.images {
+                Ok(images) => {
+                    let revision = state.derived_revision.wrapping_add(1).max(1);
+                    session.derived.insert(result.path.clone(), revision, images);
+                    state.derived_revision = revision;
+                    state.derived_path = Some(result.path);
+                    log::debug!(
+                        "[editor] 派生小图发布 session={} job={} rev={} derived={}",
+                        result.meta.session_id, result.id, result.rev, revision
+                    );
+                }
+                Err(error) => {
+                    log::debug!(
+                        "[editor] 派生小图失败 session={} job={} rev={}：{}",
+                        result.meta.session_id, result.id, result.rev, error
+                    );
+                }
+            }
+            Ok(())
+        }
         RenderCommand::Developed(mut outcome) => {
             // Normalize legacy bytes once; retries keep the identical Arc and
             // never allocate another whole RGBA source while upload is pending.
             if let Ok(image)=&mut outcome.result {
                 let sharpen = image.pixels.sharpen();
-                if let Some((source,tone,gpu_lut))=image.pixels.render(image.width,image.height) {
+                if matches!(&image.pixels, DevelopedPixels::Legacy(_))
+                    && let Some((source,tone,gpu_lut))=image.pixels.render(image.width,image.height)
+                {
                     image.pixels=DevelopedPixels::Working(raybend::render::working_preview::PreparedWorkingFrame {image:source,tone,gpu_lut,sharpen,local_tone:None});
                 }
             }
@@ -2952,6 +3132,7 @@ fn apply_command(
                      * 几何必须原地不动 —— 否则「切到 1:1 要等全图算完」那段会跳一下。
                      */
                     let previous_size = context.viewport().image_size;
+                    context.set_sampling_geometry(image.sampling_geometry);
                     context.set_global_tone(tone);
                     // LUT 与影调同属「这一帧怎么算出来的」，必须在下一次上传/绘制之前装好。
                     context.set_creative_lut(gpu_lut);
@@ -3357,6 +3538,7 @@ fn present_transition(
             context.set_creative_lut(gpu_lut);
             context.set_local_tone(None).map_err(|error| format!("清除动态反差资源失败：{error}"))?;
             context.set_sharpen(None);
+            context.set_sampling_geometry(None);
             // 过渡帧：放大走线性采样（顺序要紧：先置开关，再上传重建绑定组）
             context.set_soft_preview(true);
             context.set_shared_image(render_image, source_size);
@@ -3604,6 +3786,102 @@ impl Drop for DevelopWatch {
     }
 }
 
+/// 主帧已经投递后，再生成当前帧的 overview / film thumb。
+/// 新参数会取消旧 meta；迟到结果还要经过渲染线程的 job/path 闸门。
+fn spawn_derived(request: DerivedRequest, commands: Sender<RenderCommand>) {
+    let spawn = std::thread::Builder::new()
+        .name("editor-derived".to_string())
+        .spawn(move || {
+            if request.meta.cancelled() { return; }
+            let images = render_derived(&request);
+            if request.meta.cancelled() { return; }
+            let _ = commands.send(RenderCommand::Derived(DerivedResult {
+                meta: Arc::clone(&request.meta),
+                id: request.id,
+                rev: request.rev,
+                path: request.path,
+                images,
+            }));
+        });
+    if let Err(error) = spawn {
+        log::warn!("[editor] 派生小图线程启动失败：{error}");
+    }
+}
+
+fn render_derived(
+    request: &DerivedRequest,
+) -> Result<raybend::thumbnail::render::DevelopedDerivatives, String> {
+    let cancel = || request.meta.cancelled();
+    match &request.source {
+        DerivedSource::Working(source) => raybend::thumbnail::render::working_derivatives(
+            source,
+            &request.recipe.params,
+            &request.recipe.curves,
+            request.recipe.nr_method,
+            request.recipe.lens.as_ref(),
+            request.recipe.lut.as_deref(),
+            request.recipe.geometry,
+            request.recipe.areas.as_deref(),
+            Some(&cancel),
+        )
+        .map_err(|error| error.to_string()),
+        DerivedSource::Legacy(source) => render_legacy_derived(source, &request.recipe, &cancel),
+    }
+}
+
+fn render_legacy_derived(
+    source: &LinearImage,
+    recipe: &DerivedRecipe,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Result<raybend::thumbnail::render::DevelopedDerivatives, String> {
+    let geometry = recipe.geometry.filter(|geometry| !geometry.is_identity());
+    let edge = raybend::thumbnail::render::source_input_edge(
+        raybend::thumbnail::SizeClass::Overview,
+        (source.width, source.height),
+        geometry,
+    )
+    .max(1);
+    let sample = source.downscaled_to(edge);
+    let plans = DevelopPlans::from_params(sample.width, sample.height, &recipe.params);
+    let mut correction = recipe.lens.clone().unwrap_or_else(|| {
+        LensCorrection::manual_only(sample.width, sample.height, plans.lens.manual)
+    });
+    correction.manual = plans.lens.manual;
+    let lens_map = LensMap::new(&correction);
+    let local_state = (plans.local_tone > 0.0).then(|| {
+        let chained = chain_image(&sample, &recipe.params);
+        LocalToneState::analyze(&chained, &LocalToneOpts::default())
+    });
+    let local = local_state.as_ref().map(|state| (state, plans.local_tone));
+    let stages = DevelopStages {
+        nr_method: recipe.nr_method,
+        lens: Some(&lens_map),
+        denoise: Some(&plans.denoise),
+        local_tone: local,
+        sharpen: Some(&plans.sharpen),
+        lut: recipe.lut.as_deref(),
+        areas: recipe.areas.as_deref(),
+        weight: recipe.weight,
+        denoise_backend: recipe.denoise_backend,
+        cancel: Some(cancel),
+    };
+    if cancel() { return Err("派生已取消".into()); }
+    let rgb = render_develop(&sample, &recipe.params, &recipe.curves, &stages);
+    if cancel() { return Err("派生已取消".into()); }
+    let (width, height, rgb) = match geometry {
+        Some(geometry) => raybend::develop::geometry::apply_rgb8(
+            (sample.width, sample.height),
+            &rgb,
+            geometry,
+        )
+        .ok_or_else(|| "派生几何不合法".to_string())?,
+        None => (sample.width, sample.height, rgb),
+    };
+    if cancel() { return Err("派生已取消".into()); }
+    raybend::thumbnail::render::developed_derivatives(width, height, rgb)
+        .map_err(|error| error.to_string())
+}
+
 /// **显影线程**：吃任务 → 解码/管线 → 把结果交回渲染线程。
 ///
 /// 每条任务都套 `catch_unwind`：管线里一次 panic 不许带走线程（`AGENTS.md` §7.9 同族教训 ——
@@ -3692,6 +3970,7 @@ fn develop_loop(receiver: Receiver<DevelopJob>, commands: Sender<RenderCommand>,
                     decode_ms: None,
                     develop_ms: 0.0,
                     histogram: None,
+                    derived_request: None,
                     meta: Arc::clone(&job.meta),
                     result: Err(format!(
                         "显影线程内部错误（已捕获，线程继续）：{}",
@@ -3711,7 +3990,8 @@ fn develop_loop(receiver: Receiver<DevelopJob>, commands: Sender<RenderCommand>,
             );
             continue;
         }
-        if let Some(outcome) = outcome {
+        if let Some(mut outcome) = outcome {
+            let derived = outcome.derived_request.take();
             log::debug!(
                 "[editor] 显影完成 session={} job={} rev={} develop={}ms total={}ms outcome={}",
                 outcome.meta.session_id,
@@ -3723,6 +4003,9 @@ fn develop_loop(receiver: Receiver<DevelopJob>, commands: Sender<RenderCommand>,
             );
             if commands.send(RenderCommand::Developed(outcome)).is_err() {
                 return; // 渲染线程走了
+            }
+            if let Some(request) = derived {
+                spawn_derived(request, commands.clone());
             }
         }
     }
@@ -3923,6 +4206,7 @@ fn run_develop_job(
                     decode_ms: Some(started.elapsed().as_secs_f64() * 1000.0),
                     develop_ms: 0.0,
                     histogram: None,
+                    derived_request: None,
                     meta: Arc::clone(&job.meta),
                     result: Err(error),
                 });
@@ -3962,6 +4246,7 @@ fn run_develop_job(
             decode_ms,
             develop_ms: 0.0,
             histogram: None,
+            derived_request: None,
             meta: Arc::clone(&job.meta),
             result: Err(error),
         });
@@ -4127,6 +4412,15 @@ fn run_develop_job(
         decode_ms,
         develop_ms,
         histogram: settled_histogram(&rgb, job.interactive),
+        derived_request: (!job.interactive).then(|| {
+            DerivedRequest::new(
+                job,
+                params.clone(),
+                DerivedSource::Legacy(Arc::clone(&entry.full)),
+            )
+            .with_path(&entry.path)
+            .with_nr_method(if high_image.is_some() { NrMethod::High } else { NrMethod::Fast })
+        }),
         meta: Arc::clone(&job.meta),
         result: Ok(DevelopedImage {
             width,
@@ -4135,6 +4429,7 @@ fn run_develop_job(
             // 逻辑尺寸 = 完整线性源（不是这一档的渲染尺寸）
             source_width,
             source_height,
+            sampling_geometry: None,
             original_width: entry.full.width,
             original_height: entry.full.height,
         }),
@@ -4268,6 +4563,7 @@ fn transition_outcome(
             decode_ms: None,
             develop_ms: 0.0,
             histogram: None,
+            derived_request: None,
             meta: Arc::clone(&job.meta),
             result: Ok(DevelopedImage {
                 width: pixels.width,
@@ -4275,6 +4571,7 @@ fn transition_outcome(
                 pixels: DevelopedPixels::Legacy(pixels.rgb),
                 source_width,
                 source_height,
+                sampling_geometry: None,
                 original_width,
                 original_height,
             }),
@@ -5640,5 +5937,26 @@ mod tests {
             first,
             source_dependency_signature(&raw.to_string_lossy(), Some(&sooc))
         );
+    }
+
+    #[test]
+    fn derived_store_is_scoped_by_path_revision_and_bounded() {
+        let store = DerivedStore::default();
+        for revision in 1..=9_u8 {
+            store.insert(
+                "a.raw".to_string(),
+                u64::from(revision),
+                raybend::thumbnail::render::DevelopedDerivatives {
+                    overview: vec![revision],
+                    grid: vec![revision + 100],
+                },
+            );
+        }
+        assert_eq!(store.get("a.raw", 1, "overview"), None, "超出 8 组要回收最旧项");
+        assert_eq!(store.get("a.raw", 9, "overview"), Some(vec![9]));
+        assert_eq!(store.get("a.raw", 9, "grid"), Some(vec![109]));
+        assert_eq!(store.get("b.raw", 9, "overview"), None, "不能跨照片串图");
+        assert_eq!(store.get("a.raw", 8, "overview"), Some(vec![8]));
+        assert_eq!(store.get("a.raw", 9, "full"), None);
     }
 }

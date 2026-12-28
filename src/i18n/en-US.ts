@@ -915,7 +915,7 @@ export const enUS: Record<MessageKey, string> = {
   "settings.editor.hints": "Hints",
   "settings.editor.hintsHint": "Show a short hint in the flow bar when pointing at something",
   "settings.editor.response.hint": "Minimum interval between preview updates while dragging; releasing the mouse always recomputes.",
-  "settings.editor.response.high": "High · 0.1s",
+  "settings.editor.response.high": "High · frame rate",
   "settings.editor.response.low": "Low · 0.5s",
   "settings.files.title": "Files",
   "settings.files.xmp.title": "Write XMP files",

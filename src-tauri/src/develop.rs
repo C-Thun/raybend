@@ -651,6 +651,8 @@ pub async fn develop_preview_refresh<R: Runtime>(
             crate::work::WorkScope::Global,
             crate::work::WorkScope::Editor,
         );
+        let prefix = format!("latest-preview:{}:{}:", asset.repository_id, asset.asset_id);
+        queue.cancel_prefix(scope, &prefix, Some(&key));
         let task_app = handle.clone();
         queue.run_scoped(crate::work::Priority::Warm, scope, key, move |token| {
             if token.cancelled() {

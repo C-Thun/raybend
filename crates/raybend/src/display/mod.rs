@@ -85,10 +85,8 @@ pub enum ImagePurpose {
     /// **编辑总览**（2026-12 加，崔总口径）：编辑器左下那块 ~250 CSS px 的导航缩图。
     ///
     /// 它**不是看图**，所以不参与「看图永远原图像素」（`AGENTS.md` §2.25）的口径；
-    /// 也**不读不写**任何磁盘缓存 —— 前端 `ThumbQueue` 的 blob URL 就是它的缓存。
-    /// 像素源优先用相机内嵌预览（见 `SizeClass::prefers_embedded`），因为总览要
-    /// 跟着拉杆走，而 RAW 真解码是 1300–1400 ms 起。
-    /// 栈里已冻结 V2 色彩时保留完整 V2 路径（legacy 不支持这种栈，正确性优先）。
+    /// 也**不读不写**任何磁盘缓存。编辑会话按 derivedRevision 提供当前真帧派生字节；
+    /// 通用渲染兜底仍走真实源/V2，不得用相机内嵌 JPEG 冒充 RAW 编辑基底。
     Overview,
 }
 
@@ -637,12 +635,12 @@ mod tests {
 
     /// 总览用途（2026-12）：落到自己的 640 小图档，**不是** `screen`（1920）。
     ///
-    /// 这一条守的是「总览又被改回 1920」——真机上那就是「大图变了、缩图还停着」几秒。
+    /// 这一条守的是「总览又被改回 1920」以及「拿内嵌 JPEG 冒充当前显影帧」。
     #[test]
     fn overview_purpose_renders_its_own_small_class() {
         assert_eq!(ImagePurpose::Overview.size_class(), SizeClass::Overview);
         assert_ne!(ImagePurpose::Overview.size_class(), SizeClass::Screen);
-        assert!(SizeClass::Overview.prefers_embedded());
+        assert!(!SizeClass::Overview.clamps_display_aspect());
     }
 
     #[test]

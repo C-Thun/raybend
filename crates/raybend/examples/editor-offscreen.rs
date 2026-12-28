@@ -775,6 +775,109 @@ fn check_area_layers() {
     assert!(max <= 2, "色盘额外层 CPU/GPU 最大差 {max}");
 }
 
+fn check_gpu_geometry() {
+    use raybend::develop::geometry::{CropRect, EditGeometry, largest_centered_rect};
+
+    println!("\n⑩ 确认几何（源像素显影 → GPU 几何 vs CPU 参照）：");
+    let (width, height) = (16, 12);
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            pixels.push([
+                x as f32 / (width - 1) as f32,
+                y as f32 / (height - 1) as f32,
+                ((x + y) as f32 / (width + height - 2) as f32),
+            ]);
+        }
+    }
+    let source = WorkingReferenceImage::from_working(
+        WorkingImage::from_linear_srgb(width, height, pixels).expect("几何工作源"),
+    )
+    .expect("几何参考源");
+    let cases = [
+        ("偏移裁切", EditGeometry {
+            rotation: 0.0,
+            crop: Some(CropRect { x: 0.2, y: 0.15, width: 0.6, height: 0.7 }),
+            crop_ratio: None,
+        }),
+        ("旋转 90°", EditGeometry { rotation: 90.0, crop: None, crop_ratio: None }),
+        ("任意旋转 23°", EditGeometry { rotation: 23.0, crop: None, crop_ratio: None }),
+        ("旋转 + 方形裁切", EditGeometry {
+            rotation: -17.0,
+            crop: Some(largest_centered_rect((width, height), -17.0, 1.0)),
+            crop_ratio: None,
+        }),
+    ];
+    for (label, geometry) in cases {
+        geometry.validate((width, height)).expect("几何夹具合法");
+        for sharpen in [false, true] {
+            let mut params = DevelopParams::from_values(
+                [("exposure".into(), 0.2), ("contrast".into(), 12.0), ("saturation".into(), 8.0)],
+                Some(5200.0),
+            )
+            .unwrap();
+            if sharpen {
+                params.set("sharpenAmount", 45.0).unwrap();
+                params.set("sharpenRadius", 35.0).unwrap();
+            }
+            let mut preview = WorkingPreview::new(source.clone());
+            let frame = preview
+                .render(0, &params, &CurveSet::identity(), NrMethod::Fast, None, None, Some(geometry), None)
+                .expect("几何 GPU 帧");
+            assert!(frame.tone.is_some(), "{label} 不得掉出快速路");
+            let developed = render_working_reference(
+                &source,
+                &WorkingTonePlan::new(&params, &CurveSet::identity()),
+                &DevelopStages {
+                    sharpen: frame.sharpen.as_ref(),
+                    ..Default::default()
+                },
+            )
+            .expect("几何前 CPU 显影");
+            let (out_w, out_h, flat) = raybend::develop::geometry::apply_rgb(
+                (width, height),
+                developed.as_view().rgb,
+                geometry,
+            )
+            .expect("CPU 几何");
+            let cpu_image = WorkingImage::from_flat(out_w, out_h, flat).expect("CPU 几何工作图");
+            let cpu: Vec<u8> = cpu_image
+                .to_rgb16_flat(&srgb_icc().expect("sRGB ICC"))
+                .expect("CPU 转 8bit")
+                .into_iter()
+                .map(|value| ((u32::from(value) + 128) / 257) as u8)
+                .collect();
+
+            let mut renderer = OffscreenRenderer::with_image(
+                None,
+                RenderImage::clone(&frame.image),
+                "geometry-offscreen",
+            )
+            .expect("几何离屏渲染器");
+            renderer.set_global_tone(frame.tone.clone());
+            renderer.set_sharpen(frame.sharpen);
+            renderer.set_sampling_geometry(Some(geometry));
+            let mut viewport = Viewport {
+                image_size: (out_w, out_h),
+                viewport_size: (out_w as f32, out_h as f32),
+                fit_mode: FitMode::OneToOne,
+                ..Default::default()
+            };
+            viewport.refit();
+            let gpu: Vec<u8> = renderer
+                .render(&viewport, (out_w, out_h))
+                .chunks(4)
+                .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+                .collect();
+            let max = gpu.iter().zip(cpu.iter()).fold(0_i32, |max, (a, b)| {
+                max.max((i32::from(*a) - i32::from(*b)).abs())
+            });
+            println!("  {label} · 锐化={sharpen} · {out_w}×{out_h} · max={max}");
+            assert!(max <= 2, "{label} / 锐化={sharpen} CPU/GPU 最大差 {max}");
+        }
+    }
+}
+
 fn main() -> Result<(), String> {
     let out_dir: PathBuf = std::env::args()
         .nth(1)
@@ -973,6 +1076,7 @@ fn main() -> Result<(), String> {
     }
     save_png(&out_dir.join("04-logical-size.png"), &downscaled, size.0, size.1)?;
     renderer.set_image(make_photo()); // 还原，别把状态留给后来的人
+    check_gpu_geometry();
     check_area_layers();
     check_gpu_sharpen();
     check_sharpen_reuse();

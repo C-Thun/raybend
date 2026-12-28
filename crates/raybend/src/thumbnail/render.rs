@@ -205,13 +205,11 @@ pub enum SizeClass {
     Full,
     /// **编辑左下的总览缩图**（长边 [`OVERVIEW_LONG_EDGE`]）。
     ///
-    /// 只服务编辑器那一块 ~250 CSS px 的导航框（崔总 2026-12：那只是编辑时的缩图，
-    /// 不需要 browser 那两档真缩图）。三条与别档不同：
-    /// * **优先用相机内嵌预览当像素源**（见 [`SizeClass::prefers_embedded`]）——
-    ///   RAW 真解码是 1300–1400 ms 起，而缩图要跟着拉杆走；
-    ///   内嵌图不够大时允许真解码兜底，不强行交出一张 160×120 的小图。
-    /// * **不落任何磁盘缓存**（调用方直接拿字节就丢），所以 `render_sig` 只是占位；
+    /// 只服务编辑器那一块 ~250 CSS px 的导航框。两条与别档不同：
+    /// * **不落任何磁盘缓存**（编辑会话按 derivedRevision 直接提供字节）；
     /// * **不参与 3:1 展示截取**（同 `Screen`：总览要看整张）。
+    ///
+    /// 像素必须来自真实编辑源/当前显影帧，不能使用机内显影 JPEG 充当 RAW 底。
     Overview,
 }
 
@@ -263,23 +261,10 @@ impl SizeClass {
     /// 这一档要不要按 [`MAX_DISPLAY_ASPECT`] 夹取？
     ///
     /// 只有缩略图档夹取；看图档（含真身、总览）保持原始比例。
-    ///
-    /// ⚠️ **不要拿它当「能不能走内嵌预览」的判据**（那是 [`Self::prefers_embedded`]）：
-    /// 3:1 截取是**版式**需求，用不用相机内嵌图是**代价**需求，两件事。
+    /// Grid 的内嵌快路还必须同时满足「没有编辑」，由 `should_use_embedded_preview` 判定。
     #[must_use]
     pub const fn clamps_display_aspect(self) -> bool {
         matches!(self, Self::Grid)
-    }
-
-    /// **优先用相机内嵌预览当像素源**（有够大的就一定用它，不再真解码）。
-    ///
-    /// 只有总览档为真。理由（崔总 2026-12）：总览是跟着拉杆走的导航缩图，
-    /// 要的是「马上看到」，不是画质。实测：内嵌预览解码 50–80 ms，
-    /// RAW 真解码 1267–1432 ms（20MP），而 `max_edge` 只影响最后那次缩放 ——
-    /// 想要小图并不能省掉解码，只有走内嵌图才能。
-    #[must_use]
-    pub const fn prefers_embedded(self) -> bool {
-        matches!(self, Self::Overview)
     }
 
     /// 真身档（不缩放、不许用内嵌预览充数）。
@@ -359,6 +344,14 @@ pub struct Thumb {
     pub height: u32,
     /// 是不是占位图（RAW 等）—— UI 可以据此加个角标。
     pub placeholder: bool,
+}
+
+/// 编辑器当前帧的两种小图：左下 overview 与当前 film thumb。
+/// 两者必须从同一个已显影 sRGB master 编码，禁止各自再取源或套编辑栈。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevelopedDerivatives {
+    pub overview: Vec<u8>,
+    pub grid: Vec<u8>,
 }
 
 /// **解码一个文件**（不缩放、不编码）——整仓唯一一份「文件 → 源像素 + 方向」的实现。
@@ -566,24 +559,15 @@ fn render_file_impl(
      * 生效色彩状态：栈里冻结的那份优先，没有就自动解析合成一份（只进程内用，不落库）。
      * 合成失败（未标记位图要求指定输入 / 含透明通道 / RAW 拿不到相机矩阵）→ 回 legacy。
      *
-     * **总览档例外**（2026-12 评审修）：没有冻结色彩时**不为它自动合成 V2 状态**。
-     * 否则 `decode_working_source` 会先做 RAW 全尺寸 f32 解码，后面的
-     * `should_use_embedded_preview` 根本轮不到执行 —— 新加的快路形同虚设。
-     * 总览本来就是近似的导航缩图，走下面的 8bit 准线性路径即可。
-     *
-     * 栈里**已经冻结** V2 色彩时不能这么省：legacy `render_linear` 会明确拒绝
-     * 这种栈。此时保留完整 V2 路径（正确性优先，慢一次）；不能拿内嵌 JPEG
-     * 冒充 RAW 相机矩阵输入。
+     * Overview 也不例外：它必须和主视口使用同一真实源与 V2 口径。2026-12 曾为了
+     * 内嵌 JPEG 快路跳过这里的自动 V2，结果是把机内显影 JPEG 当 RAW 底再套一次栈，
+     * 颜色与主视口必然不同。编辑会话现在从当前真帧派生小图，不再用这种近似换速度。
      */
-    let effective = should_resolve_working_color(size, edit)
-        .then(|| {
-            crate::color::input::effective_color_or_frozen(
-                path,
-                edit.and_then(|stack| stack.color.as_ref()),
-                defaults,
-            )
-        })
-        .flatten();
+    let effective = crate::color::input::effective_color_or_frozen(
+        path,
+        edit.and_then(|stack| stack.color.as_ref()),
+        defaults,
+    );
     if let Some(color) = effective {
         let stack = edit.cloned().unwrap_or_default();
         let mut clock = RenderClock::new();
@@ -745,7 +729,7 @@ fn geometry_input_edge(
 /// * 网格 / 胶片带的 3:1 展示夹取（[`display_aspect_scale`]，1:10 的图截完只剩 1/3.3）。
 ///
 /// 最后仍由 `encode` 在小图上截取并收至请求的档位（RAW 与 V2 共用这个口径）。
-fn source_input_edge(
+pub fn source_input_edge(
     size: SizeClass,
     source: (u32, u32),
     geometry: Option<crate::develop::geometry::EditGeometry>,
@@ -780,39 +764,12 @@ fn decode_raw_linear(
     )
 }
 
-/// **要不要解析 / 合成 V2 工作域色彩状态？**
-///
-/// 总览档没有冻结色彩时**不要**：自动合成会把 RAW 引进 `decode_working_source`
-/// 的全尺寸 f32 解码，从而绕过它自己的内嵌预览快路（2026-12 评审发现）。
-/// 冻结了 V2 色彩的总览仍必须走 V2 —— legacy 不能也不该假装支持它。
-fn should_resolve_working_color(size: SizeClass, edit: Option<&DevelopStack>) -> bool {
-    edit.is_some_and(|stack| stack.color.is_some()) || !size.prefers_embedded()
-}
-
 /// **RAW 要不要走「相机内嵌预览」快路？**
 ///
-/// 抽成函数是为了**可测**：`render_raw_file` 自己不好造 RAW 夹具，而这条判据恰恰是
-/// 2026-12 这次改动的核心（总览要绕过 1300–1400 ms 的真解码）。
-///
-/// 两档各自的条件：
-/// * `Overview`：**不看有没有编辑**，有就用（`prefers_embedded`）—— 近似即用；
-/// * `Grid`：没编辑才用 —— 有编辑必须真解码，否则「编辑过的图与没编辑的图一样」。
-///
-/// `Screen` / `Full` 永远不用（看图的像素不能是机内 JPEG）。
+/// 只有**未编辑 Grid** 可以：那里显示的是原始源缩略图，不套编辑栈。
+/// Overview 必须走真实源/V2 路径；机内 JPEG 与线性 RAW 不是同一种编辑基底。
 fn should_use_embedded_preview(size: SizeClass, edit: Option<&DevelopStack>) -> bool {
-    size.prefers_embedded()
-        || (size.clamps_display_aspect() && edit.is_none_or(DevelopStack::is_empty))
-}
-
-/// 内嵌快路用哪一种解码请求。
-///
-/// 总览必须允许「内嵌图不够大 → 真解码」；网格档则保持强制内嵌（不为一张格子真解码）。
-fn embedded_fast_spec(size: SizeClass, want: u32) -> DecodeSpec {
-    if size.prefers_embedded() {
-        DecodeSpec::thumb(want)
-    } else {
-        DecodeSpec::embedded_preview(want)
-    }
+    size.clamps_display_aspect() && edit.is_none_or(DevelopStack::is_empty)
 }
 
 /// RAW 的渲染（= [`decode_raw_file`] + 编码）。
@@ -828,30 +785,12 @@ fn render_raw_file(
         .ok()
         .map(|meta| (meta.width, meta.height))
         .unwrap_or((1, 1));
-    /*
-     * **内嵌预览快路**（取源代价的第一档）：
-     *
-     * * `Grid`（网格/胶片带）：没编辑过才走 —— 有编辑必须真解码去马赛克，
-     *   否则「编辑过的图与没编辑的图长得一样」；
-     * * `Overview`（编辑总览，2026-12）：**有编辑也走**（`prefers_embedded`）。
-     *   总览是跟着拉杆走的导航缩图，画质可以让步；代价差两个数量级
-     *   （内嵌 50–80 ms vs 真解码 1267–1432 ms，而 `max_edge` 并不能省掉解码）。
-     *
-     * 内嵌图不够大时：总览的 `DecodeSpec::thumb` 会让 worker 直接真解码兜底；
-     * 网格档仍是强制内嵌（宁可小，也不为一张格子付真解码）。
-     */
+    /* 只有未编辑 Grid 使用内嵌预览；Overview 必须走下面的真实源显影。 */
     let embedded_ok = should_use_embedded_preview(size, edit);
     if embedded_ok {
         let want = source_input_edge(size, source_size, edit.and_then(|stack| stack.geometry)).max(1);
-        /*
-         * 总览用 `DecodeSpec::thumb`（`embedded_only = false`）：有**够大的**内嵌图就用，
-         * 没有就让 worker 真解码兜底。不能用 `embedded_preview`（强制内嵌）——
-         * 那会把相机里 160×120 的小图也当成果交回来，永远走不到真解码。
-         */
-        let spec = embedded_fast_spec(size, want);
-        if let Some(decoded) = decode_raw_file(path, spec, options.decode_priority)? {
-            // `edit` 要给下去：`prepare_pixels` 会在 8bit 准线性域里套显影栈（同 JPG 那条路）
-            return encode_with_format(decoded.image, size, decoded.orientation, false, edit, lens, options.format).map(Some);
+        if let Some(decoded) = decode_raw_file(path, DecodeSpec::embedded_preview(want), options.decode_priority)? {
+            return encode_with_format(decoded.image, size, decoded.orientation, false, None, lens, options.format).map(Some);
         }
     }
     if size.is_full() {
@@ -992,6 +931,88 @@ pub fn render_preview_or_else(
         return Ok(Some(thumb));
     }
     fallback()
+}
+
+/// 从**已经显影完成**的 RGB8 成片派生编辑器 overview 与当前 film thumb。
+///
+/// 输入必须已经包含方向、完整编辑栈和几何；这里只做一次 640 master 缩放，
+/// 再从该 master 分别编码 640 JPEG 与 384 AVIF。任何 `edit` 都不再传入，
+/// 从结构上杜绝双重应用与两张小图各跑一条管线。
+pub fn developed_derivatives(
+    width: u32,
+    height: u32,
+    rgb: Vec<u8>,
+) -> Result<DevelopedDerivatives> {
+    let image = image::RgbImage::from_raw(width, height, rgb)
+        .ok_or_else(|| Error::Unsupported("已显影小图的像素长度与尺寸不符".into()))?;
+    let master = prepare_pixels(
+        DynamicImage::ImageRgb8(image),
+        SizeClass::Overview,
+        None,
+        None,
+        None,
+        None,
+    )?;
+    let overview = thumb_from_pixels(&master, SizeClass::Overview, EncodeFormat::Jpeg)?;
+    let grid_pixels = prepare_pixels(
+        DynamicImage::ImageRgb8(master),
+        SizeClass::Grid,
+        None,
+        None,
+        None,
+        None,
+    )?;
+    let grid = thumb_from_pixels(&grid_pixels, SizeClass::Grid, EncodeFormat::Avif)?;
+    Ok(DevelopedDerivatives { overview: overview.data, grid: grid.data })
+}
+
+/// V2 编辑会话的小图派生：复用会话已解码工作源，在 640 级输入上跑同一参照管线。
+/// 不读文件、不查库、不创建另一份色彩状态；几何与 area 都使用当前 job 的值。
+#[allow(clippy::too_many_arguments)]
+pub fn working_derivatives(
+    source: &crate::develop::working::WorkingReferenceImage,
+    params: &crate::develop::DevelopParams,
+    curves: &crate::develop::CurveSet,
+    nr_method: crate::develop::denoise::NrMethod,
+    lens: Option<&crate::develop::lens::LensCorrection>,
+    lut: Option<&crate::develop::lut::LutChain>,
+    geometry: Option<crate::develop::geometry::EditGeometry>,
+    areas: Option<&crate::develop::LayerStack>,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<DevelopedDerivatives> {
+    let geometry = geometry.filter(|geometry| !geometry.is_identity());
+    let edge = source_input_edge(
+        SizeClass::Overview,
+        (source.width, source.height),
+        geometry,
+    )
+    .max(1);
+    let sample = source.downscaled_to(edge);
+    let image = crate::display::output::render_working_params_with_local_tone(
+        &sample,
+        params,
+        curves,
+        nr_method,
+        lens,
+        lut,
+        geometry,
+        SizeClass::Overview.long_edge(),
+        areas,
+        None,
+        cancel,
+    )?;
+    if cancel.is_some_and(|cancelled| cancelled()) {
+        return Err(Error::Unsupported("派生已取消".into()));
+    }
+    let (width, height) = image.dimensions();
+    let target = crate::color::icc::srgb_icc().map_err(|e| Error::Unsupported(e.to_string()))?;
+    let rgb = image
+        .to_rgb16_flat(&target)
+        .map_err(|e| Error::Unsupported(e.to_string()))?
+        .into_iter()
+        .map(|value| ((u32::from(value) + 128) / 257) as u8)
+        .collect();
+    developed_derivatives(width, height, rgb)
 }
 
 /// 从内存渲染（可带编辑栈）—— [`render_bytes`] 的完整形态。
@@ -1606,75 +1627,28 @@ mod tests {
         }
         assert_eq!(SizeClass::parse(""), None);
         assert_eq!(SizeClass::parse("不认识的档"), None);
-        /*
-         * 两档的“夹取显示比例”与“优不优先用内嵌预览”是**两件事**（2026-12 拆开）：
-         * 总览要整张（不夹），但价最便宜（用内嵌预览）。
-         */
         assert!(SizeClass::Grid.clamps_display_aspect());
         assert!(!SizeClass::Overview.clamps_display_aspect());
-        assert!(SizeClass::Overview.prefers_embedded());
-        assert!(!SizeClass::Grid.prefers_embedded());
-        assert!(!SizeClass::Screen.prefers_embedded());
-        assert!(!SizeClass::Full.prefers_embedded());
+        assert!(!SizeClass::Screen.clamps_display_aspect());
+        assert!(!SizeClass::Full.clamps_display_aspect());
         assert_ne!(render_sig(SizeClass::Overview), render_sig(SizeClass::Grid));
         assert_ne!(render_sig(SizeClass::Overview), render_sig(SizeClass::Screen));
     }
 
-    /// **内嵌预览快路的判据**（2026-12 的核心）：总览档用编辑也要走内嵌。
-    ///
-    /// 为什么要这条测试：真机上「缩图慢好几秒」的根因就是这里 —— 以前只要
-    /// 有编辑栈就一律真解码（1267–1432 ms），而总览只需要一张 ~250 CSS px 的导航缩图。
+    /// Overview 不再拥有内嵌 JPEG 快路；只有未编辑 Grid 可以使用机内预览。
     #[test]
-    fn overview_uses_the_embedded_preview_even_with_edits() {
+    fn overview_never_uses_the_embedded_preview_as_an_edit_base() {
         let mut edited = DevelopStack::default();
         edited.params.insert("exposure".into(), 0.5);
-        assert!(!edited.is_empty(), "夹具要是真的编辑过的栈");
         let empty = DevelopStack::default();
 
-        // 总览：有没有编辑都用内嵌（这是本次修的东西）
-        assert!(should_use_embedded_preview(SizeClass::Overview, Some(&edited)));
-        assert!(should_use_embedded_preview(SizeClass::Overview, Some(&empty)));
-        assert!(should_use_embedded_preview(SizeClass::Overview, None));
-
-        // 网格档不变：没编辑才用（否则“编辑过的图与没编辑的图长得一样”）
+        assert!(!should_use_embedded_preview(SizeClass::Overview, Some(&edited)));
+        assert!(!should_use_embedded_preview(SizeClass::Overview, Some(&empty)));
+        assert!(!should_use_embedded_preview(SizeClass::Overview, None));
         assert!(should_use_embedded_preview(SizeClass::Grid, Some(&empty)));
         assert!(!should_use_embedded_preview(SizeClass::Grid, Some(&edited)));
-
-        // 看图两档永远不用（像素不能是机内 JPEG）
         assert!(!should_use_embedded_preview(SizeClass::Screen, None));
         assert!(!should_use_embedded_preview(SizeClass::Full, None));
-
-        /*
-         * 总览的内嵌快路**必须允许真解码兜底**：`embedded_only = false`。
-         * 否则相机里 160×120 的小内嵌图也会被直接交回来（`pick_embedded`
-         * 在 embedded_only 下不看 75% 下限），“没有够大的内嵌图”就永远不发生。
-         */
-        let overview_spec = embedded_fast_spec(SizeClass::Overview, 1280);
-        assert!(overview_spec.allow_preview);
-        assert!(!overview_spec.embedded_only);
-        assert_eq!(overview_spec.max_edge, Some(1280));
-        // 网格档的既有口径不变：只读内嵌，绝不为一张格子真解码。
-        assert!(embedded_fast_spec(SizeClass::Grid, 384).embedded_only);
-    }
-
-    /// 总览的近似快路不能被前面的「自动 V2 色彩合成」抢跑（2026-12 评审修）。
-    ///
-    /// 自动合成在 RAW 上会直接走全尺寸 f32 解码，后面的内嵌判据根本没机会执行；
-    /// 但**用户已冻结的 V2 色彩**必须保留完整 V2 路径，legacy 不能冒充支持它。
-    #[test]
-    fn overview_skips_automatic_v2_but_keeps_frozen_v2() {
-        let empty = DevelopStack::default();
-        let frozen = DevelopStack {
-            color: Some(crate::color::PhotoColorState::new_pipeline(
-                crate::color::SourceColor::TaggedSrgb,
-            )),
-            ..DevelopStack::default()
-        };
-        assert!(!should_resolve_working_color(SizeClass::Overview, None));
-        assert!(!should_resolve_working_color(SizeClass::Overview, Some(&empty)));
-        assert!(should_resolve_working_color(SizeClass::Overview, Some(&frozen)));
-        assert!(should_resolve_working_color(SizeClass::Screen, None));
-        assert!(should_resolve_working_color(SizeClass::Grid, None));
     }
 
     /// 总览档的**端到端形状**：长边 640、JPEG 字节、且真的套上了编辑栈。
@@ -1703,6 +1677,36 @@ mod tests {
             edited.data, plain.data,
             "编辑必须真的作用到总览像素上（否则总览会一直显示未编辑的样子）"
         );
+    }
+
+    #[test]
+    fn editor_derivatives_use_one_developed_master() {
+        let mut rgb = Vec::with_capacity(1280 * 960 * 3);
+        for y in 0..960 {
+            for x in 0..1280 {
+                // 中性渐变：这条测试守同源，不把 JPEG/AVIF 的彩色有损编码差混进来。
+                let value = ((x + y) * 255 / (1279 + 959)) as u8;
+                rgb.extend_from_slice(&[value, value, value]);
+            }
+        }
+        let pair = developed_derivatives(1280, 960, rgb).expect("同一 master 派生");
+        assert_eq!(&pair.overview[..2], &[0xff, 0xd8]);
+        assert!(is_valid_avif(&pair.grid));
+        let overview = image::load_from_memory(&pair.overview).expect("overview JPEG");
+        let grid = image::load_from_memory(&pair.grid).expect("film AVIF");
+        assert_eq!((overview.width(), overview.height()), (640, 480));
+        assert_eq!((grid.width(), grid.height()), (384, 288));
+        // 同一位置的颜色只能有编码/缩放误差，不能再套一次曝光或换机内 JPEG 底。
+        let overview_rgb = overview.to_rgb8();
+        let grid_rgb = grid.to_rgb8();
+        let a = overview_rgb.get_pixel(320, 240).0;
+        let b = grid_rgb.get_pixel(192, 120).0;
+        for channel in 0..3 {
+            assert!(
+                (i16::from(a[channel]) - i16::from(b[channel])).abs() <= 8,
+                "同一 master 的中心像素不应漂成另一套颜色：overview={a:?} grid={b:?}"
+            );
+        }
     }
 
     /// **真身档不许缩**（2026-10-11 崔总口径：「禁止再出现拿假图来充看图界面的功能」）：

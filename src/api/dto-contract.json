@@ -372,6 +372,8 @@
     "decodeError",
     "decodeMs",
     "developMs",
+    "derivedPath",
+    "derivedRevision",
     "dpr",
     "drawnFrames",
     "fitMode",

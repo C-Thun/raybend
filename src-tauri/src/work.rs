@@ -502,6 +502,34 @@ impl WorkQueue {
         found
     }
 
+    /// 新 revision 取代同前缀旧任务。仅解除指定 scope 的兴趣；前台共享任务继续执行。
+    /// 返回真正被取消（已无其它兴趣者）的任务数。
+    pub fn cancel_prefix(
+        &self,
+        scope: WorkScope,
+        prefix: &str,
+        keep: Option<&str>,
+    ) -> usize {
+        let mut inner = self.inner.0.lock().unwrap_or_else(|error| error.into_inner());
+        let mut cancelled = 0usize;
+        for (key, inflight) in inner.inflight.iter_mut() {
+            if !key.starts_with(prefix) || keep == Some(key.as_str()) {
+                continue;
+            }
+            if !inflight.interests.remove(&scope) {
+                continue;
+            }
+            if inflight.interests.is_empty() {
+                inflight.token.cancel();
+                cancelled += 1;
+                log::debug!("[work] 新 revision 取消旧任务 key={key} scope={scope:?}");
+            }
+        }
+        drop(inner);
+        if cancelled > 0 { self.inner.1.notify_all(); }
+        cancelled
+    }
+
     pub fn cancel_scope(&self, scope: WorkScope) {
         let Some(scope_token) = self.scope_token(scope) else {
             return;
@@ -1015,6 +1043,48 @@ mod tests {
             .recv_timeout(Duration::from_secs(3))
             .expect("同 key 的新请求必须真的重新执行");
         done_rx.recv_timeout(Duration::from_secs(3)).expect("旧任务收尾");
+        wait_until(|| {
+            let (queued, inflight) = queue.stats();
+            queued == 0 && inflight == 0
+        });
+    }
+
+    #[test]
+    fn prefix_supersede_cancels_only_old_revisions() {
+        let queue = WorkQueue::new(1);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        queue.spawn(Priority::Batch, "block-prefix", move |_| {
+            entered_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(3)).expect("阻塞任务开始");
+        let old = queue.spawn_scoped(
+            Priority::Warm,
+            WorkScope::Editor(12),
+            "latest-preview:r:7:old",
+            |_| {},
+        ).expect("旧 revision 入队");
+        let latest = queue.spawn_scoped(
+            Priority::Warm,
+            WorkScope::Editor(12),
+            "latest-preview:r:7:new",
+            |_| {},
+        ).expect("新 revision 入队");
+        let other = queue.spawn_scoped(
+            Priority::Warm,
+            WorkScope::Editor(12),
+            "latest-preview:r:8:other",
+            |_| {},
+        ).expect("其它资产入队");
+        assert_eq!(
+            queue.cancel_prefix(WorkScope::Editor(12), "latest-preview:r:7:", Some("latest-preview:r:7:new")),
+            1,
+        );
+        assert!(old.cancelled());
+        assert!(!latest.cancelled());
+        assert!(!other.cancelled());
+        release_tx.send(()).unwrap();
         wait_until(|| {
             let (queued, inflight) = queue.stats();
             queued == 0 && inflight == 0

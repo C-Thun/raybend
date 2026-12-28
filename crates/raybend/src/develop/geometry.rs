@@ -150,7 +150,7 @@ impl EditGeometry {
     }
 }
 
-fn sin_cos_degrees(rotation: f32) -> (f32, f32) {
+pub(crate) fn sin_cos_degrees(rotation: f32) -> (f32, f32) {
     let quarter = (rotation / 90.0).round();
     if (rotation - quarter * 90.0).abs() < 1e-5 {
         match (quarter as i32).rem_euclid(4) {

@@ -28,6 +28,12 @@ struct Uniforms {
      * 纹理只是当前清晰度，UV 仍是 0..1，拉伸与否由这个尺寸决定。
      */
     image_size: vec4<f32>,
+    /// 原图纹理尺寸；几何采样与输出画幅分开，不能拿裁切后的尺寸当源尺寸。
+    source_size: vec4<f32>,
+    /// 旋转后水平裁切框 `(x, y, width, height)`，按原图宽高归一化。
+    geometry_crop: vec4<f32>,
+    /// `(sin, cos, enabled, 0)`；enabled=0 时保持既有采样路径逐位不变。
+    geometry_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -103,6 +109,8 @@ struct CreativeLut {
 @group(0) @binding(5) var lut_cube: texture_3d<f32>;
 @group(0) @binding(6) var lut_shaper: texture_2d_array<f32>;
 @group(0) @binding(7) var lut_sampler: sampler;
+/// 旋转/裁切始终需要双线性；不能沿用 1:1 原图的最近邻放大采样器。
+@group(0) @binding(8) var geometry_sampler: sampler;
 
 fn signed_encode(value: f32) -> f32 {
     let v = abs(value);
@@ -579,6 +587,66 @@ fn screen_color(working: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(trc_channel(linear.r, 0u), trc_channel(linear.g, 1u), trc_channel(linear.b, 2u));
 }
 
+fn geometry_uv(uv: vec2<f32>) -> vec2<f32> {
+    if uniforms.geometry_params.z < 0.5 { return uv; }
+    let source = uniforms.source_size.xy;
+    let crop = uniforms.geometry_crop;
+    // 与 develop/geometry.rs::apply_rgb 同一逆映射；uv 已位于输出像素中心。
+    let frame = vec2<f32>(
+        (crop.x + crop.z * uv.x - 0.5) * source.x,
+        (crop.y + crop.w * uv.y - 0.5) * source.y,
+    );
+    let sine = uniforms.geometry_params.x;
+    let cosine = uniforms.geometry_params.y;
+    let center = vec2<f32>(
+        frame.x * cosine + frame.y * sine + source.x * 0.5,
+        -frame.x * sine + frame.y * cosine + source.y * 0.5,
+    );
+    let low = vec2<f32>(0.5) / source;
+    let high = (source - vec2<f32>(0.5)) / source;
+    return clamp(center / source, low, high);
+}
+
+fn sample_source(uv: vec2<f32>) -> vec4<f32> {
+    if uniforms.geometry_params.z < 0.5 {
+        return textureSample(image, image_sampler, uv);
+    }
+    return textureSample(image, geometry_sampler, geometry_uv(uv));
+}
+
+fn adjusted_source_texel(
+    texel: vec2<i32>,
+    tone_on: bool,
+) -> vec3<f32> {
+    let source = vec2<i32>(uniforms.source_size.xy);
+    let bounded = clamp(texel, vec2<i32>(0), source - vec2<i32>(1));
+    let uv = (vec2<f32>(bounded) + vec2<f32>(0.5)) / uniforms.source_size.xy;
+    // 关键顺序：先在每个源像素上显影，再做几何双线性；非线性曲线与插值不交换。
+    return adjust_global(textureLoad(image, bounded, 0).rgb, tone_on, uv);
+}
+
+fn developed_working(uv: vec2<f32>, tone_on: bool) -> vec3<f32> {
+    if uniforms.geometry_params.z < 0.5 {
+        return adjust_global(sample_source(uv).rgb, tone_on, uv);
+    }
+    let mapped = geometry_uv(uv);
+    let source = uniforms.source_size.xy;
+    let position = mapped * source - vec2<f32>(0.5);
+    let base = vec2<i32>(floor(position));
+    let fraction = fract(position);
+    let top = mix(
+        adjusted_source_texel(base, tone_on),
+        adjusted_source_texel(base + vec2<i32>(1, 0), tone_on),
+        fraction.x,
+    );
+    let bottom = mix(
+        adjusted_source_texel(base + vec2<i32>(0, 1), tone_on),
+        adjusted_source_texel(base + vec2<i32>(1, 1), tone_on),
+        fraction.x,
+    );
+    return mix(top, bottom, fraction.y);
+}
+
 struct VsOut {
     @builtin(position) position: vec4<f32>,
     /// 图像内的归一化坐标（0..1）
@@ -607,20 +675,19 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VsOut {
 /// 离屏目标，再由 compute 做编码 → 模糊 → 加回细节 → 解码，最后视口那一趟照旧。
 @fragment
 fn fs_develop(in: VsOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(image, image_sampler, in.uv);
-    return vec4<f32>(adjust_global(texel.rgb, image_config.y > 0.5, in.uv), texel.a);
+    let texel = sample_source(in.uv);
+    return vec4<f32>(adjust_global(texel.rgb, image_config.y > 0.5, geometry_uv(in.uv)), texel.a);
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    // 纹理是 sRGB 格式：采样时硬件自动转成线性，写回 surface 时再转回去
-    let texel = textureSample(image, image_sampler, in.uv);
     if image_config.x > 0.5 {
-        // V2 texture: linear Rec.2020 D65 → standard SDR sRGB presentation.
-        // This clipping belongs to the screen boundary, never the working image.
-        let working = adjust_global(texel.rgb, image_config.y > 0.5, in.uv);
-        return vec4<f32>(screen_color(working), texel.a) * uniforms.params.x;
+        // V2：源像素显影在几何插值之前；锐化帧的 adjust_global 已由绑定组关闭。
+        let working = developed_working(in.uv, image_config.y > 0.5);
+        return vec4<f32>(screen_color(working), 1.0) * uniforms.params.x;
     }
+    // 纹理是 sRGB 格式：采样时硬件自动转成线性，写回 surface 时再转回去
+    let texel = sample_source(in.uv);
     if display.params.x > 0.5 || display.params.y > 0.5 || proof.params.x > 0.5 { return vec4<f32>(screen_color(to_rec2020(texel.rgb)), texel.a) * uniforms.params.x; }
     return vec4<f32>(texel.rgb, texel.a) * uniforms.params.x;
 }

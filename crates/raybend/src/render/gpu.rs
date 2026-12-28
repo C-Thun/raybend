@@ -155,6 +155,8 @@ pub struct GpuContext {
     sampler: wgpu::Sampler,
     /// **过渡帧**用的采样器：放大走线性（见 [`Self::set_soft_preview`]）。
     soft_sampler: wgpu::Sampler,
+    /// 已确认几何由最终采样执行；CPU 已烘焙几何的帧必须为 None。
+    sampling_geometry: Option<crate::develop::geometry::EditGeometry>,
     /// 当前这张图是不是**过渡帧**（1920 预览占位）：是就用线性放大采样。
     soft_preview: bool,
     screen_color: super::color_transform::GpuScreenTransform,
@@ -318,6 +320,7 @@ impl GpuContext {
             texture: resources.texture,
             sampler: resources.sampler,
             soft_sampler: resources.soft_sampler,
+            sampling_geometry: None,
             soft_preview: false,
             screen_color: resources.screen_color,
             tone: resources.tone,
@@ -557,6 +560,11 @@ impl GpuContext {
         self.soft_preview = soft;
     }
 
+    /// 设置由 GPU 最终采样执行的确认几何；None 表示像素里已经含几何或完全恒等。
+    pub fn set_sampling_geometry(&mut self, geometry: Option<crate::develop::geometry::EditGeometry>) {
+        self.sampling_geometry = geometry.filter(|geometry| !geometry.is_identity());
+    }
+
     /// Prepare both sides of a frame without changing texture/tone/geometry.
     /// Caller polls while processing input, then commits its entire frame only
     /// after this returns true. Existing installed textures require no upload.
@@ -644,6 +652,7 @@ impl GpuContext {
         self.reference = None;
         self.reference_bind_group = None;
         self.soft_preview = false;
+        self.sampling_geometry = None;
         self.image = Arc::new(RenderImage::transparent_1x1());
         self.set_source_size((1, 1));
         self.upload_image(false);
@@ -912,7 +921,9 @@ impl GpuContext {
             &self.uniform,
             &self.viewport.matrix(),
             (self.viewport.image_size.0 as f32, self.viewport.image_size.1 as f32),
+            (self.image.width, self.image.height),
             self.image.encoding,
+            self.sampling_geometry,
         );
         /*
          * 参照帧：**自己的** uniform。矩阵用 [`Viewport::matrix_for`] 推，画布尺寸
@@ -926,7 +937,9 @@ impl GpuContext {
                 &self.reference_uniform,
                 &self.viewport.matrix_for(cover),
                 cover,
+                (reference.width, reference.height),
                 reference.encoding,
+                None,
             );
         }
     }
@@ -1129,16 +1142,15 @@ fn build_device_resources(
     });
     let uniform = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(&format!("{label_prefix}-uniforms")),
-        // 96 = mat4x4(64) + vec4(16) + vec4(16)。**别改成「f32 + vec3」**：vec3 要 16 字节对齐，
-        // 那样实际占得更多，wgpu 会在绘制时报「expects N」（WGSL 侧的注释里记着这个坑）
-        size: 96,
+        // 144 = mat4 + params + 输出尺寸 + 源尺寸 + crop + 旋转参数。
+        size: 144,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
     // 参照的 uniform 与主图同布局、不同内容（同一个设备生命周期：必须一起重建）
     let reference_uniform = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(&format!("{label_prefix}-reference-uniforms")),
-        size: 96,
+        size: 144,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -1154,7 +1166,7 @@ fn build_device_resources(
     let develop_pipeline = create_pipeline(device, &layout, &screen_color.layout, &tone.layout, &proof.layout, wgpu::TextureFormat::Rgba16Float, label_prefix, "fs_develop");
     let develop_uniform = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(&format!("{label_prefix}-develop-uniforms")),
-        size: 96,
+        size: 144,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -1269,6 +1281,12 @@ fn create_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 7,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 8,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
@@ -1390,6 +1408,8 @@ fn make_bind_group(
             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&lut.cube_view) },
             wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&lut.shaper_view) },
             wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&lut.sampler) },
+            // LUT 与几何都需要 Clamp+Linear；复用同一采样器对象，配置不随链内容变化。
+            wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&lut.sampler) },
         ],
     })
 }
@@ -1624,7 +1644,7 @@ fn record_sharpen_develop(
             ..Default::default()
         };
         identity.refit();
-        write_uniform(resources.queue, resources.develop_uniform, &identity.matrix(), (width as f32, height as f32), resources.image.encoding);
+        write_uniform(resources.queue, resources.develop_uniform, &identity.matrix(), (width as f32, height as f32), (width, height), resources.image.encoding, None);
         let group_key = (develop.image, develop.lut);
         if cache.develop_group_key != Some(group_key) || cache.develop_group.is_none() {
             cache.develop_group = Some(make_bind_group(
@@ -1696,6 +1716,8 @@ pub struct OffscreenRenderer {
     image: Arc<RenderImage>,
     uploads: super::upload::ImageUploader,
     output_format:wgpu::TextureFormat,
+    /// 离屏像素对照使用与主窗口相同的几何采样契约。
+    sampling_geometry: Option<crate::develop::geometry::EditGeometry>,
     /// **锐化计划**（第四轮排查 M7）；分配失败时降级并把原因记在 `sharpen_error`。
     sharpen_plan: Option<crate::develop::sharpen::SharpenPlan>,
     sharpen_error: Option<String>,
@@ -1729,7 +1751,7 @@ impl OffscreenRenderer {
         let target=self.device.create_texture(&wgpu::TextureDescriptor {label:Some("color-cost-target"),size,mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:self.output_format,usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]});
         let view=target.create_view(&Default::default());let mut times=Vec::with_capacity(samples);
         for i in 0..samples+5 {
-            let start=std::time::Instant::now();write_uniform(&self.queue,&self.uniform,&viewport.matrix(),(viewport.image_size.0 as f32, viewport.image_size.1 as f32),self.image.encoding);
+            let start=std::time::Instant::now();write_uniform(&self.queue,&self.uniform,&viewport.matrix(),(viewport.image_size.0 as f32, viewport.image_size.1 as f32),(self.image.width,self.image.height),self.image.encoding,self.sampling_geometry);
             let mut encoder=self.device.create_command_encoder(&Default::default());self.draw_into(&mut encoder,&view,viewport);
             let submission=self.queue.submit(Some(encoder.finish()));
             self.device.poll(wgpu::PollType::Wait {submission_index:Some(submission),timeout:Some(std::time::Duration::from_secs(10))}).map_err(|e|GpuError::Device(e.to_string()))?;
@@ -1803,6 +1825,7 @@ impl OffscreenRenderer {
             sharpen_cache: SharpenFrameCache::default(),
             uploads:Default::default(),
             output_format:wgpu::TextureFormat::Rgba8UnormSrgb,
+            sampling_geometry: None,
             backdrop: wgpu::Color::TRANSPARENT,
             adapter,
             readback: None,
@@ -1811,6 +1834,10 @@ impl OffscreenRenderer {
 
     pub fn image(&self) -> &RenderImage {
         &self.image
+    }
+
+    pub fn set_sampling_geometry(&mut self, geometry: Option<crate::develop::geometry::EditGeometry>) {
+        self.sampling_geometry = geometry.filter(|geometry| !geometry.is_identity());
     }
 
     /// 换图（像素证据要多组图对比时用）。
@@ -2138,7 +2165,7 @@ impl OffscreenRenderer {
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-        write_uniform(&self.queue, &self.uniform, &viewport.matrix(), (viewport.image_size.0 as f32, viewport.image_size.1 as f32), self.image.encoding);
+        write_uniform(&self.queue, &self.uniform, &viewport.matrix(), (viewport.image_size.0 as f32, viewport.image_size.1 as f32), (self.image.width, self.image.height), self.image.encoding, self.sampling_geometry);
 
         let mut encoder = self
             .device
@@ -2213,24 +2240,49 @@ impl OffscreenRenderer {
 
 /// 写 uniform（矩阵 + 不透明度 + 逻辑图像尺寸）—— 与 `GpuContext::write_uniforms` 同一份布局。
 ///
-/// 布局：`mat4x4`（0..64）+ `params: vec4`（64..80，`.x` = 不透明度）+
-/// `image_size: vec4`（80..96，`.xy` = 逻辑图像尺寸）。**尺寸必须与 WGSL 的 struct 一致** ——
+/// 布局：`mat4`（0..64）+ `params`（64..80）+ 输出尺寸（80..96）+
+/// 源尺寸（96..112）+ crop（112..128）+ 旋转参数（128..144）。
 /// 差一个字段 wgpu 会在绘制时报「expects N bytes」（不报错、直接不出图的那种）。
-fn write_uniform(queue: &wgpu::Queue, uniform: &wgpu::Buffer, matrix: &[[f32; 4]; 4], image_size: (f32, f32), encoding: super::image::RenderEncoding) {
-    let mut bytes = [0u8; 96];
+fn write_uniform(
+    queue: &wgpu::Queue,
+    uniform: &wgpu::Buffer,
+    matrix: &[[f32; 4]; 4],
+    image_size: (f32, f32),
+    source_size: (u32, u32),
+    encoding: super::image::RenderEncoding,
+    geometry: Option<crate::develop::geometry::EditGeometry>,
+) {
+    let mut bytes = [0u8; 144];
     for (column, values) in matrix.iter().enumerate() {
         for (row, value) in values.iter().enumerate() {
             let offset = (column * 4 + row) * 4;
             bytes[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
         }
     }
-    bytes[64..68].copy_from_slice(&1.0f32.to_ne_bytes());
-    bytes[68..72].copy_from_slice(&(if encoding == super::image::RenderEncoding::LinearRec2020Half { 1.0f32 } else { 0.0 }).to_ne_bytes());
-    // 顶点按**传入的画布尺寸**铺四边形（不是纹理尺寸）：当前纹理可能只是预览档（1920），
-    // 逻辑尺寸却是 6000 —— 按纹理尺寸铺，「1:1」就变成预览图的 1:1（2026-09-24 修）。
-    // 对比参照传的是 cover 后的尺寸：它在那块窗口上是等比放大、居中，多出来的由 scissor 裁。
-    bytes[80..84].copy_from_slice(&image_size.0.to_ne_bytes());
-    bytes[84..88].copy_from_slice(&image_size.1.to_ne_bytes());
+    let mut vector = |offset: usize, values: [f32; 4]| {
+        for (index, value) in values.into_iter().enumerate() {
+            let at = offset + index * 4;
+            bytes[at..at + 4].copy_from_slice(&value.to_ne_bytes());
+        }
+    };
+    vector(64, [
+        1.0,
+        if encoding == super::image::RenderEncoding::LinearRec2020Half { 1.0 } else { 0.0 },
+        0.0,
+        0.0,
+    ]);
+    vector(80, [image_size.0, image_size.1, 0.0, 0.0]);
+    vector(96, [source_size.0 as f32, source_size.1 as f32, 0.0, 0.0]);
+    let geometry = geometry.filter(|geometry| !geometry.is_identity());
+    let crop = geometry.map_or_else(
+        crate::develop::geometry::CropRect::full,
+        |geometry| geometry.output_rect(source_size),
+    );
+    let (sin, cos) = geometry.map_or((0.0, 1.0), |geometry| {
+        crate::develop::geometry::sin_cos_degrees(geometry.rotation)
+    });
+    vector(112, [crop.x, crop.y, crop.width, crop.height]);
+    vector(128, [sin, cos, if geometry.is_some() { 1.0 } else { 0.0 }, 0.0]);
     queue.write_buffer(uniform, 0, &bytes);
 }
 
@@ -2588,7 +2640,9 @@ mod tests {
         );
         // 能走到这里就说明 layout / uniform / sampler / texture / bind group / pipeline
         // **全是新设备的**（否则 wgpu 在 `create_bind_group` 就抛了）。
-        assert_eq!(rebuilt.uniform.size(), 96);
+        assert_eq!(rebuilt.uniform.size(), 144);
+        assert_eq!(rebuilt.reference_uniform.size(), 144);
+        assert_eq!(rebuilt.develop_uniform.size(), 144);
     }
 
     /// 设备丢失 → `recover()` → **还能再出图**（编辑器渲染线程靠这条路活着）。

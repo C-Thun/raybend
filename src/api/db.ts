@@ -295,8 +295,8 @@ export async function getThumbBytes(
  * 崔总 2026-10-11 口径：看图显示的一定是它）—— 位图没编辑时后端直接给原文件字节。
  * `original` 是「要原文件本身」（导出/互操作），语义与 `full` 不同：
  * 编辑过时 `original` 不会被编辑结果替换，`full` 会。
- * `overview`（长边 640，2026-12）是**编辑器左下的导航缩图**：它有编辑也走相机内嵌预览、
- * 编 JPEG、**一个磁盘缓存都不碰** —— 只服务那一块 ~250 CSS px 的框，不是「看图」。
+ * `overview`（长边 640）是编辑器左下导航缩图的通用兜底。正常编辑会话使用
+ * `getEditorDerivedImage`，让 overview 与当前 film thumb 共享同一显影 master/revision。
  */
 export type ImagePurpose = "grid" | "screen" | "original" | "full" | "overview";
 

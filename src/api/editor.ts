@@ -25,6 +25,7 @@ import type {
   LensMatch,
   EditGeometry,
 } from "./types.ts";
+import { toBytes } from "./db.ts";
 import type { EditorViewportPayload } from "../lib/editor-viewport.ts";
 import { overlayPulse, publishOverlayLive } from "../lib/overlay-live.ts";
 import { isTauriRuntime } from "./tauri-env.ts";
@@ -202,6 +203,20 @@ export async function setEditorParams(
 export async function getEditorRenderState(): Promise<EditorRenderState | null> {
   if (!isTauriRuntime()) return null;
   return call<EditorRenderState>("editor_render_state");
+}
+
+/** 当前编辑帧的同源 640 overview / 384 film thumb；旧 revision 回收时返回 null。 */
+export async function getEditorDerivedImage(
+  path: string,
+  revision: number,
+  size: "overview" | "grid",
+): Promise<Uint8Array | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return toBytes(await call<unknown>("editor_derived_image", { path, revision, size }));
+  } catch {
+    return null;
+  }
 }
 
 /* ══════════════════════════════════════════════════════════════

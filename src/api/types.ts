@@ -1034,6 +1034,9 @@ export interface EditorRenderState {
   developMs: number | null;
   /** 最近一次**解码**耗时（毫秒；只有换照片那一次有值） */
   decodeMs: number | null;
+  /** 当前编辑帧派生小图的身份；旧后端/测试桩可省略。 */
+  derivedPath?: string | null;
+  derivedRevision?: number;
   /**
    * **图像像素 → 洞口内 CSS 像素**的仿射矩阵 `[a, b, c, d, e, f]`（覆盖层专用）。
    *

@@ -34,6 +34,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -52,6 +53,7 @@ import {
   getBaseCurveProfiles,
   fitBaseCurveAndAutoAdjust,
   getEditorRenderState,
+  getEditorDerivedImage,
   refreshDevelopPreview,
   prefetchEditorNeighbors,
   sampleAreaSeed,
@@ -74,6 +76,12 @@ import { showsLatestRow } from "../../lib/issue-visibility.ts";
 import { nextAreaFocus } from "../../lib/editor-area-focus.ts";
 import { EasyDestroyHost } from "../../components/ui/EasyDestroy.tsx";
 import { createLatestCoalescer } from "../../lib/editor-intent.ts";
+import {
+  DERIVED_PAIR_CACHE_LIMIT,
+  DERIVED_READ_MAX_RETRIES,
+  derivedReadRetryDelayMs,
+  editorDerivedRevision,
+} from "../../lib/editor-derived.ts";
 import { createPreviewQueue } from "../../lib/preview-queue.ts";
 import type { EditorResponseStore } from "../../lib/editor-response.ts";
 import { getLutLibrary, createLutCategory, importLutDirectory, hideLut, type LutLibrary } from "../../api/lut.ts";
@@ -112,7 +120,7 @@ import type {
 } from "../../api/types.ts";
 import type { AssetItem, RepositoryView } from "../../api/types.ts";
 import type { BaseCurveLibrary } from "../../api/editor.ts";
-import { getHistogram, getThumbBytes, getViewImage, listRepositories } from "../../api/db.ts";
+import { getHistogram, getThumbBytes, listRepositories } from "../../api/db.ts";
 import { formatDateTime } from "../../lib/datetime.ts";
 import { browseSource } from "../../features/browse/grid-source.ts";
 import type { BrowseStore } from "../../features/browse/store.ts";
@@ -177,9 +185,25 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
   const [sourceRevision, setSourceRevision] = createSignal(0);
   const [repositories, setRepositories] = createSignal<RepositoryView[]>([]);
 
-  /** editor 胶片带只取 192 小图；总览独立取 Screen，主视口读取原片。 */
+  /** 同一 derivedRevision 的两种字节；先预取齐，再一起刷新两队列。 */
+  const derivedPairs = new Map<string, { revision: number; overview: Uint8Array; grid: Uint8Array }>();
+  const currentDerivedRevision = (path: string): number | null => untrack(() =>
+    editorDerivedRevision(props.store.renderState(), path)
+  );
+  const loadDerived = async (path: string, size: "overview" | "grid"): Promise<Uint8Array | null> => {
+    const revision = currentDerivedRevision(path);
+    if (revision === null) return null;
+    const pair = derivedPairs.get(path);
+    if (pair?.revision === revision) return pair[size];
+    return getEditorDerivedImage(path, revision, size);
+  };
+
+  /** editor 胶片带与其它网格共用 384 thumb；当前张优先吃当前帧派生结果。 */
   const thumbs = createThumbQueue({
-    load: async (path) => (await getThumbBytes(path, "grid")) ?? null,
+    load: async (path) => {
+      if (currentDerivedRevision(path) !== null) return loadDerived(path, "grid");
+      return (await getThumbBytes(path, "grid")) ?? null;
+    },
   });
   const [issueThumbRevision, setIssueThumbRevision] = createSignal(0);
   const issueThumbs = createThumbQueue({
@@ -211,18 +235,8 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
     return JSON.stringify([repo, Number(asset), variant, revision, choice]);
   };
   const overviewImages = createThumbQueue({
-    /*
-     * 总览走**自己的小图档**（长边 640 / JPEG / 内存，`purpose: "overview"`）：
-     * 不再是 browse 那张 1920 预览（崔总 2026-12：这是编辑时的缩图，不引用浏览用的真缩图）。
-     *
-     * 失败只意味着这一块没更新（`ThumbQueue` 会**旧图留守**，不会闪成白底），
-     * 但要让人知道原因 —— 所以报一条 toast（`AGENTS.md` §2.29）。
-     */
-    load: (path) =>
-      getViewImage(path, "overview").catch((error: unknown) => {
-        reportError(String(error));
-        return null;
-      }),
+    /* 首张真帧派生前宁可等待，也不退回内嵌 JPEG/另一份 DB 栈凑图。 */
+    load: (path) => loadDerived(path, "overview"),
     concurrency: 2,
     maxEntries: 24,
   });
@@ -230,7 +244,7 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
    * 1920 预览的刷新**不押在任何用户动作的返回值上**（崔总 2026-10-10）：
    * 高质量降噪下这一张要跑十几秒（BM3D 在 3840 输入边上），以前 `confirmEdit`
    * 把它 await 在落库链里，连续调几根拉杆就排一串重复渲染，定稿时还要等完。
-   * 现在：单飞 + 最新者优先的后台队列；调用方用 `.then()` 接需要等预览的事。
+   * 现在：同内容单飞 + 新内容立即取代的后台队列；旧调用只在后台收尾。
    */
   let leavingEditor = false;
   const previews = createPreviewQueue({
@@ -264,6 +278,7 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
     thumbs.clear();
     overviewImages.clear();
     issueThumbs.clear();
+    derivedPairs.clear();
   });
 
   onMount(() => {
@@ -517,6 +532,69 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
 
   /** 当前照片的**绝对路径**（锚点那张；没有就是 `null`）。 */
   const currentPath = createMemo(() => current()?.path ?? null);
+  let requestedDerivedKey = "";
+  const [derivedReadRetry, setDerivedReadRetry] = createSignal(0);
+  let derivedRetryAttempt = 0;
+  let derivedRetryKey = "";
+  createEffect(on(
+    () => [
+      props.store.renderState()?.derivedPath ?? null,
+      props.store.renderState()?.derivedRevision ?? 0,
+      currentPath(),
+      derivedReadRetry(),
+    ] as const,
+    () => {
+      const path = currentPath();
+      const state = props.store.renderState();
+      const revision = state?.derivedRevision ?? 0;
+      if (path === null || state?.derivedPath !== path || revision <= 0) return;
+      const key = `${revision}:${path}`;
+      if (requestedDerivedKey === key) return;
+      requestedDerivedKey = key;
+      if (derivedRetryKey !== key) {
+        derivedRetryKey = key;
+        derivedRetryAttempt = 0;
+      }
+      let active = true;
+      const scheduleRetry = (): void => {
+        if (!active || derivedRetryAttempt >= DERIVED_READ_MAX_RETRIES) return;
+        const delay = derivedReadRetryDelayMs(derivedRetryAttempt);
+        derivedRetryAttempt += 1;
+        requestedDerivedKey = "";
+        window.setTimeout(() => {
+          if (active) setDerivedReadRetry((value) => value + 1);
+        }, delay);
+      };
+      void Promise.all([
+        getEditorDerivedImage(path, revision, "overview"),
+        getEditorDerivedImage(path, revision, "grid"),
+      ]).then(([overview, grid]) => {
+        if (!active) return;
+        if (overview === null || grid === null) {
+          scheduleRetry();
+          return;
+        }
+        if (currentPath() !== path || currentDerivedRevision(path) !== revision) return;
+        derivedRetryAttempt = 0;
+        // 先删再插：重访旧照片也要把它移到最新，别被下一次写入误淘汰。
+        derivedPairs.delete(path);
+        derivedPairs.set(path, { revision, overview, grid });
+        while (derivedPairs.size > DERIVED_PAIR_CACHE_LIMIT) {
+          const oldest = derivedPairs.keys().next().value as string | undefined;
+          if (oldest === undefined) break;
+          derivedPairs.delete(oldest);
+        }
+        // 同一 revision 一起失效；loader 从上面预取好的同一组字节出图。
+        thumbs.refresh(path);
+        overviewImages.refresh(path);
+      }).catch((error: unknown) => {
+        if (!active) return;
+        console.error("[editor] 当前帧派生小图读取失败", error); // i18n-exempt: 控制台诊断
+        scheduleRetry();
+      });
+      onCleanup(() => { active = false; });
+    },
+  ));
   createEffect(() => {
     const path = currentPath();
     if (path !== null) thumbs.request(path, true);
@@ -601,6 +679,8 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
   let resetTarget: string | null = null;
   const [lutBusy, setLutBusy] = createSignal(false);
   const [issueLibrary, setIssueLibrary] = createSignal<IssueLibrary | null>(null);
+  /** 非拖动的显影栈变化（切 SOOC/RAW/定稿、撤销重做）也要重新匹配定稿库。 */
+  const [issueLibraryTick, setIssueLibraryTick] = createSignal(0);
   /*
    * 切定稿的**选中态先行**（崔总 2026-09-28）：面板的高亮不能等后端 ——
    * `issues.selection` 要走 60ms 防抖 + IPC + 重算才追上来，那一下看着像「点不动」。
@@ -1128,22 +1208,9 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
           sourceBase: stack.sourceBase,
         });
         if (path !== null) {
-          thumbs.refresh(path);
           setIssueThumbRevision((value) => value + 1);
-          /*
-           * **总览：落库一完成就刷，与 1920 预览各走各的。**
-           *
-           * 以前它是挂在 `previews.push(...).then()` 里的 —— 那等于要等
-           * 一趟 1920 渲染（实测解码 ≈2 s + AVIF 编码 ≈4.65 s），真机上就是
-           * 「大图已经变了，左下缩图还停着」几秒到几十秒（崔总 2026-12）。
-           *
-           * `persistTail` 没有别的意思：总览的像素来自库里那份栈，所以必须等
-           * **排在前面的写入**都落定（否则可能读到上一版）。
-           */
-          void persistTail.then(() => {
-            if (currentPath() === path) overviewImages.refresh(path);
-          });
-          // 1920 预览排队在后台（定稿 / 换 issue 那些地方要等它，总览不等）
+          /* 当前 overview / film thumb 等同一 derivedRevision，不再从 DB 各自重渲。 */
+          // 1920 持久预览排队在后台；它不参与当前编辑小图的像素来源。
           void previews.push(path, persistTail, String(rev));
         }
       })
@@ -1392,13 +1459,10 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
       .then(async (stack) => {
         if (stack === null || currentAssetId() !== assetId) return;
         props.store.loadDevelop(stack.values, stack.curves, developSettingsOf(stack));
+        setIssueLibraryTick((value) => value + 1);
         migrateLegacySeeds(repositoryId, Number(assetId));
         if (path !== null) {
-          thumbs.refresh(path);
           setIssueThumbRevision((value) => value + 1);
-          // 撤销 / 重做已经把栈读回来了（`getDevelopStack` 读的就是库里那份），
-          // 所以总览直接刷，同样不挂在 1920 预览上。
-          if (currentPath() === path) overviewImages.refresh(path);
           const revision = String(props.store.developRev());
           void previews.push(path, undefined, revision);
         }
@@ -1720,11 +1784,20 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
 
 
   let issueLibraryOwner = "";
-  createEffect(() => {
+  createEffect(on(
+    () => [
+      currentAssetId(),
+      store.repositoryId(),
+      developReadyAssetId(),
+      props.store.confirmTick(),
+      issueLibraryTick(),
+      finalizeBusy(),
+      locale(),
+    ] as const,
+    () => {
     const assetId = currentAssetId();
     const repositoryId = store.repositoryId();
     const ready = developReadyAssetId();
-    props.store.developRev();
     const owner = JSON.stringify([repositoryId, assetId]);
     if (owner !== issueLibraryOwner) {
       issueLibraryOwner = owner;
@@ -1764,7 +1837,8 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
         .catch((error: unknown) => { if (active) reportError(String(error)); });
     }, 60);
     onCleanup(() => { active = false; window.clearTimeout(timer); });
-  });
+    },
+  ));
   /*
    * 把一份 **查看用** 的编辑栈载进界面（切 SOOC / RAW / 历史定稿 / 回 latest 共用）。
    *
@@ -1779,6 +1853,7 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
   const applyViewedStack = (stack: DevelopStack): void => {
     props.store.applyDevelop(stack.values, stack.curves, developSettingsOf(stack));
     props.store.markCommitted(props.store.developRev());
+    setIssueLibraryTick((value) => value + 1);
     issueSwitchPending = true;
     window.clearTimeout(issueSwitchTimer);
     issueSwitchTimer = window.setTimeout(() => {

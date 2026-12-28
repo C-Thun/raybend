@@ -5,7 +5,7 @@
  * 里更慢的那一个。前端本来**没有**防抖/限流（帧级合并 + 后端「最新者优先」），
  * 在重算很重的大图上就表现为「等了半天才动一下」。这个开关给两档：
  *
- *   * **高**（默认）：两次发送之间至少 `100ms`；
+ *   * **高**（默认）：`0ms` 额外限流 —— 仅按 rAF 合并，Rust 侧 latest-only 背压；
  *   * **低**：至少 `500ms`（弱机 / 超大图，牺牲跟手换稳定）。
  *
  * 不论哪档，**松手那一次必然发出**（`createLatestCoalescer` 的 `flush()` 无视限流）——
@@ -24,7 +24,7 @@ export const DEFAULT_EDITOR_RESPONSE_RATE: EditorResponseRate = "high";
 
 /** 两档的限流间隔（ms）—— 数字来自崔总 2026-10-09 的口径，改这里就是改产品行为 */
 export const EDITOR_RESPONSE_INTERVAL_MS: Readonly<Record<EditorResponseRate, number>> = {
-  high: 100,
+  high: 0,
   low: 500,
 };
 

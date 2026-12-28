@@ -284,13 +284,8 @@ export function EditorLeftPanel(props: EditorLeftPanelProps): JSX.Element {
 }
 
 /**
- * 总览图源：走**编辑自己的小图档**（`purpose: "overview"`，长边 640、JPEG、不落盘）。
- *
- * 为什么不是 `screen`（1920）：那一档每次落库都要重渲一遍（解码 ≈2 s + AVIF 编码 ≈4.65 s，
- * 开高质量降噪 16 s 起），而且它是 browse 看图的占位图（崔总 2026-12：编辑时的缩图
- * 不需要引用那几个真缩图）。刷新时机也改了：落库一完成就刷，与 1920 预览各走各的。
- *
- * 队列自己管缓存与并发；失败时旧图留守（不会闪白）。
+ * 总览图源：当前编辑帧的 640 JPEG 派生（与当前 film thumb 同一 master/revision）。
+ * 首张派生未完成前旧图留守；不再独立读库、解码或套编辑栈。
  */
 function overviewThumb(props: EditorLeftPanelProps): string | null {
   const path = props.current?.path ?? null;

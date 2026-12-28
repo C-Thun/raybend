@@ -926,7 +926,7 @@ export const zhCN = {
   "settings.editor.hints": "操作提示",
   "settings.editor.hintsHint": "鼠标指向某处时，在流栏里给一句操作提示",
   "settings.editor.response.hint": "拖动调整时画面更新的最小间隔；松开鼠标后必定重算一次。",
-  "settings.editor.response.high": "高 · 0.1 秒",
+  "settings.editor.response.high": "高 · 帧级",
   "settings.editor.response.low": "低 · 0.5 秒",
   "settings.files.title": "文件",
   "settings.files.xmp.title": "写入 XMP 文件",

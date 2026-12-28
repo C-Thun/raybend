@@ -455,6 +455,8 @@ const EDITOR_RENDER_STATE_KEYS = [
   "decodeError",
   "decodeMs",
   "developMs",
+  "derivedPath",
+  "derivedRevision",
   "displayColor",
   "dpr",
   "drawnFrames",

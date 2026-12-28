@@ -38,7 +38,7 @@
 | 档位 | 本档现在包含 |
 | --- | --- |
 | before release | 发版前必须完成的收尾表（editor presets / 文件管理 / XMP / 色彩管理 / MSI / 回收站 / 画稿描边）；**D11 四路色彩圆盘** |
-| after release | 国内官网镜像；高光「luma 比值回贴」；日志与崩溃报告剩余项；桶改名与桶时间线；**D16 过曝 / 欠曝指示器（2026-12-09）**；**R1–R4（审查遗留，含总览性能收口）**；**R7 工具链 1.99.1 → 1.101.0（2026-12-27）**；**G24 补充** |
+| after release | 国内官网镜像；高光「luma 比值回贴」；日志与崩溃报告剩余项；桶改名与桶时间线；**D16 过曝 / 欠曝指示器（2026-12-09）**；**R1–R3（审查遗留）**；**R7 工具链 1.99.1 → 1.101.0（2026-12-27）**；**G24 补充** |
 | should | 拖动边缘自动滚动；C1/C5/C6/C7；D1/D1.5/D2/D3/D10/D12/D15；E1；Windows MSIX；G 节能力表；H1/H2/导入模版编辑/H4/H7/H10/H11；J 多仓与缓存治理（含备份）；**R5/R6（本轮总览排查留下的 384 与 AVIF 成本）**；**R8 依赖档 C 大版本 / R9 前门 yanked 门 / R10 GitHub Actions CI / R11 两条收敛死代码是否重拾（2026-12-27）** |
 | distant | A1–A3 框架迁移；B RAW 后端；C2/C4/C8/C10；D4–D9/D13/D14；E2/E3/E4/E6/E7；F1/F2；G23 NAS；I 组织检索互操作；Gallery 取回链路与愿景；H3/H5/H6/H8/H9 |
 | 附录 A（已排期指针） | 已进入排期的三大主线；清点人头（M4-W1）；E0 AI 标签；issue 与 SOOC；Gallery 纯单向输出（M4-W6） |
@@ -269,29 +269,6 @@ Gitee Pages 已下线、Deno Deploy 无大陆节点；选 **腾讯 EdgeOne Pages
 **落点**：两个 example。
 **验收**：报告里两列数字都在，且「只拖强度」时显影准备为 0、GPU apply 有非零读数。
 
-### R4　总览缩图性能收口：真机读数与冻结 V2 快路
-
-**来源**：2026-12-14 总览延迟修复及第三方复核（`specs/写一下spec吧.md`；实施与复核记录见
-`.agents/implementations/2026-12-14_1758_overview-cheap-thumb-and-popper-z.md`、
-`.agents/implementations/2026-12-14_2313_overview-review-source-and-fast-path-fixes.md`）。
-**定档理由**：普通路径已修完，剩下的是明确的实测与边界收口；成本可控，放发版后第一批。
-
-**现状与顺序**：
-
-1. **先拿真机读数**：Windows + 真实 RAW（至少 24MP 与一张 45MP），按 `[view] ← overview … Nms`
-   分别记录「有够大内嵌预览 / 没有内嵌预览 / 已冻结 V2 色彩」三种情形；不要混成一个平均值。
-   同时核对 SOOC / RAW / latest 与大图同版。真机验收由崔总做，Agent 负责把读数写回实施记录。
-2. **冻结 V2 仍走完整解码**：`thumbnail/render.rs::render_file_impl` 对 `stack.color.is_some()`
-   保留完整 V2（legacy 不能解释这种栈），所以这类总览仍可能秒级。若读数证明它影响使用，
-   再评估**从编辑会话已解码的工作图离屏出 640px 小图 + 回读 JPEG**：不二次解码、不落盘，
-   复用 `render/gpu.rs::OffscreenRenderer` 的既有离屏 / 回读设施，但不在修 bug 时顺手改渲染线程。
-3. **不许用静默丢弃冻结色彩换速度**：内嵌 JPEG 是显示域 sRGB，不能冒充 RAW 相机矩阵输入；
-   真要走近似 V2，必须先写清输入解释与允许偏差，再另立单元规格。
-
-**落点**：`crates/raybend/src/thumbnail/render.rs`、`src-tauri/src/thumbs.rs`、
-`src-tauri/src/editor_working.rs`、`crates/raybend/src/render/gpu.rs`（仅候选方案）。
-**验收**：三种情形各有毫秒读数；若做离屏快路，必须有「与当前帧同参数、无二次 RAW 解码、无磁盘写入」的断言。
-
 ### R7　工具链 1.99.1 → 1.101.0（2026-12-27 登记，崔总定档 after release）
 
 **来源**：2026-12-27 发版核查发现 `rust-toolchain.toml` 钉的 1.99.1（rustc 2026-10-13）落后于
@@ -379,9 +356,9 @@ stable 1.101.0（2026-12-22）；workspace `rust-version = "1.99"` 是 MSRV，�
 **来源**：2026-12-14 总览修复的轮外同源项（原规格明确不属当轮）。**定档 should**：
 影响的是 browse tiles / 胶片带的更新成本，不是主视口；方向明确，但还没证明值得为它改缓存口径。
 
-**现状**：`thumbnail/render.rs::should_use_embedded_preview` 对有编辑栈的 `Grid` 仍返回 false，
-于是每次落库后 `thumbs.refresh(path)` 都可能重新真解码（20MP 实测约 1.3–1.4 s）；
-`develop_preview_refresh` 还会在 1920 预览之外再备一趟 384。
+**现状**：编辑器当前 film thumb 已与 overview 从同一 `derivedRevision` master 派生，不再独立解码；
+browse/非当前胶片带的 edited Grid 仍不能使用内嵌近似，持久缓存缺图时可能真解码。
+`develop_preview_refresh` 负责最终 1920/384 持久缓存。
 
 **方向**：先量「网格实际多久更新」再动。优先复用**同一次落库已经生成的 latest preview 或编辑会话源**缩小，
 不在网格链路另起一次 RAW 解码；如果改用内嵌预览，必须把「近似图」身份与缓存键写清。
@@ -568,12 +545,9 @@ stable 1.101.0（2026-12-22）；workspace `rust-version = "1.99"` 是 MSRV，�
   分析仍按 `chain_key` 在 CPU 长边 1/4 图上缓存，五个低分辨率平面打包一张五层 R32Float 数组，
   强度只写 uniform；全局与 area 默认层都在 GPU 求值（`render/local_tone.rs` + `spike.wgsl::local_tone_ratio`）。
   本轮**没有**把引导滤波 `GuidedModel::analyze` 搬上 compute；只有在线性链变化时它才重算，优先级按实测再定。
-* **几何（裁切 / 旋转）搬上 GPU** —— 一旦确认裁切，整幅掉出快速路，每帧在 CPU 上重采样
-  （`develop/geometry.rs::apply_rgb`）。本轮只把它改成多线程。方向：更适合放进**顶点 / UV** 而不是逐像素 compute ——
-  视口已经有一份矩阵，可能只需要把「编辑后的输出尺寸」喂给 `Viewport`。开工前先设计。
 * **镜头校正搬上 compute** —— 镜头三根手动杆（畸变 / 暗角 / 色散）每动一下都要重建 neutral 源，
   那是一次全幅 CPU 重采样（`develop/lens.rs::warp_rgb`）加整幅上传。方向：重采样 + 两次插值适合 compute。
-  优先级低于上面两项（它只影响 neutral 源的一次性重建，不影响其它滑杆）。
+  优先级低于上面的动态反差分析项（它只影响 neutral 源的一次性重建，不影响其它滑杆）。
 * **neutral 源重建的内存峰值** —— 2026-12-09 起快速 / 慢路已共享一份线性 sRGB neutral，
   `RenderImage` 也只共享同一浮点源，不再为两条路径各留一份。非恒等重建仍可能同时驻留 warped / denoised / output
   三份全幅 f32（24MP 单份约 288 MB）。后续方向：分块流式重建，或让 neutral 源直接在 GPU 上生成。
@@ -1513,6 +1487,7 @@ G9 的证词：rawler 相机定义 `data/cameras/panasonic/g9.toml` 里 `active_
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-28 | **R4 结项移除**：编辑会话已直接派生同源 overview / 当前 film thumb，废除内嵌 JPEG 近似与冻结 V2 特例；真机手感归本批人工验收，不再作为未开工方案。R5 缩窄为 browse/持久 384 的剩余成本。**D15 几何 GPU 条目结项移除**，实现现状归 `EDIT-GPU.md`。 |
 | 2026-12-14 | **新增 R4–R6（总览延迟修复的剩余项）**：R4 放 after release（真机三类读数 + 冻结 V2 的离屏快路评估）；R5 / R6 放 should（编辑后 RAW 的 384 网格真解码、1920 AVIF 编码 4.65 s 成本）。C8 只留格式决定并指向 R6，不复制第二份方案。 |
 | 2026-12-09 | **新增 D16「编辑器过曝 / 欠曝指示器开关」**（崔总指示登记到发版后）：视图辅助显示，与「眼睛」同类——纯视图偏好，不进 profile / 缓存签名 / 撤销 / XMP；掩膜走像素管线（DOM 覆盖层放不了逐像素掩膜），统计复用现有直方图；须接命令体系（候选键 `J`，已核查空闲）并画稿先行。 |
 | 2026-12-08 | **按四档优先级重排**（崔总指示）：新增 §0 划分规范（before release / after release / should / distant + 流转规则）与档位索引；正文按档重新归位（A–J 按条目拆档，纯指针与调研存档移入附录 A/B），**正文逐字保留、只改归属与标题层级**。同日新增 **R1–R3**（本轮编辑实时性审查的遗留项，定档 after release）。 |
