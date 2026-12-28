@@ -3837,10 +3837,20 @@ where
 {
     while let Ok(mut request) = receiver.recv() {
         while let Ok(newer) = receiver.try_recv() {
-            request = newer;
+            // 只让**未取消**的新请求取代旧请求；队尾若已取消，不能把前一个有效请求一起拖掉。
+            if !newer.meta.cancelled() {
+                request = newer;
+            }
         }
         if request.meta.cancelled() { continue; }
-        let images = render(&request);
+        let images = match std::panic::catch_unwind(AssertUnwindSafe(|| render(&request))) {
+            Ok(images) => images,
+            Err(payload) => {
+                let message = panic_message(&payload);
+                log::warn!("[editor] 派生小图渲染 panic（已捕获，worker 继续）：{message}");
+                Err(format!("派生小图渲染内部错误：{message}"))
+            }
+        };
         if request.meta.cancelled() { continue; }
         publish(DerivedResult {
             meta: Arc::clone(&request.meta),
@@ -6140,6 +6150,77 @@ mod tests {
         assert_eq!(*published.lock().unwrap(), vec![1, 3], "已取消请求不得发布结果");
         assert_eq!(Arc::strong_count(&meta1), 1);
         assert_eq!(Arc::strong_count(&meta3), 1);
+    }
+
+    #[test]
+    fn derived_lane_keeps_the_latest_live_request_when_the_tail_is_cancelled() {
+        let (sender, receiver) = channel::<DerivedRequest>();
+        let first = Arc::new(JobMeta::new(1));
+        let second = Arc::new(JobMeta::new(1));
+        let cancelled = Arc::new(JobMeta::new(1));
+        cancelled.cancel.cancel();
+        sender.send(lane_request(1, first)).unwrap();
+        sender.send(lane_request(2, second)).unwrap();
+        sender.send(lane_request(3, cancelled)).unwrap();
+        drop(sender);
+
+        let mut processed = Vec::new();
+        let mut published = Vec::new();
+        derived_lane(
+            receiver,
+            |request| {
+                processed.push(request.id);
+                Ok(raybend::thumbnail::render::DevelopedDerivatives {
+                    overview: vec![request.id as u8],
+                    grid: vec![request.id as u8],
+                })
+            },
+            |result| published.push(result.id),
+        );
+        assert_eq!(processed, vec![2], "队尾已取消时必须保留最新的有效请求");
+        assert_eq!(published, vec![2]);
+    }
+
+    #[test]
+    fn derived_lane_survives_a_render_panic_and_processes_the_next_request() {
+        let (sender, receiver) = channel::<DerivedRequest>();
+        let (started_tx, started_rx) = channel::<u64>();
+        let (release_tx, release_rx) = channel::<()>();
+        let outcomes = Arc::new(Mutex::new(Vec::new()));
+        let worker_outcomes = Arc::clone(&outcomes);
+        let worker = std::thread::spawn(move || {
+            derived_lane(
+                receiver,
+                |request| {
+                    let _ = started_tx.send(request.id);
+                    let _ = release_rx.recv();
+                    assert_ne!(request.id, 1, "用 panic 验证 worker 不会被单次渲染异常带走");
+                    Ok(raybend::thumbnail::render::DevelopedDerivatives {
+                        overview: vec![request.id as u8],
+                        grid: vec![request.id as u8],
+                    })
+                },
+                |result| worker_outcomes
+                    .lock()
+                    .unwrap()
+                    .push((result.id, result.images.map(|images| images.overview))),
+            );
+        });
+        sender.send(lane_request(1, Arc::new(JobMeta::new(1)))).unwrap();
+        assert_eq!(started_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        // 等第一个请求真正开始渲染再排入第二个，避免 latest-only 合并把测试前置条件吃掉。
+        sender.send(lane_request(2, Arc::new(JobMeta::new(1)))).unwrap();
+        release_tx.send(()).unwrap();
+        assert_eq!(started_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
+        release_tx.send(()).unwrap();
+        drop(sender);
+        worker.join().unwrap();
+
+        let outcomes = outcomes.lock().unwrap();
+        assert_eq!(outcomes.len(), 2, "panic 后的下一个请求仍要处理");
+        assert_eq!(outcomes[0].0, 1);
+        assert!(outcomes[0].1.is_err(), "panic 转成该请求的错误，不假装成功");
+        assert_eq!(outcomes[1], (2, Ok(vec![2])));
     }
 
     #[test]
