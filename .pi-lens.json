@@ -1,5 +1,8 @@
 {
   "format": {
     "enabled": false
-  }
+  },
+  "ignore": [
+    "scripts/ai/prepare_siglip_reference.py"
+  ]
 }

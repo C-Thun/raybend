@@ -38,8 +38,8 @@
 | 档位 | 本档现在包含 |
 | --- | --- |
 | before release | 发版前必须完成的收尾表（editor presets / 文件管理 / XMP / 色彩管理 / MSI / 回收站 / 画稿描边）；**D11 四路色彩圆盘** |
-| after release | 国内官网镜像；高光「luma 比值回贴」；日志与崩溃报告剩余项；桶改名与桶时间线；**D16 过曝 / 欠曝指示器（2026-12-09）**；**R1–R4（审查遗留，含总览性能收口）**；**G24 补充** |
-| should | 拖动边缘自动滚动；C1/C5/C6/C7；D1/D1.5/D2/D3/D10/D12/D15；E1；Windows MSIX；G 节能力表；H1/H2/导入模版编辑/H4/H7/H10/H11；J 多仓与缓存治理（含备份）；**R5/R6（本轮总览排查留下的 384 与 AVIF 成本）** |
+| after release | 国内官网镜像；高光「luma 比值回贴」；日志与崩溃报告剩余项；桶改名与桶时间线；**D16 过曝 / 欠曝指示器（2026-12-09）**；**R1–R4（审查遗留，含总览性能收口）**；**R7 工具链 1.99.1 → 1.101.0（2026-12-27）**；**G24 补充** |
+| should | 拖动边缘自动滚动；C1/C5/C6/C7；D1/D1.5/D2/D3/D10/D12/D15；E1；Windows MSIX；G 节能力表；H1/H2/导入模版编辑/H4/H7/H10/H11；J 多仓与缓存治理（含备份）；**R5/R6（本轮总览排查留下的 384 与 AVIF 成本）**；**R8 依赖档 C 大版本 / R9 前门 yanked 门 / R10 GitHub Actions CI / R11 两条收敛死代码是否重拾（2026-12-27）** |
 | distant | A1–A3 框架迁移；B RAW 后端；C2/C4/C8/C10；D4–D9/D13/D14；E2/E3/E4/E6/E7；F1/F2；G23 NAS；I 组织检索互操作；Gallery 取回链路与愿景；H3/H5/H6/H8/H9 |
 | 附录 A（已排期指针） | 已进入排期的三大主线；清点人头（M4-W1）；E0 AI 标签；issue 与 SOOC；Gallery 纯单向输出（M4-W6） |
 | 附录 B（存档与已否决） | C3 canvas tile（不采用）；C9 显式合成（已固化）；E5 AI 原则；Gallery 编辑器发现与命令行调研、文件监听选型；2026-10-11 两条口径记录 |
@@ -292,6 +292,17 @@ Gitee Pages 已下线、Deno Deploy 无大陆节点；选 **腾讯 EdgeOne Pages
 `src-tauri/src/editor_working.rs`、`crates/raybend/src/render/gpu.rs`（仅候选方案）。
 **验收**：三种情形各有毫秒读数；若做离屏快路，必须有「与当前帧同参数、无二次 RAW 解码、无磁盘写入」的断言。
 
+### R7　工具链 1.99.1 → 1.101.0（2026-12-27 登记，崔总定档 after release）
+
+**来源**：2026-12-27 发版核查发现 `rust-toolchain.toml` 钉的 1.99.1（rustc 2026-10-13）落后于
+stable 1.101.0（2026-12-22）；workspace `rust-version = "1.99"` 是 MSRV，也写进了 crates.io 元数据。
+**定档理由**：升级会引入新 lint，与 2026-12-27 打开的编译期 deny（`.cargo/config.toml` 的
+`-D warnings`）相互作用，必须单独一轮重新基线；不急在发版前做。
+
+**做法**：改 `rust-toolchain.toml` 与 `Cargo.toml` 的 `rust-version` → `pnpm lint:rust` +
+`pnpm test:rust` 重新清零（新 lint 要么修、要么 `#[expect(lint, reason = …)]`）→ 同步
+`.agents/memory/ARCHITECTURE.md` §5 版本基线；可能连带解锁一批被 MSRV 卡住的依赖版本。
+
 ---
 
 ---
@@ -395,6 +406,51 @@ Gitee Pages 已下线、Deno Deploy 无大陆节点；选 **腾讯 EdgeOne Pages
 
 **落点**：`crates/raybend/src/thumbnail/render.rs::encode_avif_with_metadata`、
 `src-tauri/src/thumbs.rs::render_profile_cached_cancellable`、`crates/raybend/examples/avif-probe.rs`。
+
+### R8　依赖档 C：大版本升级（2026-12-27 登记）
+
+**来源**：2026-12-27 发版核查的依赖盘点（档 A + 档 B 已做，这一档故意没做）。
+**定档理由**：都是主版本跳跃，各自要真机验收/迁移评估，不阻塞发版。
+
+| 包 | 当前 | 最新 | 要一起看的事 |
+| --- | --- | --- | --- |
+| `wgpu` | 30.0.1 | 31.0.1 | 渲染后端；见 C6 的锁定口径 |
+| `rusqlite` | 0.40.2 | 0.44.0 | bundled SQLite 版本变 → 迁移框架/兼容性必复核（AGENTS §2.16） |
+| `zip`（直接依赖，错误报告包） | 4.6.1 | 9.10.1 | 大版本 API 破坏 |
+| `notify` | 8.2.2 | 9.0.1 | 大版本 |
+| `pollster` | 0.4.0 | 1.0.3 | 大版本（wgpu 初始化用） |
+| `sha2` | 0.10.9 | 0.11.3 | 大版本 |
+| `roxmltree` | 0.20.0 | 0.21.3 | XMP 解析 |
+| `base64` | 0.22.1 | 0.23.1 | 更新包校验用 |
+| `ort`（`=2.0.0-rc.13` pin） | rc.13 | rc.15 | 随包 ONNX Runtime 1.28.0（`load-dynamic`）要一并确认 |
+| `windows-sys` / `windows-core` | 0.61.2 / 0.62.2（pin） | 0.101.0 / 0.101.0 | 跟 tauri 走；pin 与 `webview2-com` 同看 |
+| 前端 `solid-js` / `@solidjs/router` | 1.9.18 / 1.0.1 | 2.0.6 / 2.0.1 | 大迁移，**另立规格** |
+
+### R9　前门的 yanked 依赖门（2026-12-27 登记）
+
+**来源**：0.3.0 发版日志里 `cargo publish` 刷 7 条 yanked 提示；档 A 已把它们清零，但没有任何东西
+防住“下一次 cargo update 又把 yanked 钉回来”。
+**做法**：前门（`scripts/lib/release-gate.mjs`）或 `pnpm lint:rust` 里解析 `cargo update --dry-run` 的
+`package … is yanked` 提示，出现即失败。定档 should：不是发版故障，只是卫生问题。
+
+### R10　GitHub Actions CI（2026-12-27 登记）
+
+**来源**：仓库目前只有 `website.yml`（官网）；Rust 与前端没有任何 CI，前门只在发版时才跑。
+**做法**：加一个 push/PR 工作流跑 `pnpm typecheck && pnpm test && lint:*`、`pnpm lint:rust`、
+`cargo test --workspace`。注意 CI 侧是 Linux，不含 `cfg(windows)`（那一层靠发版镜像里的 `.cargo/config.toml`）。
+**定档理由**：崔总 2026-12-27 明确本轮不做。
+
+### R11　两条按「收敛」处理的死代码是否重新拾起（2026-12-27 登记）
+
+**来源**：2026-12-27 清警告时两条都没有足够信息判断「是收敛还是丢功能」，崔总定**先按收敛处理**：
+
+1. `src-tauri/src/work.rs` 的 `Priority::Interactive` / `Foreground` 生产代码从不构造（只用
+   `Warm` / `Batch`，4 级队列 2 级永远空）→ 已删变体、`LEVELS 4→2`，测试改用 `Warm` / `Batch`。
+2. `src-tauri/src/photo_ai.rs` 的 `organization` 未使用（AI 只写 `tags` / `photo_tags`，不碰相片桶）
+   → 已删 import。
+
+**以后再看时问的问题**：编辑器当前照片 / 前台任务是否本该有更高优先级的独立队列（如果是，
+那 0.3.0 以来它们一直排在 `Warm` 里）；AI 写标签时是否本该同时落相片桶。没想清楚就不要动。
 
 ---
 

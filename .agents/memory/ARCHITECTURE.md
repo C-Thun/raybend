@@ -233,7 +233,7 @@ app.db 继续经既有迁移框架创建，设备主题/语言不复制进数据
 
 | 层 | 选型 | 当前版本 | 备注 |
 | --- | --- | --- | --- |
-| 外壳 | Tauri | `@tauri-apps/cli` 2.12.4（3.0 处于 alpha） | 分层为 3.0 迁移做准备，见 §6.2 |
+| 外壳 | Tauri | `@tauri-apps/cli` 2.13.1 · `tauri` 2.13.1（3.0 处于 alpha） | 分层为 3.0 迁移做准备，见 §6.2；2026-12-27 从 2.12.x 升上来（`webview2-com =0.39.1` / `windows-core =0.62.2` 两个 pin 仍匹配） |
 | 构建 | Vite | 8.x | RapidRAW 亦用 Vite 8 |
 | UI | Solid | **1.9.x（选定）**；`@solidjs/router` 1.0.1 | Solid 2.0 仍 RC（2.0.0-rc.21），迁移登记 `.agents/memory/FUTURE.md` |
 | 样式 | Tailwind CSS | 4.3.5 | CSS-first 配置 + CSS 变量令牌层 |
@@ -384,9 +384,10 @@ Tauri 3.0 已进入 alpha（`3.0.0-alpha.0`），已知关键变更：
 
 **重活调度**
 
-- 一条**进程级优先级队列** `src-tauri/src/work.rs`：P0 交互 / P1 前台等待 / P2 预热 / P3 批量；
-  key 去重 + 同 key 单飞（条件变量等待，不轮询）+ 协作式取消。
-  接入：预览刷新（P2）、定稿快照（P3）、源快照预热（P3）、定稿图自愈（P3）、邻图预热（P2）。
+- 一条**进程级优先级队列** `src-tauri/src/work.rs`：**两级**（2026-12-27 从 P0–P3 四档收敛）：
+  `Warm`（预热）/ `Batch`（批量）；key 去重 + 同 key 单飞（条件变量等待，不轮询）+ 协作式取消。
+  接入：预览刷新（Warm）、定稿快照（Batch）、源快照预热（Batch）、定稿图自愈（Batch）、邻图预热（Warm）。
+  ❗原来的 `Interactive` / `Foreground` 从未被构造，已删；是否恢复更细优先级见 `.agents/memory/FUTURE.md` R11。
 - **RAW 解码优先级**：`raw::worker::acquire(DecodePriority)` 闸门（不可重入，只包最外层重解码）——
   编辑器 High / 缩略图 Normal / 导出 Low，批量满载时前台可插队。
 - 过渡帧（进编辑先出图）三条契约：**同版本**（L1 栈指纹快照 / L2 空栈基准图 / L3 不出帧）、

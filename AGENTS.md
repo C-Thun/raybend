@@ -250,6 +250,7 @@ pnpm install
 pnpm tauri dev            # Linux/webkit2gtk 窗口（WSLg 显示）
 cargo check --workspace
 pnpm test:rust            # = cargo test --workspace + 自动擦屁股；❗范围必须是 `--workspace`
+pnpm lint:rust            # Rust clippy（--all-targets + AI feature）；我们的警告是 error（见下）
 
 # —— 前端质量门（改完就跑）——
 pnpm typecheck && pnpm test
@@ -286,6 +287,14 @@ pnpm release [patch|minor|major] --win-msi ...   # 或 --win-nsis（可组合）
   处理 `deps/` / `incremental/` 里的旧变体（实测同一份 `libtoml` 有 **21 个 rlib 变体**）。
   清单要跑两段 cargo（1–2 分钟），所以不适合每次编译都跑；手动深清用
   `pnpm clean:wsl --if-stale-days 0`。
+- **自己代码的 warning 是 error（2026-12-27 定，`warnings = deny`）**：规矩写在仓库根 `.cargo/config.toml`
+  的 `[build] rustflags = ["-D", "warnings"]`（`release` 镜像会自动同步它，所以 Windows 发版构建同效）。
+  - 有意保留的警告写成 `#[expect(lint, reason = "…")]`，**不写 `#[allow]`** —— 警告消失后
+    `unfulfilled_lint_expectations` 会变成 error，allowlist 不会腐烂。
+  - ❗**不要**把 `warnings = "deny"` 写进 `[workspace.lints.rust]`：它会被内联进发到 crates.io 的
+    `Cargo.toml`，下游构建会因未来 rustc 的新警告而失败（2026-12-27 实测）；`.cargo/config.toml` 不进包。
+  - registry 依赖不受影响（cargo 给它们传 `--cap-lints allow`）。`RUSTFLAGS` / `CARGO_BUILD_RUSTFLAGS` /
+    `CARGO_ENCODED_RUSTFLAGS` 会按 Cargo 优先级覆盖这份配置 —— 发版前门与预演会查实际生效的那一层有没有被旁路。
 - **Rust 测试门只认 `pnpm test:rust`（底层 `cargo test --workspace`）**：`cargo check --workspace` **不编 `#[cfg(test)]` 目标**，
   `cargo test -p raybend` 只编主库 lib —— 新增的 crate / bin 的测试目标会整个漏掉。
   2026-10-12 事故：`crates/raybend-crashpad` 的测试从诞生（e0f61c4）起就编不过，

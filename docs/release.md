@@ -141,6 +141,10 @@ gh api repos/C-Thun/raybend/environments/github-pages/deployment-branch-policies
 
 ### 3.2 发布前自检（全过再发动真格的）
 
+**2026-12-27 起这些不再是“要记着跑”的手工清单**：`pnpm release` 在**任何版本写入 / 锁 / 产物之前**自动跑
+**前门**（前端门 + `pnpm lint:rust` + `cargo test --workspace --locked` + deny 自检），失败即停、零副作用；
+`pnpm release:publish` 默认的只读模式就是**预演**（零外发全量校验，见 §6.4）。下面几条仍可用作“不构建先看一眼”：
+
 ```bash
 pnpm release test --win-msi --unsigned --dry-run                 # 计划与路径映射（不构建、不改文件）
 pnpm release test --win-msi --unsigned --with-updater --dry-run  # 私钥可读 + 路径能转成 Windows 形式
@@ -234,6 +238,17 @@ pnpm release patch --win-msi --unsigned --publish --no-crates
 `--publish` 的硬规则：必须同时指定 `--win-msi` / `--win-nsis`；不能与 `--dry-run`、`--skip-build`
 或 `test` 通道同用；它调用的发布逻辑与下面的两条指令**完全是同一个函数**，不是第二条通路。
 
+`--publish` 会依次跑**前门**（零写入，失败即停）→ 版本写入 + 构建 + `check:win` + 收口 → **预演**（零外发，失败即停）
+→ 外发（提交 / tag / 推送 / 草稿 / 上传 / 字节核对 / 公开 / crates.io / 官网）。
+前门和预演失败时没有任何副作用：前门失败时版本文件还没改；预演失败时 `release-out/` 已生成但**未提交、未推送、未上传**。
+
+应急时可以显式跳过（**必须写理由**，被跳过的门会记进 `raybend-build.json` / `release-index.json` 的 `gates.preflight` 与 `.release/gates/v<版本>.json`）：
+
+```bash
+pnpm release patch --win-msi --unsigned --publish --skip-preflight=紧急安全修复   # 跳前门（零写入那一段）
+# release:publish 侧的对应开关是 --skip-rehearsal=<理由>（只跳远端/重型检查；本地不变量不能跳，且不自动发 crate）
+```
+
 **版本号怎么定档**（2026-11-17 定，判据优先看「用户的数据要不要跟着变」）：
 
 | 情形 | 定档 | 例 |
@@ -263,7 +278,9 @@ pnpm release patch --win-msi --unsigned           # 准备：构建 + 生成 rel
 pnpm release:publish release-out/v0.1.3 --execute # 发布：提交 / tag / 推送 / 草稿 / 上传 / 公开 / 等官网 / crates.io
 ```
 
-`release:publish` **默认只读预览**，必须显式 `--execute` 才会联网与改 git。
+`release:publish` **默认只读预演**（零外发的全量校验：工作树与来源、gh 登录、远端 Release 与已有资产、
+crates.io 凭据 / 索引 / 本地重打包预比对、官网 workflow 可达性），必须显式 `--execute` 才会联网写入与改 git。
+预演报告落在 `.release/gates/v<版本>.json`（`mode` 区分 `preview` / `execute`，`checks[]` 逐项写明通过或卡在哪一道）。
 
 ### 6.3 参数速查
 
@@ -278,6 +295,8 @@ pnpm release:publish release-out/v0.1.3 --execute # 发布：提交 / tag / 推�
 | `--ai=auto|required|off` | AI 模型外挂策略（附录 D） |
 | `--no-crates` | 这次不同步 crates.io |
 | `--publish` | 准备完直接发布（§6.1） |
+| `--skip-preflight=<理由>` | 跳过前门（前端门 / clippy / Rust 测试）；**必须带理由**，跳过记录写进构建清单与发布索引 |
+| `--skip-rehearsal=<理由>` | （`release:publish` 用）跳过预演的远端/重型检查；本地不变量照常核对，且不自动发 crate |
 | `--channel beta` | 预览通道（只有 NSIS） |
 | `--win-dir <路径>` | 换 Windows 构建盘（同 §5） |
 | `--dry-run` | 只打印计划与路径映射，不构建、不写文件 |
@@ -285,7 +304,9 @@ pnpm release:publish release-out/v0.1.3 --execute # 发布：提交 / tag / 推�
 
 ### 6.4 两条指令各自做了什么（排障时看这段）
 
-**第一条（准备）**：同步版本号（`package.json` + `Cargo.toml` workspace 版本 + `Cargo.lock` 里**全部 workspace 成员**，
+**第一条（准备）**：**前门**（零写入：deny 自检 → `typecheck` / `test` / `lint:colors` / `lint:arch` / `lint:i18n` →
+`pnpm lint:rust`（clippy，`--all-targets` + AI feature）→ `cargo test --workspace --locked`；任一失败即停）→
+同步版本号（`package.json` + `Cargo.toml` workspace 版本 + `Cargo.lock` 里**全部 workspace 成员**，
 由 `[workspace] members` 动态解析）→ 重生成许可清单 → 前端构建一次（WSL）→ 镜像源码到 Windows 本地盘 →
 Windows cargo 构建主程序与 worker → 打所选安装器 → 核对嵌入前端与 worker 协议 → 验签（或显式 unsigned）→
 生成全新的 `release-out/v版本/`。
@@ -293,11 +314,17 @@ Windows cargo 构建主程序与 worker → 打所选安装器 → 核对嵌入�
 可选 `latest.json` 与 `RELEASE-NOTES.md`；**只收本版文件**，缺目标安装器直接失败，旧包不混入，目录必须全新。
 发布前会重算 `latest.json` 与磁盘上的逐字节比对（含 `notes`），任何不一致都拒绝上传 —— 所以「本版变更」的提取逻辑只许有一份（`scripts/lib/release-artifacts.mjs::releaseNotesSummary`）。
 
-**第二条（发布）**：核对安装器哈希、更新签名与地址、版本事务、许可锁摘要、构建时源码快照 →
-只自动提交 `package.json` / `Cargo.toml` / `Cargo.lock` / `public/legal/third-party.json` →
-创建本版 tag → 原子推送 `master` + 本版 tag → 建草稿 Release → 上传全部资产 → 核对远端 SHA-256 →
-公开 Release → 等官网 Actions（Release 事件触发：注入版本与安装包直链、构建、发 Pages）→
-（正式版）同步 crates.io。
+**第二条（发布）**分两段：**预演**（零外发）→ **外发**（只写入）。
+
+* **预演**（`scripts/lib/release-rehearsal.mjs`）：安装器哈希 / 更新签名与地址 / 版本事务 / 许可锁摘要 /
+  构建时源码快照 / 无并行改动 / deny 未旁路 → `gh auth status` → 远端 Release 与已有资产逐字节 →
+  crates.io 凭据 + 索引 + 版本占用 + 本地重打包预比对 → 官网 `website.yml` 存在且 active；
+  `github-pages` 的 tag 规则与 Actions 排队只告知、不阻断。**任一项失败即停，此时未提交 / 未推送 / 未上传 / 未公开 / 未发 crate**。
+* **外发**：只自动提交 `package.json` / `Cargo.toml` / `Cargo.lock` / `public/legal/third-party.json` →
+  创建本版 tag → 原子推送 `master` + 本版 tag → 建草稿 Release → 上传全部资产 →
+  **核对远端 SHA-256（外发段唯一保留的闸：对不上就不公开、不发 crate）** →
+  公开 Release → （正式版）同步 crates.io → 等官网 Actions（Release 事件触发：注入版本与安装包直链、构建、发 Pages）。
+  发不发文 / 是否已发布由预演定下来，外发段不重新判定。
 
 ### 6.5 重跑与中断的语义
 
@@ -309,6 +336,10 @@ Windows cargo 构建主程序与 worker → 打所选安装器 → 核对嵌入�
   「发布未完成（构建产物与版本提交保留，不回收工作树）」，并按上下文直接给出重跑命令。
   演练/受伤后的核对：`git status --short` 应只显示发布脚本自己的版本写入（或干脆为空），
   万一工作树被改回了旧版本号，`git restore -- Cargo.toml Cargo.lock package.json` 回到 HEAD 即可，不要重新构建。
+- **预演失败**：没有任何对外写入（未提交 / 未推送 / 未上传 / 未公开 / 未发 crate），`release-out/` 保留。
+  修好后重跑 `pnpm release:publish <目录>`（默认只读 = 再预演一次；确认后加 `--execute`）即可，**不必重编 15 分钟**。
+  若要放弃本次发版：`git restore -- package.json Cargo.toml Cargo.lock public/legal/third-party.json`。
+- **前门失败**：版本文件、`dist/`、锁、镜像一样都没动过（零副作用），修好重跑原命令即可。
 - **公开后官网失败**：报错，但 **Release 已公开的事实不回滚**；排障后重跑不会重传安装器，
   对匹配的已失败官网工作流会自动重跑一次并等待。再失败就照日志修，不反复重传或循环重跑。
 - **不能用发布指令续跑的情形**：构建来源之后又出现了**新的独立提交**（HEAD 的父不再是构建来源）——
@@ -361,6 +392,9 @@ Windows cargo 构建主程序与 worker → 打所选安装器 → 核对嵌入�
   （`raybend-build.json` 的 `sourceFiles` + 版本文件逐字节比对）。期间任何改动 —— 哪怕只给 `package.json`
   加一行脚本、哪怕已经提交 —— 都会让发布在校验处中断，而且失败回滚会与已提交内容冲突
   （报错会变成 `AggregateError`，真实原因被吞掉）。动仓库前先看 `.release/build.lock` 与镜像侧 `source.lock`。
+- **不得旁路编译期 deny**：`RUSTFLAGS` / `CARGO_BUILD_RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` 会按优先级覆盖
+  `.cargo/config.toml` 的 `[build] rustflags`；发版前门与预演都会查实际生效的那一层，被旁路直接报错
+  （拒绝在“警告不再失败”的配置下发版）。
 - **发布动作由人类执行**：Agent 不碰私钥、不 push、不打 tag、不发布。
 - **发布提交只含版本文件**：`package.json` / `Cargo.toml` / `Cargo.lock` / `public/legal/third-party.json`；
   其它改动一律先由人提交，否则发布流程会阻断。
@@ -372,6 +406,11 @@ Windows cargo 构建主程序与 worker → 打所选安装器 → 核对嵌入�
 
 | 症状 | 根因 | 做法 / 落点 |
 | --- | --- | --- |
+| 每次发版日志里一堆 warning（0.3.0：7 条 rustc warning + 156 条 clippy） | 发布脚本不做任何质量门；警告只是「打印」不会失败，所以没人管 | 2026-12-27：`.cargo/config.toml` 的 `[build] rustflags = ["-D", "warnings"]` + 清完 13 条 rustc warning + `pnpm lint:rust` 清零 clippy；已知项一律 `#[expect(…, reason = "…")]`（警告消失会变 error，allowlist 不会腐烂） |
+| 发版日志里有大量 `[handlebars::render] Rendering value: …` Debug 行 | `cargo tauri bundle -vv` 的 bundler 调试刷屏（不是错误） | `scripts/lib/release-windows.mjs` 改 `-v`（2026-12-27） |
+| `cargo publish` 每次都刷 7 条 `package … is yanked` | 锁文件里钉了 7 个已 yank 的包（直接依赖 `lcms2 6.2.0` 就在其中） | 2026-12-27 出差跑 `cargo update` 脱离 yanked（lcms2 6.3.0 / serde 1.0.230 …）；交付后 `cargo update --dry-run` 为 0 条 |
+| crates.io 打印「checksum 核对通过」，实际根本没比对 | `cargo 1.99` 的 `.crate` 落在 `target/package/tmp-crate/`，旧脚本只认 `target/package/`；`local === undefined` 时那句「核对通过」是**空过**，打印的是远端 checksum | 2026-12-27：`findLocalCrate` / `readLocalCrateSha` 双路径探测，**找不到包就硬失败**；`verified` 只在真比对时为 `true` |
+| 预演/前门拦下来以后还得重编 15 分钟 | 以前没有任何“只读校验”段，所有检查都混在写入之后 | 2026-12-27：前门（版本写入前）+ 预演（外发前，零外发）两段；失败时零副作用，`release:publish` 默认只读就是重跑预演 |
 | `cargo metadata --locked` 拒绝写锁：`cannot update the lock file … --locked` | 发版只同步了两个包在 `Cargo.lock` 里的版本，**新增的 workspace 成员漏了**（首次是 `raybend-crashpad`） | `versionEdits` 改为按 `[workspace] members` 动态解析（`d3a03ac`）；新增成员自动跟上 |
 | 「创建后未找到 Release，请重跑同一指令」（草稿明明建成了） | ① `GET /releases/tags/<tag>` **对 draft 固定 404**；② 列表端点对**刚创建的草稿**有秒级索引延迟 | ① 改用列表端点匹配 `tag_name`（`940eaa4`），带断言防回归；② `create` 之后用 `wait` 轮询 10 次（约 18s）再判失败（2026-10-31 v0.1.4 第二次踩到，同日记 `.agents/implementations/`）|
 | 已装版本检查更新报「更新失败：Could not fetch a valid release JSON from the remote」 | 最新那版**没带 `--with-updater`**：它没有 `latest.json`，而 `releases/latest/download/latest.json` 永远指向**最新** Release → 404，链整条断掉（2026-10-31：v0.1.4 就是这么发的，0.1.3 用户全部卡住） | 发一版带 `--with-updater` 的修复（更新会直接跳过去）；`pnpm release` 已加断链防护：仓里有更新公钥的正式版必须带 `--with-updater`，确实不带要显式 `--no-updater`（2026-10-31） |
