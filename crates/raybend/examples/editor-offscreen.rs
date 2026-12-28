@@ -134,7 +134,7 @@ fn save_png(path: &PathBuf, pixels: &[u8], width: u32, height: u32) -> Result<()
 
 fn area_spec(index: usize) -> AreaSpec {
     AreaSpec {
-        kind: if index % 2 == 0 {
+        kind: if index.is_multiple_of(2) {
             AreaKind::Point {
                 x: 0.5,
                 y: 0.5,

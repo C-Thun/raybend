@@ -1,0 +1,16 @@
+# 我们自己的三个 crate（raybend / raybend-desktop / raybend-crashpad）不允许带警告出门：
+# 已知且有意保留的警告逐条写成 `#[expect(lint, reason = "…")]`（警告消失后会变成
+# unfulfilled_lint_expectations 错误，allowlist 不会腐烂），清单之外的任何新警告直接编译失败。
+#
+# ❗**不要**把 `warnings = "deny"` 写进 `[workspace.lints.rust]`：它会被内联进发到 crates.io 的
+#    `Cargo.toml`（2026-12-27 实测：打包后的 Cargo.toml 里能看到内联后的 `[lints.*]`），
+#    下游编译 raybend 时会带上 `-D warnings`，未来 rustc 的新警告会打断**下游**的构建。
+#    这里用 `[build] rustflags` 就不进包。
+#
+# registry 依赖不受影响：cargo 给它们传 `--cap-lints allow`（2026-12-27 实测确认）。
+#
+# ⚠️ `RUSTFLAGS` / `CARGO_BUILD_RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` 会按 Cargo 优先级
+#    **覆盖**这份配置（空 RUSTFLAGS / 空 encoded 也算覆盖）—— 发版前门与预演会检查实际生效的那一层。
+#    Windows 发版镜像由 `scripts/lib/release-mirror.mjs` 同步 `.cargo/`，所以 Windows 构建同样生效。
+[build]
+rustflags = ["-D", "warnings"]

@@ -312,15 +312,17 @@ mod tests {
         }
     }
     fn viewport() -> Viewport {
-        let mut v = Viewport::default();
-        v.viewport_size = (1200.0, 900.0);
-        v.clip_rect = Some(ClipRect {
-            x: 100.0,
-            y: 80.0,
-            width: 900.0,
-            height: 700.0,
-        });
-        v.image_size = (600, 400);
+        let mut v = Viewport {
+            viewport_size: (1200.0, 900.0),
+            clip_rect: Some(ClipRect {
+                x: 100.0,
+                y: 80.0,
+                width: 900.0,
+                height: 700.0,
+            }),
+            image_size: (600, 400),
+            ..Default::default()
+        };
         v.refit();
         v
     }

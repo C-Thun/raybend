@@ -54,11 +54,10 @@ pub struct Shutdown {
 impl Shutdown {
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
-        if let Ok(slot) = self.process.lock() {
-            if let Some(proc) = slot.as_ref() {
+        if let Ok(slot) = self.process.lock()
+            && let Some(proc) = slot.as_ref() {
                 worker_process::kill_proc(proc);
             }
-        }
     }
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
@@ -185,14 +184,13 @@ impl Worker {
     pub fn shutdown(&mut self) {
         if let Some(proc) = self.process.take() {
             worker_process::kill_proc(&proc);
-            if let Ok(mut slot) = self.shutdown.process.lock() {
-                if slot
+            if let Ok(mut slot) = self.shutdown.process.lock()
+                && slot
                     .as_ref()
                     .is_some_and(|current| Arc::ptr_eq(current, &proc))
                 {
                     slot.take();
                 }
-            }
         }
     }
 }

@@ -1262,8 +1262,8 @@ mod tests {
             let first = scope.spawn(move || {
                 let cancelled = || first_cancel.load(std::sync::atomic::Ordering::SeqCst);
                 render_cached_with_cancellable(
-                    &thumbs,
-                    &abs,
+                    thumbs,
+                    abs,
                     SizeClass::Grid,
                     T0,
                     None,
@@ -1285,7 +1285,7 @@ mod tests {
             entered_rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
             let second_calls = std::sync::Arc::clone(&second_calls);
             let second = scope.spawn(move || {
-                render_cached_with(&thumbs, &abs, SizeClass::Grid, T0, None, || {
+                render_cached_with(thumbs, abs, SizeClass::Grid, T0, None, || {
                     second_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Ok(Some(render::Thumb {
                         data: vec![7, 8, 9],
@@ -1355,16 +1355,15 @@ mod tests {
         let thumbs = thumbs_db(dir.path());
         let mut stack = crate::store::develop::DevelopStack::default();
         stack.params.insert("exposure".into(), 1.0);
-        for size in [SizeClass::Grid] {
-            let first = render_cached_with(&thumbs, &raw, size, T0, Some(&stack), || {
-                render::render_preview_or_else(Some(&preview), size, || panic!("RAW decoded"))
-            }).unwrap();
-            assert!(render::is_valid_avif(&first));
-            let second = render_cached_with(&thumbs, &raw, size, T0, Some(&stack), || {
-                panic!("small cache hit should not even read the preview")
-            }).unwrap();
-            assert_eq!(first, second);
-        }
+        let size = SizeClass::Grid;
+        let first = render_cached_with(&thumbs, &raw, size, T0, Some(&stack), || {
+            render::render_preview_or_else(Some(&preview), size, || panic!("RAW decoded"))
+        }).unwrap();
+        assert!(render::is_valid_avif(&first));
+        let second = render_cached_with(&thumbs, &raw, size, T0, Some(&stack), || {
+            panic!("small cache hit should not even read the preview")
+        }).unwrap();
+        assert_eq!(first, second);
         // A source replacement must invalidate the small image too.
         std::fs::write(&raw, b"changed raw source with a different length").unwrap();
         let mut rerendered = false;

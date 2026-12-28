@@ -267,7 +267,11 @@ pub(crate) fn read_inner<R: Runtime>(window: &WebviewWindow<R>) -> Result<PixelR
 }
 
 /// 内框 ↔ 外框换算需要的两组差值：原点偏移、外框比内框多出的宽高。
-#[cfg(any(windows, test))]
+///
+/// 只在 Windows 用（两个调用方都在 `#[cfg(windows)]` 里）：它要一个**真窗口**才能量，
+/// Linux 的单元测试拿不到窗口，所以不再按 `test` 编译（2026-12-27；此前在 Linux 测试
+/// 目标里编出来却没人调用，是一条 dead_code 警告）。
+#[cfg(windows)]
 fn frame_metrics<R: Runtime>(
     window: &WebviewWindow<R>,
 ) -> Result<((i32, i32), (i64, i64)), String> {

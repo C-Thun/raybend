@@ -317,7 +317,8 @@ impl Band {
             return 0.0;
         }
         let span = band.end - band.core;
-        if !(span > 1e-6) {
+        // NaN 也算「没有跨度」：`!(x > y)` 与 `x <= y` 在 NaN 上不同，这里要的是前者。
+        if span.is_nan() || span <= 1e-6 {
             return 0.0;
         }
         let t = ((value - band.core) / span).clamp(0.0, 1.0);

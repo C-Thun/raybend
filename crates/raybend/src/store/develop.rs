@@ -233,6 +233,7 @@ impl Area {
     /// * 容差曾是 `0..1`，在这里统一折算到 `100..1000`（旧定稿 / 侧车不经过 DB `load`）；
     /// * 旧定义的 `seed_version` **不能按新定义解释**，先把层关掉，等重新取样，
     ///   不能悄悄把旧线性种子当感知域种子用。
+    ///
     /// 控制点的两段范围 `(core, end)`；全图层返回 `None`。
     ///
     /// 旧形状只有 `tolerance`（= 过渡终点），这里按
@@ -2698,7 +2699,7 @@ mod tests {
     fn batch_flags_match_the_single_photo_judge() {
         // 三张：没编辑过 / 编辑过（动了一个参数）/ 有栈但只剩自动基线（不算编辑）
         let (conn, first) = catalog_with_asset();
-        let mut add_asset = || {
+        let add_asset = || {
             conn.execute(
                 "INSERT INTO assets (rating, flag, imported_at, updated_at) VALUES (0, 'none', 0, 0)",
                 [],
@@ -3421,8 +3422,10 @@ mod tests {
     #[test]
     fn single_layer_at_full_strength_keeps_the_legacy_json_and_signature() {
         // 定稿哈希就是对这份 JSON 做的 FNV：老数据（单支 @100%）必须逐字不变。
-        let mut stack = DevelopStack::default();
-        stack.lut_chain = vec![LutLayer::new("film")];
+        let stack = DevelopStack {
+            lut_chain: vec![LutLayer::new("film")],
+            ..Default::default()
+        };
         let text = serde_json::to_string(&stack).unwrap();
         assert!(text.contains(r#""lut_id":"film""#), "{text}");
         assert!(!text.contains("lut_chain"), "{text}");
@@ -3453,13 +3456,15 @@ mod tests {
 
     #[test]
     fn zero_strength_chain_is_not_active() {
-        let mut stack = DevelopStack::default();
-        stack.lut_enabled = Some(true);
-        stack.lut_chain = vec![LutLayer {
-            id: "film".into(),
-            enabled: true,
-            strength: 0.0,
-        }];
+        let mut stack = DevelopStack {
+            lut_enabled: Some(true),
+            lut_chain: vec![LutLayer {
+                id: "film".into(),
+                enabled: true,
+                strength: 0.0,
+            }],
+            ..Default::default()
+        };
         assert!(!stack.lut_chain_active(), "0% 强度等于没有 LUT，不应让导出报缺文件");
         stack.lut_chain[0].strength = 0.5;
         assert!(stack.lut_chain_active());
@@ -3467,8 +3472,10 @@ mod tests {
 
     #[test]
     fn chain_validation_rejects_empty_duplicate_and_too_many_layers() {
-        let mut stack = DevelopStack::default();
-        stack.lut_chain = vec![LutLayer::new("a")];
+        let mut stack = DevelopStack {
+            lut_chain: vec![LutLayer::new("a")],
+            ..Default::default()
+        };
         assert!(stack.validate().is_ok());
         // 重复
         stack.lut_chain = vec![LutLayer::new("a"), LutLayer::new("a")];
@@ -3477,21 +3484,27 @@ mod tests {
         stack.lut_chain = (0..=MAX_LUT_LAYERS).map(|i| LutLayer::new(format!("l{i}"))).collect();
         assert!(stack.validate().is_err(), "最多 {MAX_LUT_LAYERS} 层");
         // 强度越界 / 非法 id
-        let mut bad = DevelopStack::default();
-        bad.lut_chain = vec![LutLayer { id: "a".into(), enabled: true, strength: 1.5 }];
+        let mut bad = DevelopStack {
+            lut_chain: vec![LutLayer { id: "a".into(), enabled: true, strength: 1.5 }],
+            ..Default::default()
+        };
         assert!(bad.validate().is_err());
         bad.lut_chain = vec![LutLayer { id: "a/b".into(), enabled: true, strength: 1.0 }];
         assert!(bad.validate().is_err());
         // 总开关开着但链是空的
-        let mut empty = DevelopStack::default();
-        empty.lut_enabled = Some(true);
+        let empty = DevelopStack {
+            lut_enabled: Some(true),
+            ..Default::default()
+        };
         assert!(empty.validate().is_err());
     }
 
     #[test]
     fn signature_tracks_chain_order_and_strength() {
-        let mut a = DevelopStack::default();
-        a.lut_chain = vec![LutLayer::new("x"), LutLayer::new("y")];
+        let a = DevelopStack {
+            lut_chain: vec![LutLayer::new("x"), LutLayer::new("y")],
+            ..Default::default()
+        };
         let mut b = a.clone();
         b.lut_chain.swap(0, 1);
         assert_ne!(a.signature(), b.signature(), "顺序必须改变指纹");
@@ -3502,22 +3515,28 @@ mod tests {
         d.lut_chain[1].enabled = false;
         assert_ne!(a.signature(), d.signature(), "单层开关必须改变指纹");
         // 单层 @100% 与旧单支的指纹一致（缓存不无谓失效）
-        let mut single = DevelopStack::default();
-        single.lut_chain = vec![LutLayer::new("film")];
-        let mut legacy = DevelopStack::default();
-        legacy.lut_chain = vec![LutLayer::new("film")];
+        let single = DevelopStack {
+            lut_chain: vec![LutLayer::new("film")],
+            ..Default::default()
+        };
+        let legacy = DevelopStack {
+            lut_chain: vec![LutLayer::new("film")],
+            ..Default::default()
+        };
         assert_eq!(single.signature(), legacy.signature());
     }
 
     #[test]
     fn chain_round_trips_through_the_catalog() {
         let (conn, asset_id) = catalog_with_asset();
-        let mut stack = DevelopStack::default();
-        stack.lut_chain = vec![
-            LutLayer::new("film"),
-            LutLayer { id: "warm".into(), enabled: false, strength: 0.4 },
-        ];
-        stack.lut_enabled = Some(true);
+        let stack = DevelopStack {
+            lut_chain: vec![
+                LutLayer::new("film"),
+                LutLayer { id: "warm".into(), enabled: false, strength: 0.4 },
+            ],
+            lut_enabled: Some(true),
+            ..Default::default()
+        };
         save(&conn, asset_id, &stack, 1).unwrap();
         let loaded = load(&conn, asset_id).unwrap();
         assert_eq!(loaded.lut_chain, stack.lut_chain);

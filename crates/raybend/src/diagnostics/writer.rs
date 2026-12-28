@@ -134,10 +134,11 @@ pub fn session_header(started: SystemTime, session_id: &str) -> String {
     let offset = timefmt::local_offset_minutes();
     let local = timefmt::local_iso_seconds(started, offset.unwrap_or(0));
     format!(
-        "=== session {local} {} {} {} cpu={}t pid={} id={session_id} ===",
+        "=== session {local} {} {} {}-{} cpu={}t pid={} id={session_id} ===",
         crate::version(),
         if cfg!(debug_assertions) { "dev" } else { "release" },
-        format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
         std::thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get),
         std::process::id(),
     )

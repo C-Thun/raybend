@@ -84,7 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // compensation LUT and attachment encoding together get a 2-code budget.
         let reference = working.to_rgb16(&profile)?;
         let mut max_error = 0;
-        for (pixel, expected) in pixels.chunks_exact(4).zip(reference) {
+        for (pixel, expected) in pixels.as_chunks::<4>().0.iter().zip(reference) {
             assert_eq!(pixel[3], 255);
             for c in 0..3 {
                 let value = ((u32::from(expected[c]) + 128) / 257) as u8;
@@ -117,7 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let back = icc::input_rgb16_to_working(&target, &device)?;
         let reference = icc::working_to_output_rgb16(&icc::srgb_icc()?, &back)?;
         let mut error = 0;
-        for (pixel, expected) in pixels.chunks_exact(4).zip(reference) {
+        for (pixel, expected) in pixels.as_chunks::<4>().0.iter().zip(reference) {
             for c in 0..3 {
                 error = error.max(pixel[c].abs_diff(((u32::from(expected[c]) + 128) / 257) as u8));
             }
@@ -128,7 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(pixels, renderer.render(&viewport, (width, 1)));
         renderer.set_proof(Some(Arc::clone(&proof)), true);
         let warnings = renderer.render(&viewport, (width, 1));
-        for (pixel, source) in warnings.chunks_exact(4).zip(working.pixels()) {
+        for (pixel, source) in warnings.as_chunks::<4>().0.iter().zip(working.pixels()) {
             if proof.simulate(*source).1 {
                 assert!(pixel[0] >= 254 && pixel[1] <= 1 && pixel[2] >= 254);
             }
@@ -167,7 +167,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let reference = render_working_reference(&source, &tone, &DevelopStages::default())?
             .to_rgb16(&icc::srgb_icc()?)?;
         let mut error = 0;
-        for (pixel, expected) in pixels.chunks_exact(4).zip(reference) {
+        for (pixel, expected) in pixels.as_chunks::<4>().0.iter().zip(reference) {
             for c in 0..3 {
                 error = error.max(pixel[c].abs_diff(((u32::from(expected[c]) + 128) / 257) as u8));
             }
@@ -199,7 +199,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     renderer.set_sc_rgb_reference(Some(203.0 / 80.0));
     let actual = renderer.render(&viewport, (width, 1));
     assert_eq!(actual.len(), width as usize * 8);
-    for (pixel, input) in actual.chunks_exact(8).zip(working.pixels()) {
+    for (pixel, input) in actual.as_chunks::<8>().0.iter().zip(working.pixels()) {
         let rgb = raybend::develop::color::mat3_vec3(
             [
                 [1.660491, -0.5876411, -0.07284986],

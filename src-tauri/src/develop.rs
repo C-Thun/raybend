@@ -918,7 +918,7 @@ fn diff_areas(asset_id: i64, before: &DevelopStack, after: &DevelopStack, ops: &
         .filter_map(|(index, row)| row.map(|id| (index, id)))
         .filter(|(_, id)| !after.areas.iter().any(|area| area.id == *id))
         .collect();
-    removed.sort_by(|a, b| b.0.cmp(&a.0));
+    removed.sort_by_key(|(index, _)| std::cmp::Reverse(*index));
     let mut rows = before_rows.clone();
     for (index, id) in &removed {
         let area = before

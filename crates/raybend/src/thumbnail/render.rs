@@ -797,6 +797,7 @@ fn should_resolve_working_color(size: SizeClass, edit: Option<&DevelopStack>) ->
 /// 两档各自的条件：
 /// * `Overview`：**不看有没有编辑**，有就用（`prefers_embedded`）—— 近似即用；
 /// * `Grid`：没编辑才用 —— 有编辑必须真解码，否则「编辑过的图与没编辑的图一样」。
+///
 /// `Screen` / `Full` 永远不用（看图的像素不能是机内 JPEG）。
 fn should_use_embedded_preview(size: SizeClass, edit: Option<&DevelopStack>) -> bool {
     size.prefers_embedded()
@@ -1592,7 +1593,7 @@ mod tests {
         assert_eq!(SizeClass::Screen.long_edge(), 1920);
         // 真身档（2026-10-11 加）：不缩放 —— 「长边」是个大于任何相机的哨兵
         assert_eq!(SizeClass::Full.long_edge(), FULL_LONG_EDGE);
-        assert!(FULL_LONG_EDGE > 12240, "要大于今天最大的相机像素数（100MP ≈ 12240px）");
+        const { assert!(FULL_LONG_EDGE > 12240, "要大于今天最大的相机像素数（100MP ≈ 12240px）") };
         assert!(SizeClass::Full.is_full());
         assert!(!SizeClass::Screen.is_full());
         // 总览档（2026-12 加）：只服务编辑左那一个 ~250 CSS px 的导航框

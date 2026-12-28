@@ -499,7 +499,9 @@ mod tests {
             sharpen_display(&mut expected, w, h, &plan);
             let _ = &mut cpu;
             let working: Vec<f32> = encoded
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .flat_map(|pixel| to_working([pixel[0], pixel[1], pixel[2]]))
                 .collect();
             fill_source_for_test(&sharpen, &queue, w, h, &working);
@@ -508,7 +510,9 @@ mod tests {
             queue.submit(Some(encoder.finish()));
             let actual_working = read_output_for_test(&sharpen, &device, &queue).expect("读回");
             let actual: Vec<f32> = actual_working
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .flat_map(|pixel| to_encoded([pixel[0], pixel[1], pixel[2]]))
                 .collect();
             let max = actual

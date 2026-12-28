@@ -552,7 +552,7 @@ mod tests {
         };
         for external in [false, true] {
             let catalog = CatalogDb::create(
-                &dir.path()
+                dir.path()
                     .join(if external { "external" } else { "export" }),
                 "库",
                 None,

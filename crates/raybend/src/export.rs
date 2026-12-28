@@ -1182,10 +1182,8 @@ mod tests {
         p.directory = "relative".into();
         p.format = "raw".into();
         assert_eq!(p.validate(true).errors.len(), 6);
-        for format in ["png"] {
-            p.format = format.into();
-            assert!(!p.validate(false).errors.contains_key("quality"));
-        }
+        p.format = "png".into();
+        assert!(!p.validate(false).errors.contains_key("quality"));
     }
     #[test]
     fn captured_validation_preserves_latest_and_checks_source_hash_and_reference() {

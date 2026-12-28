@@ -314,7 +314,7 @@ mod tests {
                 let expected =
                     working_to_output_rgb16_reference(&profile, working.pixels()).unwrap();
                 let mut max_error = 0;
-                for (a, e) in actual.chunks_exact(4).zip(expected) {
+                for (a, e) in actual.as_chunks::<4>().0.iter().zip(expected) {
                     for c in 0..3 {
                         max_error =
                             max_error.max(a[c].abs_diff(((u32::from(e[c]) + 128) / 257) as u8));

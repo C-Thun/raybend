@@ -203,7 +203,7 @@ mod integration_tests {
     impl Harness {
         fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
-            let app = AppDb::open(&root.path().join("app"), 1).unwrap();
+            let app = AppDb::open(root.path().join("app"), 1).unwrap();
             let mut catalog = Connection::open_in_memory().unwrap();
             crate::store::pragma::apply(&catalog, true).unwrap();
             migration::apply(

@@ -839,7 +839,7 @@ struct DevelopJob {
     transition_soften: Option<f32>,
 }
 
-/// 显影线程手里缓存的**线性源**（一张照片一份，含按档位缩好的预览副本）。
+/// 显影线程手里缓存的**线性源**（一张照片一份）。
 struct CachedSource {
     storage: Option<raybend::store::session::TaskAccess>,
     reference: ReferenceCache,
@@ -848,8 +848,6 @@ struct CachedSource {
     path: String,
     /// 全尺寸线性源（显影的唯一输入）
     full: Arc<LinearImage>,
-    /// 屏幕档副本（第一次要预览档时缩一次，之后一直用）
-    preview: Option<Arc<LinearImage>>,
     /// **分析图**（长边 1/4，链之前的线性源）—— 只依赖照片，参数变了不用重缩
     analysis_source: Option<LinearImage>,
     /// **动态反差的分析结果** + 它是用哪组链参数算出来的（见 [`Resolved::chain_key`]）。
@@ -2290,9 +2288,11 @@ fn session_loop(
     let mut retry_delay = Duration::ZERO;
     let mut latest_job: u64 = 0;
     let mut consecutive_errors: u32 = 0;
-    let mut session = SessionParams::default();
-    session.session_id = session_id;
-    session.active_job = Arc::clone(active_job);
+    let mut session = SessionParams {
+        session_id,
+        active_job: Arc::clone(active_job),
+        ..Default::default()
+    };
 
     loop {
         let mut pending_resize = None;
@@ -3901,7 +3901,6 @@ fn run_develop_job(
                     source_signature: signature,
                     path,
                     full: Arc::new(source.image),
-                    preview: None,
                     analysis_source: None,
                     local_tone: None,
                     as_shot_temperature,

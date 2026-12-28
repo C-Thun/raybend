@@ -1055,7 +1055,7 @@ mod tests {
         assert_eq!(directories_for_tag(&cat, "旅行", 20, 0).unwrap(), ["photos/云南"]);
         assert_eq!(directory_tag_counts(&cat).unwrap().get("旅行"), Some(&1));
         assert!(photo_tags(&cat, id).unwrap().is_empty());
-        assert!(set_directory_tag(&cat, "photos/云南", "旅行", true, 3).unwrap() == false);
+        assert!(!set_directory_tag(&cat, "photos/云南", "旅行", true, 3).unwrap());
         assert!(set_directory_tag(&cat, "photos/云南", "旅行", false, 4).unwrap());
         assert!(directories_for_tag(&cat, "旅行", 20, 0).unwrap().is_empty());
         assert!(set_directory_tag(&cat, "../escape", "旅行", true, 2).is_err());
@@ -1366,7 +1366,7 @@ mod tests {
         let cat = db(DbKind::Catalog);
         let id = asset(&cat);
         let original = photo_ref(&cat, "A", id).unwrap().unwrap();
-        assert_eq!(valid_member_refs(&cat, vec![original.clone()]).unwrap(), [original.clone()]);
+        assert_eq!(valid_member_refs(&cat, vec![original.clone()]).unwrap(), std::slice::from_ref(&original));
         cat.execute("DELETE FROM assets WHERE id = ?1", [id]).unwrap();
         cat.execute("INSERT INTO assets(id, imported_at, updated_at) VALUES (?1, 2, 2)", [id]).unwrap();
         assert_ne!(photo_ref(&cat, "A", id).unwrap().unwrap().photo_uid, original.photo_uid);

@@ -93,6 +93,14 @@ fn try_attach(recorder: &Arc<CrashRecorder>, crashes_dir: &Path) -> Result<Crash
     // ① 硬崩溃（访问违例 / 栈溢出 / invalid parameter…）：crash-handler 接得住
     let handler = {
         let client = Arc::clone(&client);
+        // SAFETY: `make_crash_event` 的回调跑在**已经崩溃的进程**里（Linux 上是信号上下文），
+        // 上游要求「尽量少做事、把重活挪到进程外」。这里只做一件事：把 dump 请求交给
+        // **事先连好**的崩溃助手进程（`raybend-crashpad`）—— 写盘、压缩、符号化都在那边；
+        // 本进程里只有一次 `Mutex::lock` + 一次管道请求，失败一律吞掉（`unwrap_or(false)`），
+        // 不 panic、不回退到外层。
+        // ⚠️ 它**不是** async-signal-safe（锁与 IPC 可能分配内存）：这是「宁可把 dump 交出去」
+        //    的取舍，与 `specs/logging-and-crash-report.md` 的设计一致；要改这个取舍必须连
+        //    助手进程一起改。
         let event = unsafe {
             crash_handler::make_crash_event(move |context: &crash_handler::CrashContext| {
                 let handled = client

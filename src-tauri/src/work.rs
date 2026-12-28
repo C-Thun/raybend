@@ -29,17 +29,18 @@ use std::time::{Duration, Instant};
 /// 优先级（**数值越小越先跑**）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
-    /// 编辑器当前照片（换照片 / 过渡帧 / 当前参数）。
-    Interactive = 0,
-    /// 用户正等着看的（打开全屏、切换定稿、导出预览）。
-    Foreground = 1,
     /// 预热（1920 预览、邻图预取、缩略图后台补）。
-    Warm = 2,
+    Warm = 0,
     /// 批量（定稿快照、raw-original 小图、AI 批处理）。
-    Batch = 3,
+    Batch = 1,
 }
 
-const LEVELS: usize = 4;
+/// 队列级数 = `Priority` 的变体数（`priority as usize` 直接当下标）。
+///
+/// 2026-12-27 收敛为两级：生产代码只构造 `Warm` 与 `Batch`，原先的
+/// `Interactive` / `Foreground` 从未被构造（4 级队列里 2 级永远空），已删除；
+/// 是否要恢复更细的优先级见 `.agents/memory/FUTURE.md` 的 should 档登记。
+const LEVELS: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkScope {
@@ -531,7 +532,11 @@ impl WorkQueue {
         log::debug!("[work] scope 已取消 scope={scope:?} cancelled={cancelled} preserved={preserved}");
     }
 
-    /// 队列快照（诊断 / 测试）：`(排队数, 在飞数)`。
+    /// 队列快照（测试）：`(排队数, 在飞数)`。
+    ///
+    /// 2026-12-27：生产代码没有任何调用点（诊断层也没接），改成只在测试目标里存在；
+    /// 要接进诊断输出时再放开。
+    #[cfg(test)]
     #[must_use]
     pub fn stats(&self) -> (usize, usize) {
         let inner = self.inner.0.lock().unwrap_or_else(|error| error.into_inner());
@@ -793,13 +798,13 @@ mod tests {
         let _ = queue.spawn(Priority::Batch, "b1", record("b1", &order));
         let _ = queue.spawn(Priority::Batch, "b2", record("b2", &order));
         // 高优先插队
-        let _ = queue.spawn(Priority::Interactive, "i1", record("i1", &order));
+        let _ = queue.spawn(Priority::Warm, "w1", record("w1", &order));
         assert_eq!(queue.stats().0, 3);
         let _ = release.send(());
         wait_until(|| order.lock().unwrap().len() == 3);
         assert_eq!(
             *order.lock().unwrap(),
-            vec!["i1", "b1", "b2"],
+            vec!["w1", "b1", "b2"],
             "高优先任务必须插到批量前面"
         );
     }
@@ -882,19 +887,19 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_editor_scope_preserves_shared_foreground_work() {
+    fn cancelling_editor_scope_preserves_shared_work() {
         let queue = WorkQueue::new(1);
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         queue.spawn_scoped(Priority::Warm, WorkScope::Editor(7), "shared", move |token| {
             entered_tx.send(()).unwrap();
             release_rx.recv().unwrap();
-            assert!(!token.cancelled(), "前台仍需要这份执行");
+            assert!(!token.cancelled(), "另一个作用域仍需要这份执行");
         });
         entered_rx.recv_timeout(Duration::from_secs(3)).expect("后台开始");
         std::thread::scope(|scope| {
             let waiter = scope.spawn(|| {
-                queue.run_scoped(Priority::Foreground, WorkScope::Global, "shared", |_| Ok(()))
+                queue.run_scoped(Priority::Batch, WorkScope::Global, "shared", |_| Ok(()))
             });
             wait_until(|| {
                 queue.inner.0.lock().unwrap()

@@ -550,7 +550,7 @@ fn render_profile_cached_cancellable<R: Runtime>(
 /// * 像素源**优先相机内嵌预览**（`SizeClass::prefers_embedded`）—— 同一张 RAW，
 ///   内嵌 50–80 ms，真解码 1267–1432 ms，而 `max_edge` 并不能省掉解码；
 ///   内嵌图不够大时走真解码兜底。栈里**已冻结 V2 色彩**时保留完整 V2 路径
-///  （legacy 不支持这种栈），这一情形不承诺内嵌快路的延迟预算。
+///   （legacy 不支持这种栈），这一情形不承诺内嵌快路的延迟预算。
 /// * **一个缓存都不碰**：不读 `cache/full`、不写 `thumbs.db`、不进 `SourcesMemory`。
 ///   前端 `ThumbQueue` 持有的 blob URL 就是它的缓存（崔总 2026-12：不与 browse 共用真缩图）。
 ///
@@ -1216,8 +1216,10 @@ mod tests {
         assert_eq!(variant, "raw");
         assert_eq!(resolved.source_base, EditBase::Raw);
 
-        let mut edited = DevelopStack::default();
-        edited.source_base = EditBase::Sooc;
+        let edited = DevelopStack {
+            source_base: EditBase::Sooc,
+            ..Default::default()
+        };
         let (variant, resolved) =
             profile_target(ImagePurpose::Screen, IssueChoice::Latest, &edited).unwrap().unwrap();
         assert!(variant.starts_with("latest-"), "编辑结果用栈指纹命名");

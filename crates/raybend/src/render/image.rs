@@ -225,7 +225,7 @@ mod tests {
         assert!(texture.is_consistent());
         assert_eq!(texture.byte_len(), 16);
         assert_eq!(texture.encoding.texture_format(), wgpu::TextureFormat::Rgba16Float);
-        for (actual, expected) in texture.pixels.chunks_exact(8).zip(image.pixels()) {
+        for (actual, expected) in texture.pixels.as_chunks::<8>().0.iter().zip(image.pixels()) {
             for c in 0..3 {
                 let value = half::f16::from_bits(u16::from_le_bytes([actual[c*2], actual[c*2+1]])).to_f32();
                 assert!((value - expected[c]).abs() < 0.001);

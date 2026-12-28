@@ -161,7 +161,7 @@ mod tests {
         };
         let frame = cache.get_sooc(&path, Some(crop)).expect("SOOC 帧");
         assert_eq!((frame.width, frame.height), (4, 4));
-        assert!(frame.rgb.chunks_exact(3).all(|pixel| pixel == [200, 0, 0]));
+        assert!(frame.rgb.as_chunks::<3>().0.iter().all(|pixel| *pixel == [200, 0, 0]));
         assert!(Arc::ptr_eq(
             &frame,
             &cache.get_sooc(&path, Some(crop)).expect("缓存")

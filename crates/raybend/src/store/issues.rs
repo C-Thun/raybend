@@ -1058,7 +1058,7 @@ mod tests {
             stack,
         };
         assert_eq!(
-            selection(&current, &[collision.clone()]).unwrap(),
+            selection(&current, std::slice::from_ref(&collision)).unwrap(),
             Selection::Latest
         );
         assert!(can_finalize(&current, &[collision]).unwrap());

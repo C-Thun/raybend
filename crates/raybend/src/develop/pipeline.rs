@@ -1428,7 +1428,8 @@ impl<'a> LayerChain<'a> {
             }
             let prev = current;
             let alpha = area.weight.at(prev) * area.opacity;
-            if !(alpha > 1e-6) {
+            // NaN 也算「没有权重」：`!(x > y)` 与 `x <= y` 在 NaN 上不同，这里要的是前者。
+            if alpha.is_nan() || alpha <= 1e-6 {
                 continue;
             }
             let lin = area.apply_linear(prev);
@@ -1478,7 +1479,8 @@ impl<'a> LayerChain<'a> {
         for layer in &self.layers {
             let prev = current;
             let alpha = layer.weight.at(prev) * layer.opacity;
-            if !(alpha > 1e-6) {
+            // NaN 也算「没有权重」：`!(x > y)` 与 `x <= y` 在 NaN 上不同，这里要的是前者。
+            if alpha.is_nan() || alpha <= 1e-6 {
                 continue;
             }
             let mut lin = layer.apply_linear(prev);

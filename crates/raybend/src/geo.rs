@@ -50,7 +50,6 @@ struct City {
     zh: Box<str>,
     admin1: Box<str>,
     iso: Box<str>,
-    population: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -122,7 +121,7 @@ impl Dataset {
 /// 大圆距离（公里）。用 haversine 而不是平面近似：高纬度与跨经线都不会失真。
 #[must_use]
 pub fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
-    const EARTH_RADIUS_KM: f64 = 6371.008_8;
+    const EARTH_RADIUS_KM: f64 = 6_371.008_8;
     let (phi1, phi2) = (lat1.to_radians(), lat2.to_radians());
     let dphi = (lat2 - lat1).to_radians();
     let dlambda = (lon2 - lon1).to_radians();
@@ -131,14 +130,17 @@ pub fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
 }
 
 /// 解析 `cities.tsv`（**跳过 `#` 注释行**；列顺序见生成脚本）。
-pub fn parse_cities(text: &str) -> Vec<City> {
+fn parse_cities(text: &str) -> Vec<City> {
     let mut out = Vec::new();
     for line in text.lines() {
         if line.starts_with('#') || line.trim().is_empty() {
             continue;
         }
         let mut parts = line.split('\t');
-        let (Some(lat), Some(lon), Some(en), Some(zh), Some(admin1), Some(iso), Some(population)) = (
+        // 人口列只用于**行完整性**校验（少一列的行按畸形行跳过）：表本身按人口降序排好，
+        // 同距离时靠出现顺序取胜出（见 `nearest` 与 `same_distance_prefers_the_larger_city`），
+        // 所以不必存进结构体。
+        let (Some(lat), Some(lon), Some(en), Some(zh), Some(admin1), Some(iso), Some(_population)) = (
             parts.next(),
             parts.next(),
             parts.next(),
@@ -159,14 +161,13 @@ pub fn parse_cities(text: &str) -> Vec<City> {
             zh: zh.into(),
             admin1: admin1.into(),
             iso: iso.into(),
-            population: population.parse().unwrap_or(0),
         });
     }
     out
 }
 
 /// 解析「代码 → 英文名 → 中文名」的两列附表（`admin1.tsv` / `countries.tsv`）。
-pub fn parse_names(text: &str) -> HashMap<Box<str>, Names> {
+fn parse_names(text: &str) -> HashMap<Box<str>, Names> {
     let mut out = HashMap::new();
     for line in text.lines() {
         if line.starts_with('#') || line.trim().is_empty() {

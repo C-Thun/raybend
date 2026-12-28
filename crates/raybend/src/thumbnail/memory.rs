@@ -394,10 +394,6 @@ mod tests {
         }
     }
 
-    fn key(path: &str, size: SizeClass) -> SourceKey {
-        SourceKey::of(Path::new(path), size, "jpeg-q82-grid-v16")
-    }
-
     /// 建一个带真文件的小目录，让 `stamp` 有东西可读。
     fn photo(dir: &Path, name: &str, bytes: usize) -> PathBuf {
         let path = dir.join(name);

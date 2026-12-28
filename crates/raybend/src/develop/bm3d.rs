@@ -701,7 +701,7 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
-        for (a, b) in source.rgb.chunks_exact(3).zip(out.rgb.chunks_exact(3)) {
+        for (a, b) in source.rgb.as_chunks::<3>().0.iter().zip(out.rgb.as_chunks::<3>().0.iter()) {
             let y = |p: &[u16]| luma_of([f32::from(p[0]), f32::from(p[1]), f32::from(p[2])]);
             assert!((y(a) - y(b)).abs() < 1.0);
         }

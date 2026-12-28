@@ -84,6 +84,14 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-cli
 [workspace.lints.clippy]
 dbg_macro = "warn"
 undocumented_unsafe_blocks = "warn"
+# —— 风格 / 结构类：显式放行 + 写明理由（2026-12-27 分流，`.agents/implementations/` 有逐条去向）。
+#    ⚠️ 正确性类（chunks_exact_to_as_chunks / field_reassign_with_default /
+#    cloned_ref_to_slice_refs / collapsible_if / needless_borrow / doc_lazy_continuation …）
+#    **不在这里**：它们按 `pnpm lint:rust` 修到零，deny 来自 `.cargo/config.toml`。
+too_many_arguments = "allow"   # 渲染/导出/缩略图管线一次要传齐上下文，拆成参数结构体要改十几个调用点
+type_complexity = "allow"      # 缓存条目与管线中间结果的多层 Option/Arc/元组；换 type 别名不降低复杂度
+large_enum_variant = "allow"   # AI 会话与服务的枚举变体大小差异是刻意的（热路径不带大缓冲）
+needless_range_loop = "allow"  # 矩阵 / 像素循环按下标遍历更贴近算法本身
 
 # workspace 强制：profile 只能定义在根
 [profile.release]

@@ -88,6 +88,11 @@ fn install_crypto_provider() {
     ONCE.call_once(|| {
         // 与插件 / tauri core 同样的做法：没装过就补一个 ring provider。
         if rustls::crypto::CryptoProvider::get_default().is_none() {
+            // 2026-12-27：rustls 0.23.48 起把 ring provider 标成 deprecated（不支持后量子算法）。
+            // 这里**故意**继续用 ring：更新包下载的 TLS 后端必须与 tauri-plugin-updater / tauri core
+            // 保持一致（见 src-tauri/Cargo.toml 的说明），换 aws-lc-rs 会连带换掉校验链路与构建依赖。
+            // 换成后量子 provider 是一次独立取舍，不在这次依赖更新里做。
+            #[expect(deprecated, reason = "保持与 tauri-plugin-updater 相同的 ring TLS 后端；换 provider 另立议题")]
             let _ = rustls::crypto::ring::default_provider().install_default();
         }
     });

@@ -1238,7 +1238,7 @@ mod tests {
     }
 
     /// 一个画布在 NDC 里的矩形：`(left, top, right, bottom)`（top 的 NDC y 更大）
-    fn ndc_rect(viewport: &Viewport, matrix: &[[f32; 4]; 4], size: (f32, f32)) -> (f32, f32, f32, f32) {
+    fn ndc_rect(matrix: &[[f32; 4]; 4], size: (f32, f32)) -> (f32, f32, f32, f32) {
         let a = project(matrix, (0.0, 0.0));
         let b = project(matrix, size);
         (
@@ -1255,11 +1255,11 @@ mod tests {
         viewport.clip_rect = Some(ClipRect { x: 0.0, y: 0.0, width: 1600.0, height: 1200.0 });
         viewport.image_size = (4000, 3000); // 当前画面 4:3
         viewport.zoom = 0.3; // 适配那种情形：画面比洞口小（左右有留白）
-        let current = ndc_rect(&viewport, &viewport.matrix(), (4000.0, 3000.0));
+        let current = ndc_rect(&viewport.matrix(), (4000.0, 3000.0));
 
         // 参照 1:1（比当前更方）⇒ 应上下超出、左右对齐
         let cover = viewport.cover_size((3000, 3000));
-        let reference = ndc_rect(&viewport, &viewport.matrix_for(cover), cover);
+        let reference = ndc_rect(&viewport.matrix_for(cover), cover);
         assert!(reference.0 <= current.0 + 1e-3 && reference.2 >= current.2 - 1e-3, "左右必须盖住：{reference:?} vs {current:?}");
         assert!(reference.1 >= current.1 - 1e-3 && reference.3 <= current.3 + 1e-3, "上下必须盖住：{reference:?} vs {current:?}");
         // 只应有一根轴超出（cover 的紧贴性：另一根轴正好对齐）
@@ -1325,8 +1325,8 @@ mod tests {
          */
         assert!(close(cover.0, 4000.0, 0.001) && close(cover.1, 3000.0, 0.001), "{cover:?}");
         // 零可见差异的判据：两套矩阵投出来的四角一致（1e-5 NDC ≈ 千分之几个屏幕像素）
-        let reference = ndc_rect(&viewport, &viewport.matrix_for(cover), cover);
-        let current = ndc_rect(&viewport, &viewport.matrix(), (4000.0, 3000.0));
+        let reference = ndc_rect(&viewport.matrix_for(cover), cover);
+        let current = ndc_rect(&viewport.matrix(), (4000.0, 3000.0));
         for (left, right) in [
             (reference.0, current.0),
             (reference.1, current.1),
@@ -1353,13 +1353,13 @@ mod tests {
         let cover = viewport.cover_size((1920, 1280));
         assert!(close(cover.1, 2667.0, 0.001), "高度对齐到当前画面：{}", cover.1);
         let overflow_px = (cover.0 - 4000.0) * viewport.zoom; // 屏幕上多出来的物理像素
-        assert!(overflow_px >= 0.0 && overflow_px < 1.0, "横向多出 {overflow_px} 物理像素（应 < 1）");
+        assert!((0.0..1.0).contains(&overflow_px), "横向多出 {overflow_px} 物理像素（应 < 1）");
         let relative = (cover.0 - 4000.0) / 4000.0;
         assert!(relative < 0.0002, "相对差 {relative} 应当小于 0.02%");
         // 比例不变（参照自己的比例），且居中：中心与当前画面中心重合
         assert!(close(cover.0 / cover.1, 1920.0 / 1280.0, 1e-4));
-        let reference = ndc_rect(&viewport, &viewport.matrix_for(cover), cover);
-        let current = ndc_rect(&viewport, &viewport.matrix(), (4000.0, 2667.0));
+        let reference = ndc_rect(&viewport.matrix_for(cover), cover);
+        let current = ndc_rect(&viewport.matrix(), (4000.0, 2667.0));
         let reference_mid = ((reference.0 + reference.2) / 2.0, (reference.1 + reference.3) / 2.0);
         let current_mid = ((current.0 + current.2) / 2.0, (current.1 + current.3) / 2.0);
         assert!(close(reference_mid.0, current_mid.0, 1e-4) && close(reference_mid.1, current_mid.1, 1e-4));

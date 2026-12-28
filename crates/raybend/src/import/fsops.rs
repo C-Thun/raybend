@@ -549,7 +549,15 @@ fn sync_before_publish(part: &Path) -> Result<()> {
         }
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
             let mut permissions = std::fs::metadata(part)?.permissions();
+            // Windows 上只读属性就是这一位；Unix 上 `set_readonly(false)` 会把文件变成
+            // **全局可写**，所以那里只补属主写位（库内副本归我们管，够用）。
+            #[cfg(windows)]
             permissions.set_readonly(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                permissions.set_mode(permissions.mode() | 0o200);
+            }
             std::fs::set_permissions(part, permissions)?;
             open_for_write()?.sync_all()?;
             Ok(())

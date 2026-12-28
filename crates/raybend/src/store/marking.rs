@@ -1813,7 +1813,7 @@ mod tests {
     /// 批量上限是给外壳层用的常量；这里只钉住它确实存在且没被改成「不设限」。
     #[test]
     fn mark_batch_limit_is_a_real_cap() {
-        assert!(MAX_MARK_BATCH > ID_CHUNK, "上限至少要能容纳一个分块");
-        assert!(MAX_MARK_BATCH <= 50_000, "再高就会占住 catalog 单写者");
+        const { assert!(MAX_MARK_BATCH > ID_CHUNK, "上限至少要能容纳一个分块") };
+        const { assert!(MAX_MARK_BATCH <= 50_000, "再高就会占住 catalog 单写者") };
     }
 }

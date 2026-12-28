@@ -408,7 +408,9 @@ mod tests {
         let (w, h) = (source.width as usize, source.height as usize);
         let original: Vec<[f32; 3]> = source
             .rgb
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|rgb| {
                 let r = f32::from(rgb[0]) / 65535.0;
                 let g = f32::from(rgb[1]) / 65535.0;
@@ -640,7 +642,7 @@ mod tests {
                     .unwrap();
                 assert!(max <= 2, "{w}x{h}, {plan:?}: scalar difference {max}");
                 if plan.luma == 0.0 {
-                    for (a, b) in actual.rgb.chunks_exact(3).zip(source.rgb.chunks_exact(3)) {
+                    for (a, b) in actual.rgb.as_chunks::<3>().0.iter().zip(source.rgb.as_chunks::<3>().0.iter()) {
                         let y = |c: &[u16]| {
                             0.2126 * f32::from(c[0])
                                 + 0.7152 * f32::from(c[1])
@@ -666,7 +668,7 @@ mod tests {
             "no flat-field/border bias"
         );
         let mut noisy = flat.clone();
-        for (i, pixel) in noisy.rgb.chunks_exact_mut(3).enumerate() {
+        for (i, pixel) in noisy.rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             pixel.fill((30000_i32 + ((i * 7919) % 1601) as i32 - 800) as u16);
         }
         let result = gpu.denoise(&noisy, &plan).unwrap();

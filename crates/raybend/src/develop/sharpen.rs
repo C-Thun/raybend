@@ -27,9 +27,6 @@ use super::{filters::added_detail, sample::RgbSample};
 const GAIN_MAX: f32 = 1.5;
 /// 软限幅的拐点（0..255 亮度单位）：光晕被压在约 `±2×16 = ±32` 级以内。
 const DETAIL_LIMIT: f32 = 16.0;
-/// u16 定点与 0..255 之间的换算（`257 = 65535/255`）。
-
-
 /// 锐化计划：`amount` 0..1（0 = 不动），`radius` 单位是像素。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SharpenPlan {

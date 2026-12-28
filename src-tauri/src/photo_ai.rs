@@ -5,7 +5,7 @@ use crate::{
     source::blocking,
 };
 #[cfg(feature = "photo-ai-runtime")]
-use raybend::store::{organization, photo_tags, tags};
+use raybend::store::{photo_tags, tags};
 use raybend::{ai, store::time};
 #[cfg(feature = "photo-ai-runtime")]
 use std::sync::Arc;
@@ -384,14 +384,13 @@ impl<R: Runtime> HostAdapter<R> {
         }
     }
     fn changed(&self, repo: &str, asset_id: i64, delta: tags::TagDelta) {
-        if !delta.is_empty() {
-            if let Err(error) = self.app.state::<DbState>().with(&self.app, |db| {
+        if !delta.is_empty()
+            && let Err(error) = self.app.state::<DbState>().with(&self.app, |db| {
                 db.write(move |c| tags::apply_delta(c, &delta))
                     .map_err(|e| e.to_string())
             }) {
                 eprintln!("[photo-ai] 标签排序计数：{error}");
             }
-        }
         crate::sidecar::queue_sync(self.app.clone(), repo, vec![asset_id]);
         let root = crate::browse::resolve_root(&self.app, repo).ok();
         let _=self.app.emit("catalog://changed",serde_json::json!({"repositoryId":repo,"scopePath":"photos","assetIds":[asset_id],"root":root.map(|p|p.to_string_lossy().into_owned()).unwrap_or_default(),"relativePaths":[]}));
@@ -430,11 +429,10 @@ impl<R: Runtime> ai::service::Host for HostAdapter<R> {
             .cached
             .lock()
             .map_err(|_| core("模型状态锁损坏".into()))?;
-        if let Some((hash, pack)) = cache.as_ref() {
-            if hash == pipeline {
+        if let Some((hash, pack)) = cache.as_ref()
+            && hash == pipeline {
                 return Ok(pack.clone());
             }
-        }
         if !ai::registry::APPROVED_MANIFESTS.contains(&pipeline) {
             return Err(core("任务模型不在可信清单内，请重新创建任务".into()));
         }

@@ -866,7 +866,7 @@ mod tests {
     #[test]
     fn decision_without_record_fits_primary() {
         let primary = monitor("DISPLAY1", None, 0, 0, 1920, 1080);
-        let action = decide(None, &[primary.clone()], &primary, MIN);
+        let action = decide(None, std::slice::from_ref(&primary), &primary, MIN);
         assert_eq!(action, StartupAction::Fit(primary));
     }
 
@@ -880,7 +880,7 @@ mod tests {
             y2: 0.9,
         };
         let record = record(corners, target.clone());
-        let action = decide(Some(&record), &[target.clone()], &target, MIN);
+        let action = decide(Some(&record), std::slice::from_ref(&target), &target, MIN);
         match action {
             StartupAction::Restore { monitor, rect } => {
                 assert_eq!(monitor, target);
@@ -902,7 +902,7 @@ mod tests {
         };
         let record = record(corners, target.clone());
         assert_eq!(
-            decide(Some(&record), &[target.clone()], &target, MIN),
+            decide(Some(&record), std::slice::from_ref(&target), &target, MIN),
             StartupAction::Fit(target)
         );
     }
@@ -921,7 +921,7 @@ mod tests {
             recorded,
         );
         assert_eq!(
-            decide(Some(&record), &[primary.clone()], &primary, MIN),
+            decide(Some(&record), std::slice::from_ref(&primary), &primary, MIN),
             StartupAction::Fit(primary)
         );
     }
@@ -939,7 +939,7 @@ mod tests {
             target.clone(),
         );
         record.maximized = true;
-        match decide(Some(&record), &[target.clone()], &target, MIN) {
+        match decide(Some(&record), std::slice::from_ref(&target), &target, MIN) {
             StartupAction::Maximize { monitor, normal } => {
                 assert_eq!(monitor, target);
                 assert_eq!(normal.width, 2560 - 512);
@@ -963,7 +963,7 @@ mod tests {
         );
         record.maximized = true;
         assert_eq!(
-            decide(Some(&record), &[primary.clone()], &primary, MIN),
+            decide(Some(&record), std::slice::from_ref(&primary), &primary, MIN),
             StartupAction::Fit(primary)
         );
     }

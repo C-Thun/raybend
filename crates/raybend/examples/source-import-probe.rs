@@ -226,7 +226,7 @@ fn encode_matrix(jpgs: &[PathBuf]) {
                 let started = Instant::now();
                 let mut out = Vec::new();
                 {
-                    let mut encoder = image::codecs::avif::AvifEncoder::new_with_speed_quality(
+                    let encoder = image::codecs::avif::AvifEncoder::new_with_speed_quality(
                         &mut out,
                         speed,
                         quality,
@@ -305,7 +305,7 @@ fn encode_throughput(jpgs: &[PathBuf]) {
                             break;
                         };
                         let mut out = Vec::new();
-                        let mut encoder =
+                        let encoder =
                             image::codecs::avif::AvifEncoder::new_with_speed_quality(&mut out, 10, 90)
                                 .with_num_threads(threads);
                         let _ = encoder.write_image(pixels, *w, *h, image::ExtendedColorType::Rgb8);

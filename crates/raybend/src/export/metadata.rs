@@ -607,6 +607,46 @@ pub fn native_xmp(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
     Ok(None)
 }
 
+fn jpeg_iptc(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    if !bytes.starts_with(b"\xff\xd8") {
+        return Ok(None);
+    }
+    let mut at = 2;
+    while at + 4 <= bytes.len() {
+        let marker = bytes[at + 1];
+        if marker == 0xda || marker == 0xd9 {
+            break;
+        }
+        let n = u16::from_be_bytes(bytes[at + 2..at + 4].try_into().unwrap()) as usize;
+        if n < 2 {
+            return Err(error());
+        }
+        let data = bytes.get(at + 4..at + 2 + n).ok_or_else(error)?;
+        if marker == 0xed && data.starts_with(b"Photoshop 3.0\0") {
+            let mut p = 14;
+            while p + 7 <= data.len() {
+                if &data[p..p + 4] != b"8BIM" {
+                    return Err(error());
+                }
+                let id = u16::from_be_bytes(data[p + 4..p + 6].try_into().unwrap());
+                p += 6;
+                let len = usize::from(data[p]) + 1;
+                p += len + len % 2;
+                let size = data.get(p..p + 4).ok_or_else(error)?;
+                let size = u32::from_be_bytes(size.try_into().unwrap()) as usize;
+                p += 4;
+                let packet = data.get(p..p + size).ok_or_else(error)?;
+                if id == 0x0404 {
+                    return Ok(Some(packet.to_vec()));
+                }
+                p += size + size % 2;
+            }
+        }
+        at += 2 + n;
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,44 +846,4 @@ mod tests {
         assert!(native_xmp(b"no metadata").unwrap().is_none());
         assert!(avif_xmp(b"garbage", b"xml").is_err());
     }
-}
-
-fn jpeg_iptc(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
-    if !bytes.starts_with(b"\xff\xd8") {
-        return Ok(None);
-    }
-    let mut at = 2;
-    while at + 4 <= bytes.len() {
-        let marker = bytes[at + 1];
-        if marker == 0xda || marker == 0xd9 {
-            break;
-        }
-        let n = u16::from_be_bytes(bytes[at + 2..at + 4].try_into().unwrap()) as usize;
-        if n < 2 {
-            return Err(error());
-        }
-        let data = bytes.get(at + 4..at + 2 + n).ok_or_else(error)?;
-        if marker == 0xed && data.starts_with(b"Photoshop 3.0\0") {
-            let mut p = 14;
-            while p + 7 <= data.len() {
-                if &data[p..p + 4] != b"8BIM" {
-                    return Err(error());
-                }
-                let id = u16::from_be_bytes(data[p + 4..p + 6].try_into().unwrap());
-                p += 6;
-                let len = usize::from(data[p]) + 1;
-                p += len + len % 2;
-                let size = data.get(p..p + 4).ok_or_else(error)?;
-                let size = u32::from_be_bytes(size.try_into().unwrap()) as usize;
-                p += 4;
-                let packet = data.get(p..p + size).ok_or_else(error)?;
-                if id == 0x0404 {
-                    return Ok(Some(packet.to_vec()));
-                }
-                p += size + size % 2;
-            }
-        }
-        at += 2 + n;
-    }
-    Ok(None)
 }
