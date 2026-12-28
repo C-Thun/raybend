@@ -20,6 +20,10 @@ export function githubReleasePlan(directory) {
   for (const key of ['version', 'channel', 'gitHash', 'dirty', 'builtAt']) {
     if (manifest[key] !== index[key]) throw new Error(`构建与发布索引不一致：${key}`);
   }
+  // 前门记录必须与构建清单逐字一致（老产物两边都没有 → 视为一致）。
+  if (JSON.stringify(index.gates ?? null) !== JSON.stringify(manifest.gates ?? null)) {
+    throw new Error('构建与发布索引不一致：gates');
+  }
   // 在读索引指定的文件之前先复用原契约验证文件名，避免目录穿越。
   releaseMetadata({ manifest, artifacts: index.artifacts, unsigned: index.authenticode === 'unsigned' });
   const updateName = index.channel === 'beta' ? 'beta.json' : 'latest.json';

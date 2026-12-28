@@ -59,7 +59,8 @@ export function windowsReleaseCommands(repo, config, {signed=false,features=["cu
     "if not exist src-tauri\\binaries mkdir src-tauri\\binaries",
     "copy /y \"%CARGO_TARGET_DIR%\\release\\raybend-crashpad.exe\" \"src-tauri\\binaries\\raybend-crashpad-x86_64-pc-windows-msvc.exe\" >nul || (echo Missing raybend-crashpad build. & exit /b 1)",
     `cargo tauri build --no-bundle --features ${featureArgs} --config ${cmdPath(config)} -- --locked || exit /b 1`,
-    `cargo tauri bundle -vv --features ${featureArgs} --config ${cmdPath(config)} || exit /b 1`,
+    // `-v` 够用：`-vv` 会把 tauri bundler 的 handlebars `Debug [handlebars::render]` 逐行刷出来（0.3.0 那次约 60 行），那不是错误。
+    `cargo tauri bundle -v --features ${featureArgs} --config ${cmdPath(config)} || exit /b 1`,
     "exit /b 0",
   ].join("\r\n")+"\r\n";
 }

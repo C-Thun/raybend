@@ -15,7 +15,8 @@ import { publishRelease } from "./lib/release-publish.mjs";
 import { updaterPublicKey } from "./lib/release-config.mjs";
 import {parseAiArgs,resolveAiBuild,aiBuildEnv,aiBuildMetadata,ensureBuildRuntime,syncAiOutput} from "./lib/ai-build.mjs";
 import { windowsBuildEnv } from "./lib/dav1d-win.mjs";
-export function runRelease({root=resolve(dirname(fileURLToPath(import.meta.url)),".."),argv=process.argv.slice(2),env=process.env,run=execFileSync,log=console.log,finalize=finalizeRelease,discover=discoverWindowsReleasePaths,aiResolver=resolveAiBuild,publish=publishRelease}={}) {
+import { preflightGate } from "./lib/release-gate.mjs";
+export function runRelease({root=resolve(dirname(fileURLToPath(import.meta.url)),".."),argv=process.argv.slice(2),env=process.env,run=execFileSync,log=console.log,finalize=finalizeRelease,discover=discoverWindowsReleasePaths,aiResolver=resolveAiBuild,publish=publishRelease,gate=preflightGate}={}) {
   const aiArgs=parseAiArgs(argv);
   const request=parseReleaseArgs(aiArgs.args),pkg=parseJson(readFileSync(join(root,"package.json"),"utf8"),"package.json");
   const windows=request.windowsTargets.length>0;
@@ -58,6 +59,12 @@ export function runRelease({root=resolve(dirname(fileURLToPath(import.meta.url))
     catch {throw new Error(`Windows cargo-tauri 尚未就绪；先由崔总执行一次：cmd.exe /d /c "cargo install tauri-cli --version ${cliVersion} --locked"`);}
     if(/tauri-cli\s+(\S+)/.exec(windowsCli)?.[1]!==cliVersion)throw new Error(`Windows cargo-tauri 须与前端 CLI ${cliVersion} 一致；请先升级，未改版本或构建`);
   }
+  /*
+   * ① 前门（2026-12-27）：所有可能失败的质量门都在**任何**版本写入 / 锁 / 产物之前跑完。
+   *    失败即停 —— 此时版本文件、dist、锁、镜像一样都没动过（零副作用）。
+   *    `--skip-preflight=<理由>` 是唯一的逃生通道；跳过记录随构建清单与发布索引一起发出去。
+   */
+  const preflight=gate({root,env,run,log,skip:request.skipPreflight??null});
   let aiPlan;
   const unlocks=[];
   let rollback=()=>{};
@@ -79,15 +86,15 @@ export function runRelease({root=resolve(dirname(fileURLToPath(import.meta.url))
       walk(frontendRoot);files.sort((a,b)=>a.path.localeCompare(b.path));
       const protocol=/pub const PROTOCOL_TAG: &str = "([^"]+)"/.exec(readFileSync(join(root,"crates/raybend/src/raw/worker.rs"),"utf8"))?.[1];
       if(!protocol)throw new Error("找不到 RAW worker 协议标签");
-      const manifest={schema:1,ai:aiBuildMetadata(aiPlan),version:plan.targetVersion,channel:plan.channel,builtAt,gitHash:gitHash??null,dirty,distribution:"direct",workerMode:"self",workerProtocol:protocol,files,sourceFiles:Object.fromEntries(RELEASE_SOURCE_FILES.map(path=>[path,sha256(readFileSync(join(root,path)))]))};
-      writeFileSync(join(frontendRoot,"raybend-build.json"),JSON.stringify(manifest,null,2)+"\n");
+      const manifest={schema:1,ai:aiBuildMetadata(aiPlan),version:plan.targetVersion,channel:plan.channel,builtAt,gitHash:gitHash??null,dirty,distribution:"direct",workerMode:"self",workerProtocol:protocol,gates:{preflight},files,sourceFiles:Object.fromEntries(RELEASE_SOURCE_FILES.map(path=>[path,sha256(readFileSync(join(root,path)))]))};
+      writeFileSync(join(frontendRoot,"raybend-build.json"),`${JSON.stringify(manifest,null,2)}\n`);
       if(windows){
         const synced=syncReleaseMirror({root,frontendRoot,destination:windowsRoot,windowsDestination:paths.windowsSource,aiSnapshot:aiPlan.snapshot});
         log(`Windows 镜像已同步：${synced.files} 个文件，更新 ${synced.copied} 个`);
         const stage=join(windowsRoot,".release");mkdirSync(stage,{recursive:true});
         const cfg=join(stage,"tauri.release.json"),script=join(stage,"build.cmd");
         // frontendDist 按镜像内 src-tauri 解析；源码、资源和前端全部在本地盘。
-        writeFileSync(cfg,JSON.stringify(winConfig,null,2)+"\n");
+        writeFileSync(cfg,`${JSON.stringify(winConfig,null,2)}\n`);
         const cfgWin=win32.join(paths.windowsSource,".release","tauri.release.json");
         writeFileSync(script,windowsReleaseCommands(paths.windowsSource,cfgWin,{signed:winConfig.bundle.windows.signCommand!==null,features:aiPlan.features}));
         /*
@@ -135,9 +142,12 @@ export function runRelease({root=resolve(dirname(fileURLToPath(import.meta.url))
             log(`一键发版：构建与收口完成，继续执行发布（--publish）——提交版本文件、原子推送、上传 Release、公开。`);
             publish({root,directory:releaseOut,execute:true,noCrates:request.noCrates??false,run,log});
           }catch(error){
-            // 发布不是「构建失败」：产物与版本提交都已落地，绝不回收版本写入。
-            // 中途失败按 docs/release.md §6.5 的语义重跑同一发布指令（幂等）。
-            throw new Error(`发布未完成（构建产物与版本提交保留，不回收工作树）：${error.message}\n排障后由崔总重跑：pnpm release:publish ${relative(root,releaseOut)} --execute`,{cause:error});
+            // 预演失败发生在外发之前，不能沿用「已完成的提交/tag/上传保留」的口径；
+            // 一旦进入外发段，产物与版本提交都已落地，绝不回收版本写入（docs/release.md §6.5）。
+            const summary=error?.rehearsalFailed
+              ? "预演失败（尚未提交/推送/上传/公开，也未发 crates.io；构建产物与版本写入保留）"
+              : "发布未完成（构建产物与版本提交保留，不回收工作树）";
+            throw new Error(`${summary}：${error.message}\n排障后由崔总重跑：pnpm release:publish ${relative(root,releaseOut)} --execute`,{cause:error});
           }
         }else log(`本地准备完成；由崔总真机验收后执行：pnpm release:publish ${relative(root,releaseOut)} --execute`);
       }

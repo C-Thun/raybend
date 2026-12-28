@@ -1,25 +1,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { crateEligibility, crateChanged, indexUrl, indexPath, latestPublishedVersion, localCratePath, parseIndex, publishCrate, sha256 } from "./crates-release.mjs";
+import { crateEligibility, crateChanged, findLocalCrate, indexUrl, indexPath, latestPublishedVersion, parseIndex, publishCrate, readLocalCrateSha, sha256 } from "./crates-release.mjs";
 
 const PACKED = Buffer.from("synthetic crate bytes, not a real tarball");
 const line = (version, checksum, yanked = false) => JSON.stringify({ name: "raybend", vers: version, cksum: checksum, deps: [], yanked });
 
 /** 离线夹具：run 只认 cargo package / publish；索引由 before/after 两段文本模拟（含 404 与传输失败）。 */
-function fixture({ before = "missing", after = "missing", packageBytes = PACKED, publishError, credentials = true } = {}) {
+function fixture({ before = "missing", after = "missing", packageBytes = PACKED, publishError, credentials = true, writePackage = true, packageDir = "target/package" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "raybend-crates-"));
-  mkdirSync(join(root, "target/package"), { recursive: true });
+  mkdirSync(join(root, packageDir), { recursive: true });
   mkdirSync(join(root, "home/.cargo"), { recursive: true });
   if (credentials) writeFileSync(join(root, "home/.cargo/credentials.toml"), '[registry]\ntoken = "synthetic"\n');
   const state = { calls: [], logs: [], reads: 0, before, after, publishOptions: null };
   const run = (cmd, args, options) => {
     state.calls.push([cmd, ...args]);
-    const write = () => writeFileSync(localCratePath(root, "1.2.3"), packageBytes);
+    // cargo 是**先打包再上传**：即使上传报错，本地包也已经落盘（真实行为）。
+    const write = () => { if (writePackage) writeFileSync(join(root, packageDir, "raybend-1.2.3.crate"), packageBytes); };
     if (cmd === "cargo" && args[0] === "package") { write(); return ""; }
-    if (cmd === "cargo" && args[0] === "publish") { state.publishOptions = options; if (publishError) throw publishError; write(); return ""; }
+    if (cmd === "cargo" && args[0] === "publish") { state.publishOptions = options; write(); if (publishError) throw publishError; return ""; }
     throw new Error(`unexpected synthetic command: ${cmd} ${args.join(" ")}`);
   };
   const readIndexText = () => {
@@ -179,4 +180,41 @@ test("cargo 报「已上传」且索引内容一致：按已发布处理，不�
     assert.equal(result.action, "already-published");
     assert.match(f.state.logs.join("\n"), /此前已发布/);
   } finally { f.dispose(); }
+});
+
+test("本地包缺失必须失败：不允许没比对却报「核对通过」（2026-12-27 假绿回归）", () => {
+  const f = fixture({ before: "missing", after: line("1.2.3", sha256(PACKED)), writePackage: false });
+  try {
+    assert.throws(() => f.call(), /本地找不到/);
+    assert.ok(!f.state.logs.some(message => message.includes("核对通过")), "没比对就不许打印核对通过");
+  } finally { f.dispose(); }
+});
+
+test("本地包落在 tmp-crate/ 时也要找得到（cargo 1.99 的实际落点）", () => {
+  const index = line("1.2.3", sha256(PACKED));
+  const f = fixture({ before: index, after: index, packageDir: "target/package/tmp-crate" });
+  try {
+    const result = f.call();
+    assert.equal(result.action, "already-published");
+    assert.equal(result.verified, true);
+  } finally { f.dispose(); }
+});
+
+test("双路径同时存在时只认最新落盘的包，避免拿旧包误报或假绿", () => {
+  const root = mkdtempSync(join(tmpdir(), "raybend-crate-paths-"));
+  try {
+    const first = join(root, "target/package"), second = join(root, "target/package/tmp-crate");
+    mkdirSync(first, { recursive: true });
+    mkdirSync(second, { recursive: true });
+    const oldPath = join(first, "raybend-1.2.3.crate"), newPath = join(second, "raybend-1.2.3.crate");
+    writeFileSync(oldPath, "old bytes");
+    writeFileSync(newPath, PACKED);
+    utimesSync(oldPath, new Date("2026-12-26T00:00:00Z"), new Date("2026-12-26T00:00:00Z"));
+    utimesSync(newPath, new Date("2026-12-27T00:00:00Z"), new Date("2026-12-27T00:00:00Z"));
+    assert.equal(findLocalCrate(root, "1.2.3"), newPath);
+    assert.equal(readLocalCrateSha(root, "1.2.3").sha256, sha256(PACKED));
+    // 反向时间也必须跟随新产物，而不是固定偏袒 tmp-crate。
+    utimesSync(oldPath, new Date("2026-12-28T00:00:00Z"), new Date("2026-12-28T00:00:00Z"));
+    assert.equal(findLocalCrate(root, "1.2.3"), oldPath);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

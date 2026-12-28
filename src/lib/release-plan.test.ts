@@ -38,6 +38,7 @@ const request = (over: Partial<ReleaseRequest> = {}): ReleaseRequest => ({
   unsigned: false,
   withUpdater: false,
   noUpdater: false,
+  skipPreflight: undefined,
   ...over,
 });
 
@@ -136,6 +137,19 @@ test("parseReleaseArgs：缺参数 / 多参数 / 未知类型都抛错并给出�
     /用法：pnpm release/,
   );
   assert.throws(() => parseReleaseArgs(["nightly"]), /未知的版本升迁类型/);
+});
+
+test("parseReleaseArgs：--skip-preflight 必须带理由，重复给报错", () => {
+  assert.equal(
+    parseReleaseArgs(["patch", "--skip-preflight=紧急安全修复"]).skipPreflight,
+    "紧急安全修复",
+  );
+  assert.throws(() => parseReleaseArgs(["patch", "--skip-preflight"]), /必须写理由/);
+  assert.throws(() => parseReleaseArgs(["patch", "--skip-preflight="]), /必须写理由/);
+  assert.throws(
+    () => parseReleaseArgs(["patch", "--skip-preflight=a", "--skip-preflight=b"]),
+    /重复的 --skip-preflight/,
+  );
 });
 
 /* ─── 计划 ─────────────────────────────────────────────── */

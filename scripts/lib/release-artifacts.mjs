@@ -1,4 +1,5 @@
 import { parseVersion } from '../../src/lib/release-plan.ts';
+import { assertPreflightRecord } from './release-gate.mjs';
 
 /** 更新弹窗里展示的「本版变更」字数上限：latest.json 是每次检查都会拉取的清单，不往里面塞整篇说明。 */
 export const MAX_UPDATE_NOTES_CHARS = 20000;
@@ -22,13 +23,15 @@ export function releaseMetadata({manifest,artifacts,baseUrl,withUpdater=false,un
  if(manifest.schema!==1 || !['release','beta','test'].includes(manifest.channel))throw new Error('非法构建 manifest');
  if(!Number.isFinite(Date.parse(manifest.builtAt)))throw new Error('非法构建时间');
  const parsed=parseVersion(manifest.version);if(manifest.channel==='beta' && !parsed.prerelease)throw new Error('预览通道须带预发布版本');if(manifest.channel==='release' && parsed.prerelease)throw new Error('稳定版本不能是预发布');
+ // 前门记录（2026-12-27）：老产物没有这道字段，缺了就当没有；有就必须自洽。
+ assertPreflightRecord(manifest.gates?.preflight);
  const names=new Set();for(const file of artifacts){
   if(!file.name || /[\\/#\u0000-\u001f\u007f]/.test(file.name)||names.has(file.name) || !/\.(exe|msi)$/i.test(file.name) || !/^[a-f0-9]{64}$/.test(file.sha256) || !Number.isSafeInteger(file.bytes) || file.bytes<1)throw new Error('非法/重复的发布文件');names.add(file.name);
   if(!unsigned && file.verified!==true)throw new Error(`发布文件未通过 Authenticode 验证：${file.name}`);
  }
  if(!artifacts.length)throw new Error('没有安装器');
  const checksums=artifacts.map(file=>`${file.sha256}  ${file.name}`).join('\n')+'\n';
- const index={schema:1,version:manifest.version,channel:manifest.channel,builtAt:manifest.builtAt,gitHash:manifest.gitHash,dirty:manifest.dirty,authenticode:unsigned?'unsigned':'verified',artifacts:artifacts.map(({signature,...file})=>file)};
+ const index={schema:1,version:manifest.version,channel:manifest.channel,builtAt:manifest.builtAt,gitHash:manifest.gitHash,dirty:manifest.dirty,authenticode:unsigned?'unsigned':'verified',...(manifest.gates?{gates:manifest.gates}:{}),artifacts:artifacts.map(({signature,...file})=>file)};
  let update;
  if(withUpdater){
   const base=new URL(baseUrl);if(base.protocol!=='https:'||base.username||base.password||base.hash||base.search)throw new Error('安装包基址必须无凭据 HTTPS URL');if(!base.pathname.endsWith('/'))base.pathname+='/';

@@ -12,6 +12,9 @@ function fixture(licensePadding=0, { version = '1.2.3', channel = 'release' } = 
   const root = mkdtempSync(join(tmpdir(), 'raybend-publish-fixture-'));
   mkdirSync(join(root, 'public/legal'), { recursive: true });
   mkdirSync(join(root, 'bundle'));
+  // 预演要查 crates.io 凭据（不查就等于没预演）；夹具自带一份假的。
+  mkdirSync(join(root, 'home/.cargo'), { recursive: true });
+  writeFileSync(join(root, 'home/.cargo/credentials.toml'), '[registry]\ntoken = "synthetic"\n');
   const members = [['crates/raybend','raybend'],['src-tauri','raybend-desktop'],['crates/raybend-crashpad','raybend-crashpad']];
   const original = {
     'package.json': '{"version":"1.2.2"}\n',
@@ -23,7 +26,7 @@ function fixture(licensePadding=0, { version = '1.2.3', channel = 'release' } = 
     original[`${dir}/Cargo.toml`] = `[package]\nname = "${name}"\nversion.workspace = true\n`;
   }
   for (const [path, text] of Object.entries(original)) { mkdirSync(join(root, path, '..'), { recursive: true }); writeFileSync(join(root, path), text); }
-  versionEdits(root, version).forEach(e => writeFileSync(e.path, e.after));
+  for (const edit of versionEdits(root, version)) writeFileSync(edit.path, edit.after);
   writeFileSync(join(root, 'pnpm-lock.yaml'), 'synthetic lock');
   writeFileSync(join(root, 'public/legal/third-party.json'), JSON.stringify({ fixturePadding: 'x'.repeat(licensePadding), locks: { cargo: sha256(readFileSync(join(root, 'Cargo.lock'))), pnpm: sha256(readFileSync(join(root, 'pnpm-lock.yaml'))) } }));
   const base = 'a'.repeat(40), releaseHead = 'b'.repeat(40);
@@ -32,18 +35,22 @@ function fixture(licensePadding=0, { version = '1.2.3', channel = 'release' } = 
   writeFileSync(join(root, `bundle/RayBend_${version}_x64-setup.exe`), 'synthetic bytes, not an installer');
   const out = join(root, 'out');
   finalizeRelease({ argv: [join(root, 'bundle'), '--manifest', join(root, 'manifest.json'), '--out', out, '--allow-unsigned'], log: () => {} });
-  const state = { head: base, paths: [...RELEASE_SOURCE_FILES], staged: false, tag: null, release: null, calls: [], crateCalls: [], partialOnce: false, siteFailed: false, previousSiteFailure:false, placeholderOnce:false, authFailed: false, indexText: '', crateChanges: undefined, createLag: 0, lag: 0, waits: 0 };
+  const state = { head: base, paths: [...RELEASE_SOURCE_FILES], staged: false, tag: null, tags: ['v1.2.2'], release: null, calls: [], crateCalls: [], partialOnce: false, siteFailed: false, previousSiteFailure:false, placeholderOnce:false, authFailed: false, indexText: '', crateChanges: undefined, createLag: 0, lag: 0, waits: 0 };
   const run = (cmd, args, options) => {
     state.calls.push([cmd, ...args]);
     if (cmd === 'git') {
-      if (args[0] === 'rev-parse') return args[1].includes('^') ? (args[1].startsWith('v') ? state.tag : base) : state.head;
+      if (args[0] === 'rev-parse') {
+        if (!args[1].includes('^')) return state.head;
+        return args[1].startsWith('v') ? state.tag : base;
+      }
       if (args[0] === 'symbolic-ref') return 'master';
       if (args[0] === 'remote') return 'git@github.com:C-Thun/raybend.git';
       if (args[0] === 'rev-list') return `${state.head} ${base}`;
       if (args[0] === 'show') {
         const [ref, path] = args[1].split(':');
         if(!ref && readFileSync(join(root,path)).length>(options.maxBuffer??1024*1024))throw new Error('synthetic exec maxBuffer exceeded');
-        return ref ? original[path] : (options.encoding === null ? readFileSync(join(root, path)) : readFileSync(join(root, path), 'utf8'));
+        if (ref) return original[path];
+        return options.encoding === null ? readFileSync(join(root, path)) : readFileSync(join(root, path), 'utf8');
       }
       if (args[0] === 'status') return state.paths.map(p => ` M ${p}\0`).join('');
       if (args[0] === 'diff') {
@@ -52,11 +59,13 @@ function fixture(licensePadding=0, { version = '1.2.3', channel = 'release' } = 
       }
       if (args[0] === 'add') { assert.deepEqual(args.slice(2), RELEASE_SOURCE_FILES); return ''; }
       if (args[0] === 'commit') { state.head = releaseHead; state.paths = []; return ''; }
-      if (args[0] === 'tag') { if (args[1] === '--list') return state.tag ? tag : ''; state.tag = state.head; return ''; }
+      // 上一版（v1.2.2）的 tag 在发版前就存在；预演要靠它判断「核心库自上次发布以来有没有改动」。
+      if (args[0] === 'tag') { if (args[1] === '--list') return state.tags.includes(args[2]) ? args[2] : ''; state.tags.push(args[2]); state.tag = state.head; return ''; }
       if (args[0] === 'push') { assert.deepEqual(args, ['push', '--atomic', 'origin', 'HEAD:refs/heads/master', `refs/tags/${tag}:refs/tags/${tag}`]); return ''; }
     }
     if (cmd === 'gh') {
       if (args[0] === 'auth') { if(state.authFailed)throw new Error('auth failed'); return ''; }
+      if (args[0] === 'workflow' && args[1] === 'list') return JSON.stringify([{ path: '.github/workflows/website.yml', state: 'active' }]);
       if (args[0] === 'api') {
         const path = String(args[1]);
         if (path.includes('/releases/assets/')) return ''; // 夹具的资产都带 digest，不会走到这里
@@ -70,7 +79,7 @@ function fixture(licensePadding=0, { version = '1.2.3', channel = 'release' } = 
           const bytes = readFileSync(path);
           assert.ok(!state.release.assets.some(a => a.name === relative(out, path)));
           if(state.placeholderOnce){state.placeholderOnce=false;state.release.assets.push({name:relative(out,path),size:0,state:'starter'});throw new Error('synthetic incomplete upload');}
-          state.release.assets.push({ name: relative(out, path), size: bytes.length, digest: 'sha256:' + sha256(bytes) });
+          state.release.assets.push({ name: relative(out, path), size: bytes.length, digest: `sha256:${sha256(bytes)}` });
           if (state.partialOnce) { state.partialOnce = false; throw new Error('synthetic network interrupted'); }
         }
         return '';
@@ -85,13 +94,13 @@ function fixture(licensePadding=0, { version = '1.2.3', channel = 'release' } = 
   };
   const crates = ({ version: published }) => { state.crateCalls.push(published); state.calls.push(['crates', 'publish', published]); return { action: 'published', checksum: 'c'.repeat(64), verified: true }; };
   const readIndexText = () => state.indexText;
-  return { root, out, state, run, crates, call: (execute, extra = {}) => publishRelease({ root, directory: out, execute, run, log: () => {}, wait: () => { state.waits++; }, crates, readIndexText, ...extra }), dispose: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, out, state, run, crates, call: (execute, extra = {}) => publishRelease({ root, directory: out, execute, run, log: () => {}, wait: () => { state.waits++; }, crates, readIndexText, env: {}, home: join(root, 'home'), ...extra }), dispose: () => rmSync(root, { recursive: true, force: true }) };
 }
 test('默认只读；显式执行顺序为精确提交/tag/原子推送/草稿完整上传/公开/等待官网', () => {
   const f = fixture();
   try {
     f.call(false);
-    assert.ok(f.state.calls.every(c => c[0] === 'git' && !['add', 'commit', 'tag', 'push'].includes(c[1])));
+    assert.ok(!f.state.calls.some(c => ['add', 'commit', 'tag', 'push'].includes(c[1]) || (c[0] === 'gh' && ['create', 'upload', 'edit', 'delete-asset'].includes(c[2])) || c[0] === 'crates'), '只读预演不得有任何外发动作');
     f.state.calls = [];
     f.call(true);
     assert.ok(!f.state.calls.some(c => c[0] === 'gh' && c[1] === 'api' && String(c[2]).includes('/releases/tags/')), 'draft 读取不得再用 tags 端点（对 draft 固定 404）');
@@ -161,7 +170,7 @@ test('网站失败如实报错，重试不重传；已有远程文件冲突不�
     f.state.siteFailed = false;
     f.call(true);
     assert.equal(f.state.calls.filter(c=>c[1]==='run'&&c[2]==='rerun').length,1);
-    f.state.release.assets[0].digest = 'sha256:' + '0'.repeat(64);
+    f.state.release.assets[0].digest = `sha256:${'0'.repeat(64)}`;
     assert.throws(() => f.call(true), /远程资产/);
     assert.equal(f.state.calls.filter(c => c[2] === 'upload').length, 1);
   } finally { f.dispose(); }
@@ -182,7 +191,7 @@ test('草稿中断上传的 starter 零字节占位可移除重传，已完成�
 test('核心库自上次发布以来没改动：跳过 crates.io，等有改动的版本再发', () => {
   const f = fixture();
   try {
-    f.state.indexText = JSON.stringify({ name: 'raybend', vers: '1.2.2', cksum: 'd'.repeat(64), deps: [], yanked: false }) + '\n';
+    f.state.indexText = `${JSON.stringify({ name: 'raybend', vers: '1.2.2', cksum: 'd'.repeat(64), deps: [], yanked: false })}\n`;
     f.state.crateChanges = '';
     f.call(true);
     assert.deepEqual(f.state.crateCalls, [], '无改动不得发布核心库');
@@ -220,4 +229,45 @@ test('crates.io 同步：预发布版（beta）不发，Release 照常公开', (
 
 test('真实清单量级超过 exec 默认 1MiB 时仍能核对并发布，不截断许可',()=>{
  const f=fixture(1_100_000);try{f.call(true);assert.equal(f.state.release.draft,false);}finally{f.dispose();}
+});
+
+test('预演阶段零外发：阻断项失败时没有提交/推送/上传/公开/发 crate，报告记下失败的那一道', () => {
+  const f = fixture();
+  try {
+    f.state.authFailed = true;
+    let failure;
+    try { f.call(true); } catch (error) { failure = error; }
+    assert.match(failure?.message ?? '', /gh/);
+    assert.equal(failure?.rehearsalFailed, true, '预演失败要带给 CLI 的标记，不能冒充「已经发了一半」');
+    assert.ok(!f.state.calls.some(c => ['add', 'commit', 'tag', 'push'].includes(c[1]) || (c[0] === 'gh' && ['create', 'upload', 'edit', 'delete-asset'].includes(c[2])) || c[0] === 'crates'));
+    const report = JSON.parse(readFileSync(join(f.root, '.release/gates/v1.2.3.json'), 'utf8'));
+    assert.equal(report.mode, 'execute');
+    assert.ok(report.checks.some(check => check.name === 'gh-auth' && check.status === 'fail'), '报告要写明卡在哪一道');
+  } finally { f.dispose(); }
+});
+
+test('预演报告落盘，并区分发版时预演（execute）与普通只读预演（preview）', () => {
+  const f = fixture();
+  try {
+    f.call(false);
+    const preview = JSON.parse(readFileSync(join(f.root, '.release/gates/v1.2.3.json'), 'utf8'));
+    assert.equal(preview.mode, 'preview');
+    assert.equal(preview.skipped, null);
+    assert.ok(preview.checks.every(check => ['pass', 'informational'].includes(check.status)), '只读预演不该有失败项');
+    f.call(true);
+    const execute = JSON.parse(readFileSync(join(f.root, '.release/gates/v1.2.3.json'), 'utf8'));
+    assert.equal(execute.mode, 'execute');
+  } finally { f.dispose(); }
+});
+
+test('逃生开关：跳过预演必须写理由；跳过时本地不变量照常核对，且不自动发 crate', () => {
+  const f = fixture();
+  try {
+    assert.throws(() => f.call(true, { skipRehearsal: '' }), /必须写理由/);
+    f.call(true, { skipRehearsal: '演练：网络不可用' });
+    const report = JSON.parse(readFileSync(join(f.root, '.release/gates/v1.2.3.json'), 'utf8'));
+    assert.equal(report.skipped.reason, '演练：网络不可用');
+    assert.deepEqual(f.state.crateCalls, [], '跳过预演时不得自动发 crate');
+    assert.equal(f.state.release.draft, false, 'Release 照常公开');
+  } finally { f.dispose(); }
 });

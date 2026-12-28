@@ -43,7 +43,7 @@ export function finalizeRelease({ argv = process.argv.slice(2), run = execFileSy
           run('signtool.exe', ['verify', '/pa', '/all', windowsPath], { stdio: 'inherit' });
           verified = true;
         }
-        const signature = options['--base-url'] && existsSync(path + '.sig') ? readFileSync(path + '.sig', 'utf8') : undefined;
+        const signature = options['--base-url'] && existsSync(`${path}.sig`) ? readFileSync(`${path}.sig`, 'utf8') : undefined;
         const name = basename(path);
         artifacts.push({ name, sha256: sha256(bytes), bytes: bytes.length, verified, signature });
         contents.set(name, bytes);
@@ -60,6 +60,8 @@ export function finalizeRelease({ argv = process.argv.slice(2), run = execFileSy
   const notesName = String(manifest.version).replace(/[^0-9A-Za-z._-]/g, '_');
   const notesPath = fileURLToPath(new URL(`../docs/release-notes/${notesName}.md`, import.meta.url));
   const changes = existsSync(notesPath) ? readFileSync(notesPath, 'utf8').trim() : '';
+  // 0.3.0 就缺这份文件：`latest.json` 的 notes 是空串，已装用户的更新弹窗里没有「本版变更」。不阻断，但必须看得见。
+  if (!changes) log(`⚠ 没有 docs/release-notes/${notesName}.md：「本版变更」只能放提交记录链接，更新弹窗里这一版是空的（不阻断）`);
   const changesSection = changes
     ? `## 本版变更\n\n${changes}\n\n`
     : `## 本版变更\n\n详见提交记录：https://github.com/C-Thun/raybend/commits/v${manifest.version}\n\n`;
@@ -72,12 +74,12 @@ export function finalizeRelease({ argv = process.argv.slice(2), run = execFileSy
   const write = (name, data) => writeFileSync(join(out, name), data, { flag: 'wx' });
   for (const file of artifacts) {
     write(file.name, contents.get(file.name));
-    if (file.signature !== undefined) write(file.name + '.sig', file.signature);
+    if (file.signature !== undefined) write(`${file.name}.sig`, file.signature);
   }
-  write('raybend-build.json', JSON.stringify(manifest, null, 2) + '\n');
+  write('raybend-build.json', `${JSON.stringify(manifest, null, 2)}\n`);
   write('SHA256SUMS', metadata.checksums);
-  write('release-index.json', JSON.stringify(metadata.index, null, 2) + '\n');
-  if (metadata.update) write(manifest.channel === 'beta' ? 'beta.json' : 'latest.json', JSON.stringify(metadata.update, null, 2) + '\n');
+  write('release-index.json', `${JSON.stringify(metadata.index, null, 2)}\n`);
+  if (metadata.update) write(manifest.channel === 'beta' ? 'beta.json' : 'latest.json', `${JSON.stringify(metadata.update, null, 2)}\n`);
   write('RELEASE-NOTES.md', releaseNotes);
   log(`已准备 ${artifacts.length} 个安装器、签名/哈希/清单与说明到 ${out}；未上传。运行 pnpm release:publish ${out} 只读核对并预览人工上传命令。`);
   return metadata;

@@ -10,7 +10,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -49,6 +49,36 @@ export function crateEligibility({ version, prerelease = false, noCrates = false
 
 export function sha256(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
 export function localCratePath(root, version) { return join(root, "target/package", `${CRATE_NAME}-${version}.crate`); }
+/**
+ * 本地 `.crate` 的**候选路径**。
+ *
+ * 2026-12-27 实测：cargo 1.99 打完包把文件放在 `target/package/tmp-crate/` 下，而旧脚本只认
+ * `target/package/` —— 于是 `local === undefined` 时那句「checksum 核对通过」是**空过**
+ * （打印的还是远端 checksum，看着像本地核过）。两条都探；都找不到由 `readLocalCrateSha`
+ * 硬失败（D11：不允许没比对却报通过）。
+ */
+export function localCratePaths(root, version) {
+  const name = `${CRATE_NAME}-${version}.crate`;
+  return [join(root, "target/package", name), join(root, "target/package/tmp-crate", name)];
+}
+/** 找到就返回**最新落盘**的路径，找不到返回 null。 */
+export function findLocalCrate(root, version) {
+  const existing = localCratePaths(root, version).filter(path => existsSync(path));
+  if (existing.length === 0) return null;
+  // 两个位置可能同时存在：cargo package 与 cargo publish 的实际落点会随版本变化。
+  // 本轮刚打完的包一定是最新的；按路径顺序拿会把旧包当成新包核对，造成误报/假绿。
+  return existing
+    .map(path => ({ path, mtimeMs: statSync(path).mtimeMs }))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)[0].path;
+}
+/** 本地包的 sha256；**找不到包就抛错**（判据不许空过）。 */
+export function readLocalCrateSha(root, version) {
+  const path = findLocalCrate(root, version);
+  if (!path) {
+    throw new Error(`本地找不到 ${CRATE_NAME} ${version} 的打包结果（找过：${localCratePaths(root, version).join(" 与 ")}）；无法与 crates.io 索引核对`);
+  }
+  return { path, sha256: sha256(readFileSync(path)) };
+}
 /** 只用于日志：完整 sha256 太长。 */
 const short = value => String(value).slice(0, 12);
 
@@ -134,9 +164,7 @@ export function publishCrate({
   if (existing) {
     if (existing.yanked) throw new Error(`crates.io 上 ${CRATE_NAME} ${version} 已被 yank：版本号不可复用，请升版后再发（${CRATE_PAGE}）`);
     run("cargo", ["package", "-p", CRATE_NAME, "--no-verify"], { cwd: root, encoding: "utf8" });
-    const path = localCratePath(root, version);
-    if (!existsSync(path)) throw new Error(`本地重打包未产出 ${path}，无法核对已发布内容`);
-    const local = sha256(readFileSync(path));
+    const { sha256: local } = readLocalCrateSha(root, version);
     if (local !== existing.checksum) {
       throw new Error(`crates.io 上已有 ${CRATE_NAME} ${version}，且内容与本地重打包不一致（远端 ${short(existing.checksum)}… ≠ 本地 ${short(local)}…）：版本号不可覆盖，请升版后再发`);
     }
@@ -161,25 +189,24 @@ export function publishCrate({
     const now = readIndex({ readIndexText: read });
     const entry = now.ok ? now.versions.find(item => item.version === version) : undefined;
     if (!entry) throw error;
-    const path = localCratePath(root, version);
-    const local = existsSync(path) ? sha256(readFileSync(path)) : undefined;
-    if (local && local !== entry.checksum) throw new Error(`crates.io 上 ${CRATE_NAME} ${version} 已存在但内容不同（远端 ${short(entry.checksum)}… ≠ 本地 ${short(local)}…）：请升版`);
+    const { sha256: local } = readLocalCrateSha(root, version);
+    if (local !== entry.checksum) throw new Error(`crates.io 上 ${CRATE_NAME} ${version} 已存在但内容不同（远端 ${short(entry.checksum)}… ≠ 本地 ${short(local)}…）：请升版`);
     log(`crates.io：${CRATE_NAME} ${version} 此前已发布（cargo 报重复），内容一致，按已发布处理`);
-    return { action: "already-published", checksum: entry.checksum, verified: Boolean(local) };
+    return { action: "already-published", checksum: local, verified: true };
   }
 
-  const path = localCratePath(root, version);
-  const local = existsSync(path) ? sha256(readFileSync(path)) : undefined;
+  const { sha256: local } = readLocalCrateSha(root, version);
   for (let attempt = 0; attempt < attempts; attempt++) {
     const after = readIndex({ readIndexText: read });
     const entry = after.ok ? after.versions.find(item => item.version === version) : undefined;
     if (entry) {
-      if (local && entry.checksum !== local) {
+      if (entry.checksum !== local) {
         log(`⚠ crates.io 已收录 ${CRATE_NAME} ${version}，但 checksum 与本地包不一致（远端 ${short(entry.checksum)}… ≠ 本地 ${short(local)}…）：上报成功，请人工核对`);
         return { action: "published", checksum: entry.checksum, verified: false, warning: "checksum-mismatch" };
       }
-      log(`crates.io：${CRATE_NAME} ${version} 已进索引，checksum 核对通过（sha256 ${short(entry.checksum)}…）`);
-      return { action: "published", checksum: entry.checksum, verified: true };
+      // 打印**本地**算出来的那份：只有真比对过才配叫「核对通过」。
+      log(`crates.io：${CRATE_NAME} ${version} 已进索引，checksum 核对通过（sha256 ${short(local)}…）`);
+      return { action: "published", checksum: local, verified: true };
     }
     if (attempt < attempts - 1) wait();
   }

@@ -61,7 +61,8 @@ test("Windows 配置签名、通道和前端只构建一次",()=>{
   assert.ok(cmd.includes("raybend-crashpad-x86_64-pc-windows-msvc.exe"));
   // 发版配置要带 externalBin（否则装出来的包里没有助手，崩溃时没有 dump）
   assert.deepEqual(windowsReleaseConfig(base,{...env,unsigned:true,certThumbprint:""}).bundle.externalBin,["binaries/raybend-crashpad"]);
-  assert.ok(cmd.includes("cargo tauri bundle -vv"));assert.ok(!cmd.includes("pushd"));
+  // `-v` 够用：`-vv` 会把 tauri bundler 的 handlebars Debug 逐行刷出来（0.3.0 那次约 60 行），那不是错误
+  assert.ok(cmd.includes("cargo tauri bundle -v "));assert.ok(!cmd.includes("pushd"));
   assert.throws(()=>windowsReleaseCommands('\\\\wsl.localhost\\Ubuntu\\home\\repo','C:\\config.json'),/本地盘/);
   assert.throws(()=>windowsReleaseCommands('C:\\repo','config.json'),/本地盘/);
   for(const path of ['a&echo bad','a%PATH%','a\nb','a"b','a!b'])assert.throws(()=>cmdPath(path));

@@ -50,7 +50,10 @@ export function bumpVersion(version: string, bump: BumpType): string {
   const { major, minor, patch, prerelease } = parseVersion(version);
   if (bump === "test") return version.trim();
   if (prerelease) return stableVersion(version);
-  const next = bump === "major" ? `${major + 1}.0.0` : bump === "minor" ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`;
+  let next: string;
+  if (bump === "major") next = `${major + 1}.0.0`;
+  else if (bump === "minor") next = `${major}.${minor + 1}.0`;
+  else next = `${major}.${minor}.${patch + 1}`;
   parseVersion(next);
   return next;
 }
@@ -76,11 +79,13 @@ export interface ReleaseRequest {
   noUpdater?: boolean;
   /** 与 --publish 搭配：跳过 crates.io 同步 */
   noCrates?: boolean;
+  /** 逃生开关：跳过发版前门的**理由**（必须非空；被跳过的门会记进构建清单与发布索引） */
+  skipPreflight?: string;
 }
 export type WindowsInstaller = "nsis" | "msi";
-const USAGE = "用法：pnpm release <test|patch|minor|major> 或 pnpm release <x.y.z>（亦可 --version x.y.z） [--channel beta|test|release] [--dry-run] [--allow-dirty] [--skip-build] [--publish [--no-crates]] [--win-msi] [--win-nsis] [--win-dir <Windows 或 WSL 本地盘目录>] [--unsigned] [--with-updater|--no-updater]";
+const USAGE = "用法：pnpm release <test|patch|minor|major> 或 pnpm release <x.y.z>（亦可 --version x.y.z） [--channel beta|test|release] [--dry-run] [--allow-dirty] [--skip-build] [--publish [--no-crates]] [--win-msi] [--win-nsis] [--win-dir <Windows 或 WSL 本地盘目录>] [--unsigned] [--with-updater|--no-updater] [--skip-preflight=<理由>]";
 export function parseReleaseArgs(argv: readonly string[]): ReleaseRequest {
-  let bump: BumpType | undefined, explicitVersion: string | undefined, channel: BuildChannel | undefined, windowsDir: string | undefined;
+  let bump: BumpType | undefined, explicitVersion: string | undefined, channel: BuildChannel | undefined, windowsDir: string | undefined, skipPreflight: string | undefined;
   const flags = new Set<string>();
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -98,6 +103,11 @@ export function parseReleaseArgs(argv: readonly string[]): ReleaseRequest {
       if (windowsDir !== undefined) throw new Error("重复的 --win-dir");
       windowsDir = arg === "--win-dir" ? argv[++i] : arg.slice(10);
       if (!windowsDir?.trim() || windowsDir.startsWith("--")) throw new Error("--win-dir 缺少构建目录");
+    } else if (arg === "--skip-preflight" || arg.startsWith("--skip-preflight=")) {
+      if (skipPreflight !== undefined) throw new Error("重复的 --skip-preflight");
+      const value = arg === "--skip-preflight" ? "" : arg.slice("--skip-preflight=".length).trim();
+      if (!value) throw new Error("跳过前门必须写理由：--skip-preflight=<理由>");
+      skipPreflight = value;
     } else if (arg.startsWith("--")) {
       if (arg === "--windows") throw new Error("--windows 已改为 --win-msi / --win-nsis；两个开关可同时指定");
       if (!["--dry-run", "--allow-dirty", "--skip-build", "--publish", "--no-crates", "--win-msi", "--win-nsis", "--unsigned", "--with-updater", "--no-updater"].includes(arg)) throw new Error(`未知参数：${arg}`);
@@ -125,7 +135,7 @@ export function parseReleaseArgs(argv: readonly string[]): ReleaseRequest {
   if ((flags.has("--unsigned") || flags.has("--with-updater") || flags.has("--no-updater")) && !windowsTargets.length) throw new Error("--unsigned / --with-updater / --no-updater 需要 --win-msi 或 --win-nsis");
   if (flags.has("--with-updater") && flags.has("--no-updater")) throw new Error("--with-updater 与 --no-updater 冲突：更新产物要么带，要么显式不带");
   if (windowsDir !== undefined && !windowsTargets.length) throw new Error("--win-dir 需要 --win-msi 或 --win-nsis");
-  return { bump, explicitVersion, publish: flags.has("--publish"), noCrates: flags.has("--no-crates"), channel, dryRun: flags.has("--dry-run"), allowDirty: flags.has("--allow-dirty"), skipBuild: flags.has("--skip-build"), windowsTargets, windowsDir, unsigned: flags.has("--unsigned"), withUpdater: flags.has("--with-updater"), noUpdater: flags.has("--no-updater") };
+  return { bump, explicitVersion, publish: flags.has("--publish"), noCrates: flags.has("--no-crates"), channel, dryRun: flags.has("--dry-run"), allowDirty: flags.has("--allow-dirty"), skipBuild: flags.has("--skip-build"), windowsTargets, windowsDir, unsigned: flags.has("--unsigned"), withUpdater: flags.has("--with-updater"), noUpdater: flags.has("--no-updater"), skipPreflight };
 }
 /** 两类安装器共享版本线，均遵守 MSI 数值版本上限。 */
 export function windowsVersion(version: string): string {

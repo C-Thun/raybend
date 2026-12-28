@@ -9,7 +9,8 @@ import { runRelease as runReleaseRaw } from '../release.mjs';
 const CLI_VERSION = JSON.parse(readFileSync(new URL('../../node_modules/@tauri-apps/cli/package.json', import.meta.url), 'utf8')).version;
 const TAURI_CLI = `tauri-cli ${CLI_VERSION}`;
 // 测试必须 hermetic：默认不吃开发机环境（签名私钥、dav1d 路径等）。
-const runRelease = options => runReleaseRaw({ env: {}, ...options });
+// 前门同理默认注入一个「已通过」的桩 —— 真跑 clippy / cargo test 的用例各自显式覆盖。
+const runRelease = options => runReleaseRaw({ env: {}, gate: () => ({ status: 'passed', reason: null, gates: [] }), ...options });
 function fixture(){
  const base=mkdtempSync(join(tmpdir(),'raybend-release-'));
  const root=join(base,'repo'),mirror=join(base,'mirror'),target=join(base,'target');mkdirSync(root);
@@ -38,7 +39,7 @@ test('dry-run 完全不写入和构建；失败恢复三处版本且不覆盖其
  }
  assert.equal(existsSync(f.mirror),false);
  assert.throws(()=>runRelease({root:f.root,checkAssets:()=>{},discover:()=>f.paths,argv:['minor'],run,log:()=>{}}),/已恢复/);
- ['package.json','Cargo.toml','Cargo.lock'].forEach((p,i)=>assert.equal(readFileSync(join(f.root,p),'utf8'),before[i]));
+ ['package.json','Cargo.toml','Cargo.lock'].forEach((p,i)=>{assert.equal(readFileSync(join(f.root,p),'utf8'),before[i]);});
  }finally{f.dispose();}
 });
 test('自测产物独立、manifest 校验字节和协议；不改版本',()=>{
@@ -122,7 +123,7 @@ test('Windows 构建/核查/收口失败时恢复版本并释放锁，不能收�
    };
    assert.throws(()=>runRelease({root:f.root,checkAssets:()=>{},discover:()=>f.paths,argv:['patch','--win-msi','--unsigned'],run,log:()=>{},finalize:()=>{finalized=true;throw new Error('finalize failed');}}),/已恢复/);
    assert.equal(finalized,failure==='finalize');
-   before.forEach((value,i)=>assert.equal(readFileSync(join(f.root,['package.json','Cargo.toml','Cargo.lock'][i]),'utf8'),value));
+   before.forEach((value,i)=>{assert.equal(readFileSync(join(f.root,['package.json','Cargo.toml','Cargo.lock'][i]),'utf8'),value);});
    assert.equal(existsSync(`${f.mirror}.lock`),false);
   }finally{f.dispose();}
  }
@@ -241,7 +242,7 @@ test('正式版配了更新公钥却没有 --with-updater 时构建前就拦住�
   const before=['package.json','Cargo.toml','Cargo.lock'].map(p=>readFileSync(join(f.root,p),'utf8'));
   const run=(cmd,args)=>{if(cmd==='git')return args[0]==='status'?'':'abcdef012345';throw new Error('不应走到构建');};
   assert.throws(()=>runRelease({root:f.root,discover:()=>f.paths,argv:['patch','--win-msi','--unsigned'],run,log:()=>{}}),/latest\.json 会 404/,'2026-10-31 v0.1.4 就是这么断链的');
-  before.forEach((value,i)=>assert.equal(readFileSync(join(f.root,['package.json','Cargo.toml','Cargo.lock'][i]),'utf8'),value),'拦截发生在升版之前');
+  before.forEach((value,i)=>{assert.equal(readFileSync(join(f.root,['package.json','Cargo.toml','Cargo.lock'][i]),'utf8'),value);},'拦截发生在升版之前');
   const run2=(cmd,args)=>{if(cmd==='git')return args[0]==='status'?'':'abcdef012345';throw new Error('reached build');};
   const error=(()=>{try{runRelease({root:f.root,discover:()=>f.paths,argv:['patch','--win-msi','--unsigned','--no-updater'],run:run2,log:()=>{}});return null;}catch(caught){return caught;}})();
   assert.ok(error,'必须真的往下走（在构建处失败）');
@@ -265,5 +266,50 @@ test('unsigned 且无 --with-updater 时忽略环境里的更新私钥（不调 
   };
   runRelease({root:f.root,checkAssets:()=>{},discover:()=>f.paths,argv:['test','--win-msi','--unsigned'],env:{TAURI_SIGNING_PRIVATE_KEY:'/stale/updater.key'},run,log:()=>{},finalize:()=>{}});
   assert.equal(sawWslpath,false,'unsigned 构建不该为更新私钥做路径转换');
+ }finally{f.dispose();}
+});
+
+test('前门失败即停：版本文件、dist、锁、镜像一样都没动过（零副作用）',()=>{
+ const f=fixture();try{
+  const before=['package.json','Cargo.toml','Cargo.lock'].map(p=>readFileSync(join(f.root,p),'utf8'));
+  const calls=[];
+  const run=(cmd,args)=>{
+   calls.push([cmd,...args]);
+   if(cmd==='git')return args[0]==='status'?'':'abcdef012345';
+   if(cmd==='cmd.exe')return TAURI_CLI;
+   throw new Error('前门之后不该再有任何命令');
+  };
+  assert.throws(()=>runRelease({root:f.root,checkAssets:()=>{},discover:()=>f.paths,argv:['minor','--win-msi','--unsigned'],run,log:()=>{},gate:()=>{throw new Error('前门第 3 道失败');}}),/前门第 3 道失败/);
+  ['package.json','Cargo.toml','Cargo.lock'].forEach((p,i)=>{assert.equal(readFileSync(join(f.root,p),'utf8'),before[i]);});
+  assert.equal(existsSync(join(f.root,'dist')),false,'前门失败时不该有前端产物');
+  assert.equal(existsSync(join(f.root,'.release')),false,'前门失败时不该留下锁目录');
+  assert.equal(existsSync(f.mirror),false,'前门失败时不该同步镜像');
+  assert.equal(calls.some(([cmd])=>cmd==='pnpm'||cmd==='node'),false,'前门失败后不该启动构建或收尾');
+ }finally{f.dispose();}
+});
+
+test('前门结果写进构建清单：通过记 passed，逃生开关把理由与被跳过的门一起记下',()=>{
+ const f=fixture();try{
+  const run=(cmd,args)=>{
+   if(cmd==='git')return args[0]==='status'?'M dirty':'abcdef012345';
+   if(cmd==='node')return '';
+   assert.equal(cmd,'pnpm');
+   if(args[0]==='licenses:generate')return;
+   assert.deepEqual(args,['build','--outDir','dist/test-build']);
+   mkdirSync(join(f.root,'dist/test-build'),{recursive:true});writeFileSync(join(f.root,'dist/test-build/index.html'),'test');
+  };
+  const seen=[];
+  runRelease({root:f.root,checkAssets:()=>{},discover:()=>f.paths,argv:['test'],run,log:()=>{},gate:options=>{seen.push(options.skip);return {status:'passed',reason:null,gates:[{id:'rust-clippy',status:'passed'}]};}});
+  assert.deepEqual(seen,[null],'默认不跳过');
+  const manifest=JSON.parse(readFileSync(join(f.root,'dist/test-build/raybend-build.json'),'utf8'));
+  assert.equal(manifest.gates.preflight.status,'passed');
+  assert.deepEqual(manifest.gates.preflight.gates,[{id:'rust-clippy',status:'passed'}]);
+
+  runRelease({root:f.root,checkAssets:()=>{},discover:()=>f.paths,argv:['test','--skip-preflight=紧急安全修复'],run,log:()=>{},gate:options=>{seen.push(options.skip);return {status:'skipped',reason:options.skip,gates:[{id:'rust-clippy',status:'skipped'}]};}});
+  assert.deepEqual(seen,[null,'紧急安全修复'],'理由原样传给前门');
+  const after=JSON.parse(readFileSync(join(f.root,'dist/test-build/raybend-build.json'),'utf8'));
+  assert.equal(after.gates.preflight.status,'skipped');
+  assert.equal(after.gates.preflight.reason,'紧急安全修复');
+  assert.deepEqual(after.gates.preflight.gates,[{id:'rust-clippy',status:'skipped'}]);
  }finally{f.dispose();}
 });
