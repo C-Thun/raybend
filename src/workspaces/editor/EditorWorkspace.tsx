@@ -80,7 +80,7 @@ import {
   DERIVED_PAIR_CACHE_LIMIT,
   DERIVED_READ_MAX_RETRIES,
   derivedReadRetryDelayMs,
-  editorDerivedRevision,
+  derivedRevisionForPhoto,
 } from "../../lib/editor-derived.ts";
 import { createPreviewQueue } from "../../lib/preview-queue.ts";
 import type { EditorResponseStore } from "../../lib/editor-response.ts";
@@ -185,17 +185,23 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
   const [sourceRevision, setSourceRevision] = createSignal(0);
   const [repositories, setRepositories] = createSignal<RepositoryView[]>([]);
 
-  /** 同一 derivedRevision 的两种字节；先预取齐，再一起刷新两队列。 */
+  /**
+   * 同一 derivedRevision 的两种字节；键是**浏览侧照片路径**（胶片带/总览队列的键），
+   * 不是渲染线程的编辑目标路径（默认 RAW 基底时后者是 `_RAW/xxx.RW2`）。
+   */
   const derivedPairs = new Map<string, { revision: number; overview: Uint8Array; grid: Uint8Array }>();
   const currentDerivedRevision = (path: string): number | null => untrack(() =>
-    editorDerivedRevision(props.store.renderState(), path)
+    derivedRevisionForPhoto(props.store.renderState(), expectedPhotoPath(), currentPath(), path)
   );
   const loadDerived = async (path: string, size: "overview" | "grid"): Promise<Uint8Array | null> => {
     const revision = currentDerivedRevision(path);
     if (revision === null) return null;
     const pair = derivedPairs.get(path);
     if (pair?.revision === revision) return pair[size];
-    return getEditorDerivedImage(path, revision, size);
+    // 取图命令按渲染线程的派生身份（编辑目标路径）检索。
+    const derivedPath = untrack(() => props.store.renderState()?.derivedPath ?? null);
+    if (derivedPath === null) return null;
+    return getEditorDerivedImage(derivedPath, revision, size);
   };
 
   /** editor 胶片带与其它网格共用 384 thumb；当前张优先吃当前帧派生结果。 */
@@ -541,13 +547,15 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
       props.store.renderState()?.derivedPath ?? null,
       props.store.renderState()?.derivedRevision ?? 0,
       currentPath(),
+      expectedPhotoPath(),
       derivedReadRetry(),
     ] as const,
     () => {
       const path = currentPath();
+      const editPath = expectedPhotoPath();
       const state = props.store.renderState();
-      const revision = state?.derivedRevision ?? 0;
-      if (path === null || state?.derivedPath !== path || revision <= 0) return;
+      const revision = derivedRevisionForPhoto(state, editPath, path, path ?? "") ?? 0;
+      if (path === null || editPath === null || revision <= 0) return;
       const key = `${revision}:${path}`;
       if (requestedDerivedKey === key) return;
       requestedDerivedKey = key;
@@ -566,8 +574,8 @@ export function EditorWorkspace(props: EditorWorkspaceProps): JSX.Element {
         }, delay);
       };
       void Promise.all([
-        getEditorDerivedImage(path, revision, "overview"),
-        getEditorDerivedImage(path, revision, "grid"),
+        getEditorDerivedImage(editPath, revision, "overview"),
+        getEditorDerivedImage(editPath, revision, "grid"),
       ]).then(([overview, grid]) => {
         if (!active) return;
         if (overview === null || grid === null) {

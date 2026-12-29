@@ -50,6 +50,7 @@ import { LutPanel } from "./lut-panel.tsx";
 import { PresetPanel } from "./preset-panel.tsx";
 import { EditorZoomControl } from "./zoom-control.tsx";
 import { overviewVisibleRect } from "./overview-rect.ts";
+import { overviewImageUrl } from "./source.ts";
 import { previewFrameAspect } from "../../lib/preview-frame.ts";
 import { EDITOR_LEFT_BOTTOM_INFO, EDITOR_LEFT_WIDTH } from "./layout.ts";
 
@@ -286,12 +287,13 @@ export function EditorLeftPanel(props: EditorLeftPanelProps): JSX.Element {
 /**
  * 总览图源：当前编辑帧的 640 JPEG 派生（与当前 film thumb 同一 master/revision）。
  * 首张派生未完成前旧图留守；不再独立读库、解码或套编辑栈。
+ *
+ * ❗**只读不请求**：请求由 `EditorWorkspace` 的同源派生 effect 在两个尺寸就绪后
+ * `overviewImages.refresh(path)` 触发 —— 在这里 `request()` 遇 error 会自激死循环
+ * （见 `source.ts::overviewImageUrl`，2026-12-29 0.3.1 真机事故）。
  */
 function overviewThumb(props: EditorLeftPanelProps): string | null {
-  const path = props.current?.path ?? null;
-  if (path === null) return null;
-  props.overviewImages.request(path, true);
-  return props.overviewImages.get(path).url;
+  return overviewImageUrl(props.overviewImages, props.current?.path ?? null);
 }
 
 /* ══════════════════════════════════════════════════════════════

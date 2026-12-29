@@ -6,6 +6,9 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { batch, createEffect, createRoot } from "solid-js";
+
+import { createThumbQueue } from "../../components/ui/thumb-queue.ts";
 
 import {
   CROP_RATIOS,
@@ -33,6 +36,7 @@ import {
   editorEmptyOffersImport,
   editorViewportNotice,
   editorVisibleRenderState,
+  overviewImageUrl,
   type EditorViewportNoticeInput,
 } from "./source.ts";
 import type { ViewerPhoto } from "../../components/ui/viewer/index.ts";
@@ -422,4 +426,42 @@ test("旧帧不能冒充新照片；目标帧到了才开放透明洞口", () =>
   assert.equal(current?.paintedPath, "C:/photos/new.rw2");
   assert.equal(editorVisibleRenderState(state, null)?.paintedPath, null);
   assert.equal(editorVisibleRenderState(null, "C:/photos/new.rw2"), null);
+});
+
+
+test("总览只读不请求：派生未就绪不会因 error 重试自激卡死（0.3.1 进编辑卡死回归）", async () => {
+  let loads = 0;
+  let ready = false;
+  // 回归版本的读取里会调 request：第一次返回 null → error 触发响应式重跑 → 再 request。
+  // 第二次起挂住，让回归版本停在可断言的有限状态，而不是把测试进程转死。
+  const stalled = new Promise<Uint8Array | null>(() => {});
+  const queue = createThumbQueue({
+    load: () => {
+      loads += 1;
+      if (loads >= 2) return stalled;
+      return Promise.resolve(ready ? new Uint8Array([1]) : null);
+    },
+    toUrl: () => "blob:overview",
+    revokeUrl: () => undefined,
+  });
+  const seen: Array<string | null> = [];
+  const stop = createRoot((dispose) => {
+    createEffect(() => {
+      // 与 PreviewFrame 的 <Show when={src}> 同形：响应式读取总览 URL。
+      seen.push(overviewImageUrl(queue, "/a.jpg"));
+    });
+    return dispose;
+  });
+  batch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(loads, 0, "派生未就绪：读取只应等待，不应发起加载（否则 error 会反激重试）");
+  assert.deepEqual(seen, [null]);
+
+  // 同源派生就绪后由 derived effect 触发 refresh（唯一加载入口）→ URL 出现。
+  ready = true;
+  queue.refresh("/a.jpg");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(loads, 1);
+  assert.equal(seen[seen.length - 1], "blob:overview");
+  stop();
 });

@@ -208,3 +208,21 @@ export function editorVisibleRenderState(
     decode: state.photoPath === expectedPath ? state.decode : "loading",
   };
 }
+
+/**
+ * 左列总览图的 URL：**只读队列**，绝不发请求。
+ *
+ * 为什么单独抽出来、还钉住不 `request`：总览把读到的值直接放进 `PreviewFrame` 的
+ * `Show when={src}`（响应式计算）。队列对 `error` 允许重试 —— 派生 revision 未就绪时
+ * 若在这里 `request()`，loader 返回 null → error 状态触发该计算重跑 → 再 request，
+ * 会形成微任务死循环把 WebView 主线程卡死（2026-12-29 0.3.1 真机事故）。
+ * 加载的触发点只有一个：`EditorWorkspace` 的同源派生 effect 收到派生后
+ * `overviewImages.refresh(path)`。
+ */
+export function overviewImageUrl(
+  images: { get: (path: string) => { url: string | null } },
+  path: string | null,
+): string | null {
+  if (path === null) return null;
+  return images.get(path).url;
+}

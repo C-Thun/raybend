@@ -24,3 +24,21 @@ export function editorDerivedRevision(
     ? revision
     : null;
 }
+
+/**
+ * 照片（队列键 = 浏览侧照片路径）当前可用的派生 revision。
+ *
+ * 渲染线程的 `derivedPath` 是**实际编辑目标**（默认基底 RAW → `_RAW/xxx.RW2`），
+ * 而总览 / 胶片带队列的键是**资产的显示文件**（`xxx.JPG`）—— 同一张照片在多格式
+ * 资产且以 RAW 为基底时两者不是同一个字符串。只有「当前这张照片」且 derivedPath
+ * 对上编辑目标时派生才可用；其它照片一律走共享缓存（或保持等待）。
+ */
+export function derivedRevisionForPhoto(
+  state: EditorDerivedState | null,
+  editPath: string | null,
+  photoPath: string | null,
+  queueKey: string,
+): number | null {
+  if (editPath === null || photoPath === null || queueKey !== photoPath) return null;
+  return editorDerivedRevision(state, editPath);
+}
